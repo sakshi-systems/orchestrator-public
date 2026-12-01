@@ -60,7 +60,7 @@ The `:N` suffix is an ASCII decimal integer greater than zero. Leading zeroes ma
 | `escalated` | An unresolved decision stops the task | Stops immediately without restoring session identities |
 | `done` | The record is closed by successful completion | Excludes the record from continuation selection |
 
-A rollback of a task to an earlier step leaves a call's head exchange files where they stand, and a call whose files stand is taken as it stands (A call that stands).
+A rollback of a task to a position other than `start` leaves a call's head exchange files where they stand, and a call whose files stand is taken as it stands (A call that stands). A rollback to `start` deletes the task's record, so the next run starts the task afresh and removes its exchange files before it calls any head: no standing call is taken.
 
 ### Attempt limits
 

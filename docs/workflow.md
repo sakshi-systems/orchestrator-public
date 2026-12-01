@@ -33,7 +33,7 @@ If the reviewer's signature does not appear within the iteration limit, the orch
 
 `orchestrator run implement /path/to/project` runs the implement flow as the scenario the orchestrator ships ([The scenario engine](features/scenario-engine.md)). Where `orchestrator implement` goes on to the next task, the scenario first calls the builder, with the razor, to close a phase whose tasks are all done and whose deferred observations are not yet disposed ([The closure of a phase](features/phase-closure.md)). A scenario takes its roadmap by slug ([A run takes a roadmap by slug](features/named-roadmaps.md#a-run-takes-a-roadmap-by-slug)).
 
-A run that stops, or a task shown wrong in its spec or its phase, is repaired through a rescue ([After a stop](concepts/non-convergence.md#what-to-read-after-a-stop)): the head reads what the run left ([A run's data is reached through commands](features/run-data.md)), repairs to the depth of the cause and sets the task back to a position, and the run goes on from there.
+A run that stops, or a task shown wrong in its spec or its phase, is repaired through a rescue ([After a stop](concepts/non-convergence.md#what-to-read-after-a-stop)): the head reads what the run left ([A run's data is reached through commands](features/run-data.md)), repairs to the depth of the cause and sets the task back to a position, and the run goes on from there; a task that is done has no position and is never fixed, and what it got wrong is repaired by a new phase ([Rolling a task back](features/run-data.md#rolling-a-task-back)).
 
 ### 3. Test coverage
 
