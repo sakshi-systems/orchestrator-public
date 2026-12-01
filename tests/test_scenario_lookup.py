@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,42 @@ def test_the_shipped_closure_template_carries_each_value_it_is_filled_with():
         assert "{" + name + "}" not in filled, name
     # A template that loses {peer} runs on and never names the helper head.
     assert "repository: /sentinel/peer-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
+
+
+def _command_on_line(filled: str, marker: str) -> str:
+    (line,) = [line for line in filled.splitlines() if marker in line]
+    start = line.index("`") + 1
+    return line[start:line.index("`", start)]
+
+
+@pytest.mark.parametrize("project", ["/tmp/my project", "/tmp/max's project"])
+def test_the_closure_commands_carry_a_project_path_as_one_argument(project):
+    values = {
+        "phase": "4242",
+        "roadmap": "roadmaps/alice.md",
+        "project": project,
+        "peer": "sentinel-peer",
+    }
+
+    filled = fill_template(TEMPLATES_DIR / "closure.md", values)
+
+    show = shlex.split(_command_on_line(filled, "orchestrator show"))
+    assert show[show.index("--project-dir") + 1] == project
+    assert show[show.index("--roadmap") + 1] == "roadmaps/alice.md"
+    assert show[show.index("--phase") + 1] == "4242"
+    dispose = shlex.split(_command_on_line(filled, "orchestrator dispose"))
+    assert dispose[dispose.index("--project-dir") + 1] == project
+
+
+def test_the_peer_is_filled_as_prose_without_quoting():
+    peer = "repository: /x y, owner: o, folder: f"
+    values = {"phase": "1", "roadmap": "roadmaps/a.md", "project": "/p", "peer": peer}
+
+    filled = fill_template(TEMPLATES_DIR / "closure.md", values)
+
+    assert peer in filled
+    assert "'" + peer not in filled
+    assert peer + "'" not in filled
 
 
 def _stop_walk():

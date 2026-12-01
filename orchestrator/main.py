@@ -35,7 +35,13 @@ from .git_runner import run_git_sync
 from .implementer_result import HermesResult, WorkingTreeResult
 from .locator import HeadIdentity, LocatorFault, read_address
 from .role_backend import RoleRoutedBackend, backend_key
-from .layout import _artifact_subdir, _external_evidence_path, _resolve_roadmap_relpath, _tests_sibling
+from .layout import (
+    _artifact_subdir,
+    _external_evidence_path,
+    _resolve_roadmap_relpath,
+    _resolve_run_roadmap_relpath,
+    _tests_sibling,
+)
 from .notify import Outcome, report
 from .pipeline import CLOSURE_OWED, IMPLEMENT_MODE, NO_TASK, TEST_MODE, Mode, _artifact_dir, _run_dynamic_loop, process_task
 from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, Repository, StepKindProtocol
@@ -43,7 +49,7 @@ from .repositories import find_run_tree
 from .resume import plan_review_budget
 from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_scenario, refusal
-from .scenario_lookup import check_template, resolve_scenario, resolve_template
+from .scenario_lookup import check_arguments, check_roadmap_value, check_template, resolve_scenario, resolve_template
 from .scenario_run import run_scenario
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
 from .usage import _check_codex_usage_limits, _check_usage_limits
@@ -191,9 +197,11 @@ def _make_runtime(config: OrchestratorConfig, project_dir: Path, roles: tuple[Ag
     return backend, usage_check
 
 
-def _test_loop(project_dir: Path, config: OrchestratorConfig) -> str | None:
-    """Write tests for all pending tasks from the roadmap's test sibling."""
-    main_relpath = _resolve_roadmap_relpath(config, project_dir)
+def _test_loop(project_dir: Path, config: OrchestratorConfig, roadmap_relpath: str | None = None) -> str | None:
+    """Write tests for all pending tasks from the roadmap's test sibling.
+
+    `roadmap_relpath` is the main roadmap's path; the test roadmap is its sibling."""
+    main_relpath = roadmap_relpath or _resolve_roadmap_relpath(config, project_dir)
     relpath = _tests_sibling(main_relpath)
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.exists():
@@ -286,8 +294,11 @@ class _KindInputs(NamedTuple):
 
     project_dir: Path
     config: OrchestratorConfig
+    relpath: str  # the run's roadmap, resolved once inside the run
     template: Path | None
     heads: Mapping[str, tuple[HeadIdentity, HeadAgentBackend]]
+    arguments: Mapping[str, str]  # the declared values in declared order, used only by the template fill
+    instance: str  # the instance's exchange directory, empty where the scenario declares no arguments; only the close step uses it
 
 
 class _ScenarioKind(NamedTuple):
@@ -298,10 +309,10 @@ class _ScenarioKind(NamedTuple):
     build: Callable[[_KindInputs], StepKindProtocol]
 
 
-def _walk(project_dir: Path, config: OrchestratorConfig, value: str, options: Mapping[str, str]) -> str:
+def _walk(project_dir: Path, config: OrchestratorConfig, relpath: str, value: str, options: Mapping[str, str]) -> str:
     """One walk step: run the loop of the mode the step's value names over the
     roadmap and return the outcome it ended in, ``no-task`` or
-    ``closure-owed``.
+    ``closure-owed``. The loop works on the roadmap the run resolved.
 
     The step's ``stop`` option set to ``closure-owed`` declares the stop before
     a task for a phase that owes a closure; only the implement loop takes it.
@@ -309,9 +320,11 @@ def _walk(project_dir: Path, config: OrchestratorConfig, value: str, options: Ma
     record = _WALK_LOOPS[value]
     loop = globals()[record.loop_name]
     if record.closure_check:
-        outcome = loop(project_dir, config, stop_for_closure=_walk_stops_for_closure(value, options))
+        outcome = loop(
+            project_dir, config, roadmap_relpath=relpath, stop_for_closure=_walk_stops_for_closure(value, options),
+        )
     else:
-        outcome = loop(project_dir, config)
+        outcome = loop(project_dir, config, roadmap_relpath=relpath)
     if state.stop_requested:
         raise RunStoppedError("the person stopped the run")
     assert outcome is not None  # a loop ends without an outcome only at a person's stop
@@ -319,7 +332,7 @@ def _walk(project_dir: Path, config: OrchestratorConfig, value: str, options: Ma
 
 
 def _build_walk(inputs: _KindInputs) -> StepKindProtocol:
-    return partial(_walk, inputs.project_dir, inputs.config)
+    return partial(_walk, inputs.project_dir, inputs.config, inputs.relpath)
 
 
 def _build_close(inputs: _KindInputs) -> StepKindProtocol:
@@ -327,9 +340,11 @@ def _build_close(inputs: _KindInputs) -> StepKindProtocol:
     assert inputs.template is not None
     return CloseStep(
         project_dir=inputs.project_dir,
-        relpath=_resolve_roadmap_relpath(inputs.config, inputs.project_dir),
+        relpath=inputs.relpath,
         template=inputs.template,
         heads=inputs.heads,
+        arguments=inputs.arguments,
+        instance=inputs.instance,
     )
 
 
@@ -552,6 +567,18 @@ def cli() -> None:
         p = subparsers.add_parser(cmd, help=help_text)
         if cmd == "run":
             p.add_argument("scenario", help="The scenario's name")
+            p.add_argument(
+                "--roadmap",
+                help="The roadmap the run takes: my, or a slug for roadmaps/<slug>.md; "
+                "the run settings' roadmap_path when absent",
+            )
+            p.add_argument(
+                "--arg",
+                action="append",
+                default=[],
+                metavar="NAME=VALUE",
+                help="The value of an argument the scenario declares; given once for each declared name",
+            )
         p.add_argument("project_dir", nargs="?", default=".", help="Path to the project directory")
         p.add_argument("--completion-file", help="External path for terminal completion proof")
         p.add_argument("--invocation-id", help="Canonical UUID correlated with completion proof")
@@ -646,19 +673,22 @@ def cli() -> None:
     completed_normally = False
     try:
         if args.command == "run":
-            # A refused scenario starts nothing: the load, the stop pairs and
-            # the closure template are refused before the configuration is
-            # loaded, and no runtime is built. A scenario with no close step
-            # reads no template.
+            # A refused scenario starts nothing: the load, the stop pairs, the
+            # --arg values and the closure template are refused before the
+            # configuration is loaded, and no runtime is built. A scenario with
+            # no close step reads no template.
             template = None
             try:
                 resolved = resolve_scenario(args.scenario, project_dir)
                 scenario = load_scenario(resolved.path, _SCENARIO_KINDS)
                 _check_stop_pairs(resolved.path, scenario)
+                arguments = check_arguments(args.scenario, scenario.arguments, args.arg)
                 close_words = _close_words(scenario)
                 if close_words:
                     template = resolve_template(project_dir)
-                    check_template(template)
+                    check_template(template, scenario.arguments)
+                if args.roadmap is not None:
+                    check_roadmap_value(args.roadmap)
             except ScenarioRefusal as e:
                 refuse(e)
             if resolved.shadows:
@@ -682,11 +712,18 @@ def cli() -> None:
             def scenario_loop(p: Path, c: OrchestratorConfig) -> None:
                 # The heads a close step names are reached before any step runs.
                 _check_heads_reachable([identity for identity, _ in heads.values()])
+                # The run resolves its roadmap once, here inside the run, so a
+                # halt it raises ends like any other halt of the run; the walk
+                # steps and the close step all work on this one value. The
+                # --roadmap option chooses it, and roadmap_path where absent.
+                relpath = _resolve_run_roadmap_relpath(config, project_dir, args.roadmap)
                 # One callable per kind the scenario holds, built from the
                 # kinds' records: a scenario with no close step builds no close
-                # callable. The close step resolves the roadmap here, inside
-                # the run, so a halt there ends like any other halt.
-                inputs = _KindInputs(project_dir, config, template, heads)
+                # callable.
+                # A start with new values gets new deposits; a scenario that
+                # declares no arguments keeps today's place.
+                instance = "/".join(["instances", args.scenario, *arguments.values()]) if arguments else ""
+                inputs = _KindInputs(project_dir, config, relpath, template, heads, arguments, instance)
                 kinds: dict[str, StepKindProtocol] = {
                     kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
                 }

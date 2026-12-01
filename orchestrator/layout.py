@@ -28,6 +28,17 @@ def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:
         raise ValueError(f"Invalid external evidence path: {e}") from e
 
 
+def _slug_roadmap_relpath(project_dir: Path, slug: str) -> str:
+    """The named roadmap `roadmaps/<slug>.md`, halting when its file is absent."""
+    relpath = f"roadmaps/{slug}.md"
+    if not (project_dir / ".ai-factory" / relpath).exists():
+        raise HaltError(
+            f"Named roadmap not found\n"
+            f".ai-factory/{relpath}"
+        )
+    return relpath
+
+
 def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, roadmap: str | None = None) -> str:
     """Three explicit states keyed on the roadmap value: absent, 'my', or an
     explicit path.
@@ -54,13 +65,8 @@ def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, road
                 f"{USER_SLUG_MISSING}\n"
                 f"or set roadmap_path to an explicit path."
             )
-        relpath = f"roadmaps/{slug}.md"
+        relpath = _slug_roadmap_relpath(project_dir, slug)
         roadmap_file = project_dir / ".ai-factory" / relpath
-        if not roadmap_file.exists():
-            raise HaltError(
-                f"Named roadmap not found\n"
-                f".ai-factory/{relpath}"
-            )
 
         lines = roadmap_file.read_text().splitlines()
         first_line = lines[0] if lines else ""
@@ -77,6 +83,20 @@ def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, road
         return relpath
 
     return str(Path(value))
+
+
+def _resolve_run_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, roadmap: str | None) -> str:
+    """The roadmap `orchestrator run` works on, from its ``--roadmap`` value.
+
+    Three values: absent, ``my`` and a slug. Absent falls back to the
+    configured `roadmap_path`; ``my`` resolves as the shared resolver resolves
+    it, owner-line check included; any other value is a slug naming
+    `roadmaps/<slug>.md`, taken with no owner check and winning over
+    `roadmap_path`. A slug whose file is missing halts.
+    """
+    if roadmap is None or roadmap == "my":
+        return _resolve_roadmap_relpath(config, project_dir, roadmap)
+    return _slug_roadmap_relpath(project_dir, roadmap)
 
 
 def _tests_sibling(relpath: str) -> str:

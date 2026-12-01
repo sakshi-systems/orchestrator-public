@@ -15,7 +15,7 @@ from orchestrator.errors import ClosureLeftUndisposedError, EscalationError, Hal
 from orchestrator.exchange import exchange_paths
 from orchestrator.head_backend import HeadAgentBackend
 from orchestrator.locator import HeadIdentity
-from orchestrator.scenario_lookup import TEMPLATES_DIR
+from orchestrator.scenario_lookup import TEMPLATES_DIR, check_arguments
 from tests import closure_tree
 
 BUILDER = HeadIdentity(repository=Path("/repos/the-project"), owner="max", folder="builder-head")
@@ -38,6 +38,7 @@ class Rig:
         self.limit = limit
         self.calls: list[tuple[HeadIdentity, str]] = []
         self.sent_messages: list[Path] = []
+        self.sent_texts: list[str] = []
         self.sleeps = 0
 
     def send(self, identity, text):
@@ -47,6 +48,7 @@ class Rig:
         path = Path(text.split("read ", 1)[1].split(" and follow", 1)[0])
         assert path.is_file()
         self.sent_messages.append(path)
+        self.sent_texts.append(path.read_text())
         return SendResult(sent=True, reason=None)
 
     def sleep(self, seconds):
@@ -59,14 +61,18 @@ class Rig:
             raise AssertionError("the wait never found its answer")
 
 
-def _step(project: Path, relpath: str, rig: Rig) -> CloseStep:
+def _step(
+    project: Path, relpath: str, rig: Rig, template: Path | None = None, arguments=None, instance: str = "",
+) -> CloseStep:
     backend = HeadAgentBackend(BUILDER, send=rig.send, sleep=rig.sleep)
     unused = HeadAgentBackend(RAZOR, send=rig.send, sleep=rig.sleep)
     return CloseStep(
         project_dir=project,
         relpath=relpath,
-        template=TEMPLATES_DIR / "closure.md",
+        template=template or TEMPLATES_DIR / "closure.md",
         heads={"builder": (BUILDER, backend), "razor": (RAZOR, unused)},
+        arguments=arguments or {},
+        instance=instance,
     )
 
 
@@ -141,6 +147,42 @@ def test_a_named_roadmap_s_call_lies_under_closures_its_stem_and_the_phase(tmp_p
     assert message.parent == exchange._ROOT / exchange._digest_of(project) / "closures" / "named"
 
 
+def test_a_named_roadmap_s_call_lies_under_its_instance_before_closures(tmp_path):
+    instance = "instances/review/a1b2/c3d4"
+    project, _ = _owing_project(tmp_path, relpath="roadmaps/named.md")
+    rig = Rig(project, f"{instance}/closures/named", 3, PLAIN)
+
+    with pytest.raises(ClosureLeftUndisposedError):
+        _step(project, "roadmaps/named.md", rig, instance=instance)("builder", {"peer": "razor"})
+
+    (message,) = rig.sent_messages
+    assert message == exchange_paths(project, f"{instance}/closures/named", "3").message
+    assert message.parent == (
+        exchange._ROOT / exchange._digest_of(project) / "instances" / "review" / "a1b2" / "c3d4" / "closures" / "named"
+    )
+    assert message.name == "3.message.md"
+
+
+def test_a_deposit_outside_the_step_s_own_instance_is_never_read_as_its_answer(tmp_path):
+    instance = "instances/review/a1b2/c3d4"
+    project, _ = _owing_project(tmp_path)
+    strays = []
+    for directory in ("closures", "instances/review/x/y/closures"):
+        stray = exchange_paths(project, directory, "3").answer
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        exchange.deposit(stray, ESCALATED)
+        strays.append(stray)
+    rig = Rig(project, f"{instance}/closures", 3, PLAIN)
+
+    with pytest.raises(ClosureLeftUndisposedError):
+        _step(project, "ROADMAP.md", rig, instance=instance)("builder", {"peer": "razor"})
+
+    (message,) = rig.sent_messages
+    assert message == exchange_paths(project, f"{instance}/closures", "3").message
+    assert len(rig.calls) == 1
+    assert all(stray.exists() for stray in strays)
+
+
 def test_a_roadmap_with_nothing_owed_ends_done_with_no_send(tmp_path):
     roadmap = closure_tree.phase_roadmap((3, ("- [x] **3.1 — Alpha** — done",)))
     project = closure_tree.build(tmp_path, roadmap=roadmap)
@@ -149,3 +191,43 @@ def test_a_roadmap_with_nothing_owed_ends_done_with_no_send(tmp_path):
 
     assert _step(project, "ROADMAP.md", rig)("builder", {"peer": "razor"}) == "done"
     assert rig.calls == []
+
+
+def _project_template(project: Path) -> Path:
+    path = project / ".ai-factory" / "scenarios" / "templates" / "closure.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("Close against {base} from {head}.\n")
+    return path
+
+
+def _sent_text_with(project: Path, arguments) -> str:
+    template = _project_template(project)
+    rig = Rig(project, "closures", 3, PLAIN)
+    with pytest.raises(ClosureLeftUndisposedError):
+        _step(project, "ROADMAP.md", rig, template=template, arguments=arguments)("builder", {"peer": "razor"})
+    (text,) = rig.sent_texts
+    return text
+
+
+def test_a_declared_argument_is_filled_into_the_template_with_its_own_value(tmp_path):
+    project, _ = _owing_project(tmp_path)
+
+    text = _sent_text_with(project, {"base": "main", "head": "feature"})
+
+    assert "Close against main from feature." in text
+
+
+def test_the_values_the_check_returns_fill_the_template_as_the_declared_ones_do(tmp_path):
+    project, _ = _owing_project(tmp_path)
+    checked = check_arguments("pr", ("base", "head"), ["head=feature", "base=main"])
+
+    text = _sent_text_with(project, checked)
+
+    assert "Close against main from feature." in text
+
+
+def test_the_checked_values_follow_the_declared_order_whatever_the_command_line_order(tmp_path):
+    checked = check_arguments("pr", ("base", "head"), ["head=feature", "base=main"])
+
+    assert list(checked) == ["base", "head"]
+    assert list(checked.values()) == ["main", "feature"]

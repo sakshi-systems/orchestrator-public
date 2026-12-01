@@ -61,7 +61,7 @@ Every fault the orchestrator can meet, and the handling it requires.
 |---|---|
 | No usable identity for a named roadmap | A halt |
 | A named roadmap that does not exist | A halt |
-| An owner line that does not match | A halt |
+| An owner line that does not match, on `my` | A halt |
 | Recognized invalid, corrupt, unreadable or ambiguous persisted resume metadata, or a resumable runtime-owner mismatch | A halt — see [Resume](../features/resume.md) |
 | A resume that would start past the attempt budget | A halt |
 | An operator stopping the run | A halt — a soft stop lets the current task finish, with the machine kept awake until it has, a forced one ends it immediately |

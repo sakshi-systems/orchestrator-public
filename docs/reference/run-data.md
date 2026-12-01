@@ -4,7 +4,7 @@
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. Where `--roadmap VALUE` is absent, a command takes the roadmap a run of the project would take, and a given value means what it means for a run ([Named roadmaps — What it is](../features/named-roadmaps.md#what-it-is)).
+The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. Where `--roadmap VALUE` is absent, a command takes the roadmap a run of the project would take, and a given value is one the setting `roadmap_path` takes, `my` or an explicit relative path under `.ai-factory`, and never a slug ([Named roadmaps — What it is](../features/named-roadmaps.md#what-it-is)).
 
 ```text
 orchestrator show     [--project-dir DIR] [--roadmap VALUE] TASK

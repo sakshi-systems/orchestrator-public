@@ -21,7 +21,12 @@ from orchestrator import user_slug as user_slug_module
 from orchestrator.agents import REVIEW_VERIFY, TEST_RUN_VERIFY, Planner, SpecLayer
 from orchestrator.errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RateLimitError, RunStoppedError
 from orchestrator.config import OrchestratorConfig, load_config, role_runtimes
-from orchestrator.layout import _artifact_subdir, _resolve_roadmap_relpath, _tests_sibling
+from orchestrator.layout import (
+    _artifact_subdir,
+    _resolve_roadmap_relpath,
+    _resolve_run_roadmap_relpath,
+    _tests_sibling,
+)
 from orchestrator.notify import Outcome
 from orchestrator.protocol import _read_sessions
 from orchestrator.pipeline import (
@@ -1181,6 +1186,67 @@ def test_resolve_roadmap_relpath_dotted_tests_alias_selects_the_flat_namespace(t
     relpath = _resolve_roadmap_relpath(config, tmp_path, "./ROADMAP_TESTS.md")
     assert relpath == "ROADMAP_TESTS.md"
     assert _artifact_subdir(relpath) is None
+
+
+# ---------------------------------------------------------------------------
+# _resolve_run_roadmap_relpath: absent, 'my' and a slug
+# ---------------------------------------------------------------------------
+
+
+def _write_named_roadmap(project, slug, first_line="> Owner: alice@example.com"):
+    path = project / ".ai-factory" / "roadmaps" / f"{slug}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{first_line}\n\n- [ ] **Task** — one\n")
+    return path
+
+
+def test_resolve_run_roadmap_relpath_absent_value_and_path_returns_default(tmp_path):
+    config = _config_with_roadmap_path(None)
+    assert _resolve_run_roadmap_relpath(config, tmp_path, None) == "ROADMAP.md"
+
+
+def test_resolve_run_roadmap_relpath_absent_value_falls_back_to_the_configured_path(tmp_path):
+    config = _config_with_roadmap_path("roadmaps/bob.md")
+    assert _resolve_run_roadmap_relpath(config, tmp_path, None) == "roadmaps/bob.md"
+
+
+def test_resolve_run_roadmap_relpath_my_with_matching_owner(tmp_path, monkeypatch):
+    _write_named_roadmap(tmp_path, "alice")
+    _patch_git_identity(monkeypatch, email="alice@example.com")
+    config = _config_with_roadmap_path(None)
+    assert _resolve_run_roadmap_relpath(config, tmp_path, "my") == "roadmaps/alice.md"
+
+
+def test_resolve_run_roadmap_relpath_slug_returns_the_named_roadmap(tmp_path):
+    _write_named_roadmap(tmp_path, "alice")
+    config = _config_with_roadmap_path(None)
+    assert _resolve_run_roadmap_relpath(config, tmp_path, "alice") == "roadmaps/alice.md"
+
+
+@pytest.mark.parametrize("roadmap_path", ["my", "roadmaps/bob.md"])
+def test_resolve_run_roadmap_relpath_slug_wins_over_the_configured_path(tmp_path, monkeypatch, roadmap_path):
+    _write_named_roadmap(tmp_path, "alice")
+    _patch_git_identity(monkeypatch, email="someone.else@example.com")
+    config = _config_with_roadmap_path(roadmap_path)
+    assert _resolve_run_roadmap_relpath(config, tmp_path, "alice") == "roadmaps/alice.md"
+
+
+def test_resolve_run_roadmap_relpath_slug_with_missing_file_halts(tmp_path):
+    config = _config_with_roadmap_path(None)
+    with pytest.raises(HaltError) as exc:
+        _resolve_run_roadmap_relpath(config, tmp_path, "alice")
+    assert "Named roadmap not found" in str(exc.value)
+    assert ".ai-factory/roadmaps/alice.md" in str(exc.value)
+
+
+def test_resolve_run_roadmap_relpath_owner_line_gates_my_alone(tmp_path, monkeypatch):
+    _write_named_roadmap(tmp_path, "alice", first_line="> Owner: someone.else@example.org")
+    _patch_git_identity(monkeypatch, email="alice@example.com")
+    config = _config_with_roadmap_path(None)
+    with pytest.raises(HaltError) as exc:
+        _resolve_run_roadmap_relpath(config, tmp_path, "my")
+    assert "owner line does not match" in str(exc.value)
+    assert _resolve_run_roadmap_relpath(config, tmp_path, "alice") == "roadmaps/alice.md"
 
 
 # ---------------------------------------------------------------------------
@@ -3889,11 +3955,14 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def _scenario_cli(env, monkeypatch, name, proof=None):
-    monkeypatch.setattr(sys, "argv", [
+def _scenario_cli(env, monkeypatch, name, proof=None, roadmap=None):
+    argv = [
         "orchestrator", "run", name, str(env.project),
         "--completion-file", str(proof or env.proof), "--invocation-id", COMPLETION_ID,
-    ])
+    ]
+    if roadmap is not None:
+        argv += ["--roadmap", roadmap]
+    monkeypatch.setattr(sys, "argv", argv)
     return main_module.cli()
 
 
@@ -3989,6 +4058,81 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
         assert env.reports == [Outcome.RUN_DONE]
         _assert_completion(env, "SUCCESS")
         assert "SCENARIO DONE" in capsys.readouterr().out
+
+
+def _recording_process(env, captured):
+    def record(project, task, mode):
+        captured.append(mode.roadmap_relpath)
+        mark_done(project / ".ai-factory" / mode.roadmap_relpath, task)
+
+    env.process = record
+
+
+def test_run_scenario_roadmap_option_names_the_walks_roadmap(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "one", "steps:\n  - walk: implement\n")
+    _write_named_roadmap(env.project, "alice")
+    captured = []
+    _recording_process(env, captured)
+    assert _scenario_cli(env, monkeypatch, "one", roadmap="alice") is None
+    assert captured == ["roadmaps/alice.md"]
+    _assert_completion(env, "SUCCESS")
+
+
+def test_run_scenario_roadmap_option_takes_the_tests_sibling_in_a_test_walk(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "tests", "steps:\n  - walk: test\n")
+    _write_named_roadmap(env.project, "alice")
+    _write_named_roadmap(env.project, "alice-tests")
+    captured = []
+    _recording_process(env, captured)
+    assert _scenario_cli(env, monkeypatch, "tests", roadmap="alice") is None
+    assert captured == ["roadmaps/alice-tests.md"]
+
+
+def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(completion_env, monkeypatch):
+    env = completion_env
+    env.config = dataclasses.replace(env.config, heads={
+        word: {"repository": str(env.project), "owner": "o", "folder": word}
+        for word in ("builder", "razor")
+    })
+    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    _write_scenario(env, "closing", "steps:\n  - walk: implement\n  - close: builder\n    peer: razor\n")
+    _write_named_roadmap(env.project, "alice")
+    captured, closed = [], []
+    _recording_process(env, captured)
+
+    class RecordingClose:
+        def __init__(self, **kwargs):
+            closed.append(kwargs["relpath"])
+
+        def __call__(self, value, options):
+            return "done"
+
+    monkeypatch.setattr(main_module, "CloseStep", RecordingClose)
+    assert _scenario_cli(env, monkeypatch, "closing", roadmap="alice") is None
+    assert captured == ["roadmaps/alice.md"]
+    assert closed == captured
+
+
+@pytest.mark.parametrize("value", ["", "..", "a/b"])
+def test_run_scenario_roadmap_value_that_is_no_slug_is_refused_before_the_configuration(
+    completion_env, monkeypatch, capsys, value,
+):
+    env = completion_env
+    _write_scenario(env, "one", "steps:\n  - walk: implement\n")
+    loaded = []
+    monkeypatch.setattr(main_module, "load_config", lambda *a, **kw: loaded.append(1))
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "one", roadmap=value)
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert "roadmap value is refused" in lines[0] and repr(value) in lines[0]
+    assert loaded == []
+    assert env.events == []
 
 
 def test_run_close_step_with_unresolvable_roadmap_reports_halted(completion_env, monkeypatch, capsys):

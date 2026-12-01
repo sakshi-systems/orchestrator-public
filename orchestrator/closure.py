@@ -33,11 +33,17 @@ class CloseStep:
         relpath: str,
         template: Path,
         heads: Mapping[str, tuple[HeadIdentity, HeadAgentBackend]],
+        arguments: Mapping[str, str],
+        instance: str,
     ) -> None:
         self._project_dir = project_dir
         self._relpath = relpath
         self._template = template
         self._heads = heads
+        self._arguments = arguments
+        # The instance's relative exchange directory; empty where the scenario
+        # declares no arguments.
+        self._instance = instance
 
     def __call__(self, value: str, options: Mapping[str, str]) -> str:
         phase = owed_phase(self._project_dir, self._relpath)
@@ -48,6 +54,8 @@ class CloseStep:
 
         segment = _artifact_subdir(self._relpath)
         directory = "closures" if segment is None else f"closures/{segment}"
+        if self._instance:
+            directory = f"{self._instance}/{directory}"
 
         def compose(paths: ExchangePaths) -> str:
             filled = fill_template(self._template, {
@@ -55,6 +63,7 @@ class CloseStep:
                 "roadmap": self._relpath,
                 "project": str(self._project_dir),
                 "peer": f"repository: {peer.repository}, owner: {peer.owner}, folder: {peer.folder}",
+                **self._arguments,
             })
             return "\n".join([
                 f"This is the closure of phase {phase} of the project at {self._project_dir}.",

@@ -5,7 +5,9 @@ whole, through ScenarioRefusal, when it does not fit; no value is converted.
 The module holds no step kind of its own: the caller hands each kind's values,
 the options a step of it reads and the outcomes a step of it returns. `cycle`
 is the engine's own key. The behaviour is docs/features/scenario-engine.md; the
-values live in docs/reference/scenario-engine.md.
+values live in docs/reference/scenario-engine.md. The top level holds `steps`
+and an optional `arguments`; the name grammar and the engine's own names come
+from scenario_lookup.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from ruamel.yaml.constructor import DuplicateKeyError
 from ruamel.yaml.error import YAMLError
 
 from .errors import ScenarioRefusal
+from .scenario_lookup import PLACEHOLDERS, is_placeholder_name
 
 _QUOTED_NAME = re.compile(r'"([^"]*)"')
 
@@ -65,9 +68,11 @@ class Cycle:
 
 @dataclass(frozen=True)
 class Scenario:
-    """The steps and cycles of a scenario, in the file's order."""
+    """The steps and cycles of a scenario, in the file's order, and the names of
+    its declared arguments in declared order."""
 
     steps: tuple[Step | Cycle, ...]
+    arguments: tuple[str, ...] = ()
 
 
 def refusal(path: Path, concern: str, detail: str = "") -> ScenarioRefusal:
@@ -253,6 +258,29 @@ def _load_cycle(
     return Cycle(until, tuple(members))
 
 
+def _load_arguments(path: Path, raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        raise refusal(path, f"arguments: a list is required, found {type(raw).__name__}")
+    names: list[str] = []
+    for i, name in enumerate(raw):
+        where = f"arguments[{i}]"
+        if type(name) is not str:
+            raise refusal(
+                path, f"{where}: a string is required, found {type(name).__name__}"
+            )
+        if not is_placeholder_name(name):
+            raise refusal(
+                path,
+                f"{where}: {name!r} is not allowed; lowercase letters only are required",
+            )
+        if name in PLACEHOLDERS:
+            raise refusal(path, f"{where}: {name!r} is an engine placeholder name")
+        if name in names:
+            raise refusal(path, f"{where}: {name!r} is declared twice")
+        names.append(name)
+    return tuple(names)
+
+
 def load_scenario(path: Path, kinds: Mapping[str, StepKind]) -> Scenario:
     """Load the scenario file at `path`, or raise ScenarioRefusal.
 
@@ -266,8 +294,11 @@ def load_scenario(path: Path, kinds: Mapping[str, StepKind]) -> Scenario:
             path, f"top level: a mapping is required, found {type(data).__name__}"
         )
     for key in data:
-        if key != "steps":
-            raise refusal(path, f"{key}: only `steps` is allowed at the top level")
+        if key not in ("steps", "arguments"):
+            raise refusal(
+                path,
+                f"{key}: only `steps` and `arguments` are allowed at the top level",
+            )
     if "steps" not in data:
         raise refusal(path, "steps: missing")
     raw_steps = data["steps"]
@@ -282,4 +313,5 @@ def load_scenario(path: Path, kinds: Mapping[str, StepKind]) -> Scenario:
         _load_step(path, raw, f"steps[{i}]", kinds, False)
         for i, raw in enumerate(raw_steps)
     ]
-    return Scenario(steps=tuple(steps))
+    arguments = _load_arguments(path, data["arguments"]) if "arguments" in data else ()
+    return Scenario(steps=tuple(steps), arguments=arguments)

@@ -68,6 +68,40 @@ def test_duplicate_key_inside_a_step(tmp_path):
 def test_unknown_top_level_key(tmp_path):
     first = _refused(tmp_path, "steps:\n  - walk: test\nextra: 1\n")
     assert "extra" in first
+    assert "`steps` and `arguments`" in first
+
+
+def test_arguments_load_in_declared_order(tmp_path):
+    path = _write(
+        tmp_path,
+        "arguments: [head, base, mid]\nsteps:\n  - walk: test\n",
+    )
+    assert load_scenario(path, KINDS) == Scenario(
+        steps=(Step("walk", "test"),), arguments=("head", "base", "mid")
+    )
+
+
+def test_no_arguments_key_gives_an_empty_tuple(tmp_path):
+    path = _write(tmp_path, "steps:\n  - walk: test\n")
+    assert load_scenario(path, KINDS).arguments == ()
+
+
+@pytest.mark.parametrize(
+    "declaration, concern",
+    [
+        ("base", "arguments: a list is required, found str"),
+        ("[1]", "arguments[0]: a string is required, found int"),
+        ("[Base]", "is not allowed; lowercase letters only are required"),
+        ("[base_x]", "is not allowed; lowercase letters only are required"),
+        ("[phase]", "arguments[0]: 'phase' is an engine placeholder name"),
+        ("[base, base]", "arguments[1]: 'base' is declared twice"),
+    ],
+)
+def test_arguments_refusals(tmp_path, declaration, concern):
+    first = _refused(
+        tmp_path, f"arguments: {declaration}\nsteps:\n  - walk: test\n"
+    )
+    assert concern in first
 
 
 def test_unknown_step_key(tmp_path):
