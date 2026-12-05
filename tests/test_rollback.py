@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from orchestrator import run_data
-from orchestrator.config import OrchestratorConfig
 from orchestrator.errors import RunDataRefusal
 from orchestrator.iteration_ref import make_iteration_commit, push_iteration_ref
 from orchestrator.ports import Repository
@@ -128,21 +127,19 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     return project
 
 
-def _rollback(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+def _rollback(root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md") -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, with the machine's base the tree
     carries and git's configuration files silenced, so the command reads no
-    config of the machine it runs on."""
+    config of the machine it runs on. The required `--roadmap` is given as
+    `roadmap` where the arguments name none; None leaves the option out."""
+    if roadmap is not None and "--roadmap" not in arguments:
+        arguments = ("--roadmap", roadmap, *arguments)
     environment = git_environment()
     environment["ORCHESTRATOR_CONFIG"] = str(root / "base.json")
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.main", "rollback", *arguments],
         cwd=REPO, env=environment, capture_output=True,
     )
-
-
-def _config() -> OrchestratorConfig:
-    return OrchestratorConfig(max_iterations=3, usage_threshold_5h=90, usage_threshold_weekly=95,
-                              enable_phase_sessions=False)
 
 
 def _task_of(project: Path, address: str):
@@ -260,7 +257,7 @@ def test_a_task_rolled_back_to_verify_still_lists_it(tmp_path):
     """The rollback leaves the record's step at `implemented:1`, so the
     position stays listed for the task it just rolled back."""
     project = _project(tmp_path)
-    run_data.rollback(_config(), project, task="1.1", position="verify")
+    run_data.rollback(project, roadmap="ROADMAP.md", task="1.1", position="verify")
     assert _positions(project) == ["start", "plan-review", "verify"]
 
 
@@ -286,7 +283,7 @@ def test_plan_review_leaves_the_plan_and_the_tree_and_rewrites_the_record(tmp_pa
     project = _project(tmp_path)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "plan-review")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 1,\n  "position": "plan-review"\n}\n'
+    assert result.stdout == b'{\n  "version": 2,\n  "position": "plan-review"\n}\n'
     record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
     assert record == {
         "runtime": RECORD_ON["runtime"],
@@ -309,7 +306,7 @@ def test_verify_keeps_the_plan_reviews_and_the_implementer_s_session(tmp_path):
     project = _project(tmp_path)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "verify")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 1,\n  "position": "verify"\n}\n'
+    assert result.stdout == b'{\n  "version": 2,\n  "position": "verify"\n}\n'
     record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
     # The full record: the implementer's session stays, the code reviewer's —
     # its reviews discarded — and the escalation go.
@@ -334,7 +331,7 @@ def test_implement_returns_the_planning_off_record_to_planning(tmp_path):
     project = _project(tmp_path, record=RECORD_OFF)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "implement")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 1,\n  "position": "implement"\n}\n'
+    assert result.stdout == b'{\n  "version": 2,\n  "position": "implement"\n}\n'
     record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
     assert record == {
         "runtime": RECORD_OFF["runtime"],
@@ -365,7 +362,7 @@ def test_start_leaves_a_tracked_change_an_untracked_file_and_an_ignored_file_as_
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 1,\n  "position": "start"\n}\n'
+    assert result.stdout == b'{\n  "version": 2,\n  "position": "start"\n}\n'
     # A tracked change, an untracked file and an ignored file stand as they
     # were, byte for byte — the staged addition and the attempt's work in a
     # new directory no less.
@@ -406,7 +403,7 @@ def test_a_ref_removal_warning_never_reaches_the_command_s_standard_output(tmp_p
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 1,\n  "position": "start"\n}\n'
+    assert result.stdout == b'{\n  "version": 2,\n  "position": "start"\n}\n'
     assert "could not be removed, continuing anyway" in result.stderr.decode("utf-8")
     # The rollback finished: the group is gone however the remote answered.
     assert _factory_files(project) == {"ROADMAP.md"}
@@ -523,19 +520,19 @@ def _crash_after(monkeypatch: pytest.MonkeyPatch, steps: list[str], count: int) 
 def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, monkeypatch, position, crash_at):
     record = _RECORD_OF_POSITION[position]
     clean = _project(tmp_path / "clean", record=record)
-    run_data.rollback(_config(), clean, task="1.1", position=position)
+    run_data.rollback(clean, roadmap="ROADMAP.md", task="1.1", position=position)
     end_state = _state_of(clean)
 
     crashed = _project(tmp_path / "crashed", record=record)
     with pytest.raises(RuntimeError, match="injected crash"):
         with pytest.MonkeyPatch.context() as mp:
             _crash_after(mp, _STEPS[position], crash_at)
-            run_data.rollback(_config(), crashed, task="1.1", position=position)
+            run_data.rollback(crashed, roadmap="ROADMAP.md", task="1.1", position=position)
     # The position is still listed for the crashed project, or the crash ate
     # the last step and the state already is the end state.
     assert position in _positions(crashed) or _state_of(crashed) == end_state
     try:
-        run_data.rollback(_config(), crashed, task="1.1", position=position)
+        run_data.rollback(crashed, roadmap="ROADMAP.md", task="1.1", position=position)
     except RunDataRefusal:
         pass  # nothing of the attempt remains to take a position
     assert _state_of(crashed) == end_state
@@ -543,8 +540,20 @@ def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, m
 
 def test_a_repeated_start_after_the_last_step_refuses_with_nothing_left(tmp_path):
     project = _project(tmp_path)
-    run_data.rollback(_config(), project, task="1.1", position="start")
+    run_data.rollback(project, roadmap="ROADMAP.md", task="1.1", position="start")
     end_state = _state_of(project)
     with pytest.raises(RunDataRefusal, match="has no attempt"):
-        run_data.rollback(_config(), project, task="1.1", position="start")
+        run_data.rollback(project, roadmap="ROADMAP.md", task="1.1", position="start")
     assert _state_of(project) == end_state
+
+
+def test_a_missing_roadmap_option_refuses_and_changes_nothing(tmp_path):
+    project = _project(tmp_path)
+    before = _state_of(project)
+    result = _rollback(project.parent, "--project-dir", str(project), "1.1", "start", roadmap=None)
+    assert result.returncode == 1
+    assert result.stdout == b""
+    stderr = result.stderr.decode("utf-8")
+    assert len(stderr.splitlines()) == 1
+    assert "--roadmap" in stderr
+    assert _state_of(project) == before

@@ -50,6 +50,8 @@ def _command(root: Path, command: str, payload: bytes | None, *arguments: str) -
 
 
 def _show(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+    if "--roadmap" not in arguments:
+        arguments = ("--roadmap", "ROADMAP.md", *arguments)
     return _command(root, "show", None, *arguments)
 
 
@@ -84,7 +86,7 @@ def _disposition_of(root: Path, affects: str, text: str, *show_arguments: str) -
 
 
 def _deposit(*items: dict) -> bytes:
-    return json.dumps({"version": 1, "dispositions": list(items)}).encode("utf-8")
+    return json.dumps({"version": 2, "dispositions": list(items)}).encode("utf-8")
 
 
 def _item(entry: str, kind: str, target: object = None) -> dict:
@@ -114,7 +116,7 @@ def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes)
     result = _dispose(project.parent, payload, "--project-dir", str(project))
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert result.stdout.decode("utf-8") == json.dumps(
-        {"version": 1, "disposed": expected_entries}, ensure_ascii=False, indent=2,
+        {"version": 2, "disposed": expected_entries}, ensure_ascii=False, indent=2,
     ) + "\n"
 
 
@@ -352,7 +354,7 @@ def test_a_deposit_that_is_not_the_object_of_version_and_dispositions_refuses(tm
     _assert_refused(project, "The deposit is not an object of version and dispositions", b"[1]")
     _assert_refused(project, "The deposit is not an object of version and dispositions", b"{}")
     _assert_refused(project, "The deposit is not an object of version and dispositions",
-                    b'{"version": 1}')
+                    b'{"version": 2}')
     _assert_refused(project, "The deposit is not an object of version and dispositions",
                     b'{"dispositions": []}')
     assert _records(project) == before
@@ -361,8 +363,8 @@ def test_a_deposit_that_is_not_the_object_of_version_and_dispositions_refuses(tm
 def test_a_version_the_command_does_not_support_refuses(tmp_path):
     project = _project(tmp_path)
     before = _records(project)
-    _assert_refused(project, "The deposit's version is not supported: 2",
-                    b'{"version": 2, "dispositions": []}')
+    _assert_refused(project, "The deposit's version is not supported: 1",
+                    b'{"version": 1, "dispositions": []}')
     _assert_refused(project, "The deposit's version is not supported: '1'",
                     b'{"version": "1", "dispositions": []}')
     _assert_refused(project, "The deposit's version is not supported: True",
@@ -374,7 +376,7 @@ def test_dispositions_that_are_not_a_list_refuse(tmp_path):
     project = _project(tmp_path)
     before = _records(project)
     _assert_refused(project, "The deposit's dispositions are not a list",
-                    b'{"version": 1, "dispositions": {}}')
+                    b'{"version": 2, "dispositions": {}}')
     assert _records(project) == before
 
 
@@ -382,11 +384,11 @@ def test_an_item_that_is_not_an_object_of_entry_and_disposition_refuses(tmp_path
     project = _project(tmp_path)
     before = _records(project)
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 1, "dispositions": ["x"]}')
+                    b'{"version": 2, "dispositions": ["x"]}')
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 1, "dispositions": [{"entry": "x"}]}')
+                    b'{"version": 2, "dispositions": [{"entry": "x"}]}')
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 1, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
+                    b'{"version": 2, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
     assert _records(project) == before
 
 
@@ -411,7 +413,7 @@ def test_an_entry_no_task_holds_refuses(tmp_path):
                     _deposit(_item("0" * 64, "fixed")))
     # An entry that is no name at all is an entry no task holds.
     _assert_refused(project, "The deposit names an entry no task holds: ['not a name']",
-                    b'{"version": 1, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
+                    b'{"version": 2, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
     assert _records(project) == before
 
 

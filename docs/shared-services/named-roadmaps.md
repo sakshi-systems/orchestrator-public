@@ -32,7 +32,7 @@ A slug is one path component. A value that is not one, an empty value included, 
 
 A slug runs another person's roadmap on one's own subscription and in one's own environment, so that one roadmap can run on two machines and the results can be compared. The run works in one's own clone and pushes after every task, as every run does, so a comparison run on another's slug belongs on a branch of its own. The test roadmap follows the chosen one — `orchestrator run test --roadmap alice` walks `roadmaps/alice-tests.md` — and the artifacts lie under the slug's stem, as for any named roadmap.
 
-The commands over a run's data take the same values, and require the option: they have no default roadmap ([Addressing a task and a phase](run-data.md#addressing-a-task-and-a-phase)).
+The commands over a run's data take no slug: they require the option, have no default roadmap, and name the roadmap by `my` or by its path ([Addressing a task and a phase](run-data.md#addressing-a-task-and-a-phase)).
 
 ## Moving an existing project
 

@@ -589,21 +589,21 @@ def cli() -> None:
     show_parser = subparsers.add_parser("show", help="Show what the orchestrator holds for a task or a phase, as JSON")
     show_parser.error = _refuse_usage
     show_parser.add_argument("--project-dir", help="Path to the project directory")
-    show_parser.add_argument("--roadmap", help="The roadmap to read, as the run's roadmap_path takes it")
+    show_parser.add_argument("--roadmap", required=True, help="my, or the roadmap's path relative to .ai-factory")
     show_parser.add_argument("task", nargs="?", help=_TASK_HELP)
     show_parser.add_argument("--phase", help="The phase's number")
 
     rollback_parser = subparsers.add_parser("rollback", help="Take a task back to a position show listed for it")
     rollback_parser.error = _refuse_usage
     rollback_parser.add_argument("--project-dir", help="Path to the project directory")
-    rollback_parser.add_argument("--roadmap", help="The roadmap to read, as the run's roadmap_path takes it")
+    rollback_parser.add_argument("--roadmap", required=True, help="my, or the roadmap's path relative to .ai-factory")
     rollback_parser.add_argument("task", help=_TASK_HELP)
     rollback_parser.add_argument("position", help="The position show lists for the task")
 
     sweep_parser = subparsers.add_parser("sweep", help="Remove the run's artifacts of a phase whose every task is done")
     sweep_parser.error = _refuse_usage
     sweep_parser.add_argument("--project-dir", help="Path to the project directory")
-    sweep_parser.add_argument("--roadmap", help="The roadmap to read, as the run's roadmap_path takes it")
+    sweep_parser.add_argument("--roadmap", required=True, help="my, or the roadmap's path relative to .ai-factory")
     sweep_parser.add_argument("--phase", help="The phase's number")
 
     dispose_parser = subparsers.add_parser("dispose", help="Record the dispositions of a closure's deposit read from standard input")
@@ -652,20 +652,18 @@ def cli() -> None:
         return
 
     if args.command in ("show", "rollback", "sweep"):
-        # The commands answer from the run's data alone: they load the
-        # configuration as a run does and touch none of the run's state,
-        # handlers or loops. A rollback changes the run's records, artifacts
-        # and working tree — the head's exchange files among the things it
-        # leaves where they stand — and a sweep removes the run's artifacts
-        # of a finished phase alone.
+        # The commands answer from the run's data alone: they read no settings
+        # and touch none of the run's state, handlers or loops. A rollback
+        # changes the run's records, artifacts and working tree — the head's
+        # exchange files among the things it leaves where they stand — and a
+        # sweep removes the run's artifacts of a finished phase alone.
         try:
-            config = load_config(project_dir=project_dir, user_slug=_run_settings_slug(project_dir))
             if args.command == "show":
-                show(config, project_dir, roadmap=args.roadmap, task=args.task, phase=args.phase)
+                show(project_dir, roadmap=args.roadmap, task=args.task, phase=args.phase)
             elif args.command == "rollback":
-                rollback(config, project_dir, roadmap=args.roadmap, task=args.task, position=args.position)
+                rollback(project_dir, roadmap=args.roadmap, task=args.task, position=args.position)
             else:
-                sweep(config, project_dir, roadmap=args.roadmap, phase=args.phase)
+                sweep(project_dir, roadmap=args.roadmap, phase=args.phase)
         except (RunDataRefusal, HaltError, SystemExit) as e:
             refuse(e)
         return

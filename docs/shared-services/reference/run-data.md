@@ -4,7 +4,7 @@
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. `--roadmap VALUE` names the roadmap and every command requires it; its values are those `orchestrator run` takes ([Named roadmaps](../named-roadmaps.md#a-run-takes-a-roadmap-by-slug)). No command reads either engine's settings.
+The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. `--roadmap VALUE` names the roadmap and every command requires it; its value is `my` or the roadmap's path relative to `.ai-factory` ([Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase)). No command reads either engine's settings.
 
 ```text
 orchestrator show     --roadmap VALUE [--project-dir DIR] TASK
@@ -18,13 +18,13 @@ orchestrator dispose  --roadmap VALUE [--project-dir DIR]
 
 Each command exits with status `0` when it acts and prints one JSON object on standard output. It exits with status `1`, prints one line on standard error, prints nothing on standard output and changes nothing when it refuses. A refusal is any of these:
 
-- `--roadmap` is absent, the refusal naming the option;
+- `--roadmap` is absent, the refusal naming the option, or is an absolute path or holds a `..` segment;
 - the roadmap does not exist, or the phase or the task is not in it;
 - a flat task's title stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;
 - `rollback` is given a position that `show` did not list for the task, or a task that is done or has no attempt;
 - `sweep` is given a phase that holds a task whose roadmap line is not done, the tasks being named;
-- `dispose` is given input that is not valid UTF-8 or JSON, a `version` it does not support, an entry that no task holds or that the deposit names twice, a disposition that is not an object of `kind` and, for `routed`, `target`, a `kind` outside the three, a `routed` with no `target` or another `kind` with one, a `target` that is not an object of `spec`, a string, or of `roadmap`, a string, and `phase`, an integer, or a disposition for an entry that already holds a different recorded one, the refusal naming the one it holds.
+- `dispose` is given input that is not valid UTF-8 or JSON, a `version` it does not support, an entry that no task of the roadmap holds or that the deposit names twice, a disposition that is not an object of `kind` and, for `routed`, `target`, a `kind` outside the three, a `routed` with no `target` or another `kind` with one, a `target` that is not an object of `spec`, a string, or of `roadmap`, a string, and `phase`, an integer, or a disposition for an entry that already holds a different recorded one, the refusal naming the one it holds.
 
 ## The JSON
 

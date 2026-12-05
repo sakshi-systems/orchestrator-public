@@ -39,13 +39,43 @@ def _slug_roadmap_relpath(project_dir: Path, slug: str) -> str:
     return relpath
 
 
-def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, roadmap: str | None = None) -> str:
-    """Three explicit states keyed on the roadmap value: absent, 'my', or an
-    explicit path.
+def resolve_my_roadmap(project_dir: Path) -> str:
+    """The current developer's named roadmap, `roadmaps/<slug>.md`, from the
+    project alone — no settings are read.
 
-    The value is `roadmap` — the ``--roadmap`` option's — where one is given,
-    and the configured `roadmap_path` where none is, so a run of the project
-    and a command over its data take the same roadmap.
+    The slug comes from the git identity; the file must exist and its first
+    line must be the owner line of that identity. Halts with the shared no-slug
+    text where no slug derives, with "Named roadmap not found" where the file
+    is absent, and where the owner line does not match.
+    """
+    slug = user_slug(project_dir)
+    if slug is None:
+        raise HaltError(USER_SLUG_MISSING)
+    relpath = _slug_roadmap_relpath(project_dir, slug)
+    roadmap_file = project_dir / ".ai-factory" / relpath
+
+    lines = roadmap_file.read_text().splitlines()
+    first_line = lines[0] if lines else ""
+    identity = (
+        git_config_value(project_dir, "user.email")
+        or git_config_value(project_dir, "user.name")
+    )
+    expected_owner = f"> Owner: {identity}"
+    if first_line.strip() != expected_owner:
+        raise HaltError(
+            f"Named roadmap owner line does not match the current git identity\n"
+            f"{relpath}: {first_line!r} vs. expected {expected_owner!r}"
+        )
+    return relpath
+
+
+def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, roadmap: str | None = None) -> str:
+    """The script engine's resolution of the roadmap in play: three explicit
+    states keyed on the roadmap value — absent, 'my', or an explicit path.
+
+    The value is `roadmap` where one is given, and the configured
+    `roadmap_path` where none is. 'my' is delegated to `resolve_my_roadmap`,
+    whose no-slug halt gains the script engine's line about `roadmap_path`.
 
     An explicit path is returned in its normalized form: redundant separators
     and ``.`` components come off, so the alias ``./ROADMAP.md`` is the
@@ -59,28 +89,12 @@ def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path, road
         return "ROADMAP.md"
 
     if value == "my":
-        slug = user_slug(project_dir)
-        if slug is None:
+        if user_slug(project_dir) is None:
             raise HaltError(
                 f"{USER_SLUG_MISSING}\n"
                 f"or set roadmap_path to an explicit path."
             )
-        relpath = _slug_roadmap_relpath(project_dir, slug)
-        roadmap_file = project_dir / ".ai-factory" / relpath
-
-        lines = roadmap_file.read_text().splitlines()
-        first_line = lines[0] if lines else ""
-        identity = (
-            git_config_value(project_dir, "user.email")
-            or git_config_value(project_dir, "user.name")
-        )
-        expected_owner = f"> Owner: {identity}"
-        if first_line.strip() != expected_owner:
-            raise HaltError(
-                f"Named roadmap owner line does not match the current git identity\n"
-                f"{relpath}: {first_line!r} vs. expected {expected_owner!r}"
-            )
-        return relpath
+        return resolve_my_roadmap(project_dir)
 
     return str(Path(value))
 

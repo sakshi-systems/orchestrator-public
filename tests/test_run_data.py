@@ -18,7 +18,7 @@ from tests.run_tree import build
 REPO = Path(__file__).resolve().parents[1]
 
 ALPHA = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -125,7 +125,7 @@ ALPHA = r"""{
 """
 
 BETA = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -233,7 +233,7 @@ BETA = r"""{
 """
 
 GAMMA = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -281,7 +281,7 @@ GAMMA = r"""{
 """
 
 DELTA = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -297,7 +297,7 @@ DELTA = r"""{
 """
 
 ZETA = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -313,7 +313,7 @@ ZETA = r"""{
 """
 
 PHASE_ONE = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "phase",
   "roadmap": "ROADMAP.md",
   "phase": 1,
@@ -459,7 +459,7 @@ PHASE_ONE = r"""{
 """
 
 PHASE_TWO = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "phase",
   "roadmap": "ROADMAP.md",
   "phase": 2,
@@ -483,7 +483,7 @@ PHASE_TWO = r"""{
 """
 
 COVER = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP_TESTS.md",
   "task": {
@@ -544,7 +544,7 @@ COVER = r"""{
 """
 
 ETA = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "roadmaps/named.md",
   "task": {
@@ -605,7 +605,7 @@ ETA = r"""{
 """
 
 MIGRATION = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP_TESTS.md",
   "task": {
@@ -622,7 +622,7 @@ MIGRATION = r"""{
 
 
 GAMMA_AGAIN = r"""{
-  "version": 1,
+  "version": 2,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -651,11 +651,14 @@ GAMMA_AGAIN = r"""{
 """
 
 
-def _show(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+def _show(root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md") -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, against the tree built under
     `root`, with the machine's base the tree carries and git's
     configuration files silenced, so the command reads no config of the
-    machine it runs on."""
+    machine it runs on. The required `--roadmap` is given as `roadmap` where
+    the arguments name none; None leaves the option out."""
+    if roadmap is not None and "--roadmap" not in arguments:
+        arguments = ("--roadmap", roadmap, *arguments)
     environment = git_environment()
     environment["ORCHESTRATOR_CONFIG"] = str(root / "base.json")
     return subprocess.run(
@@ -902,16 +905,14 @@ def test_an_unknown_option_refuses_as_one_line(tmp_path):
     _refuses(project, "unrecognized arguments: --bogus", "--project-dir", str(project), "--bogus", "1.1")
 
 
-def test_a_refusal_of_the_configuration_prints_its_first_line(tmp_path):
+def test_a_missing_roadmap_option_refuses_as_one_line(tmp_path):
     project = _project(tmp_path)
-    (tmp_path / "base.json").write_text('{"max_iterations": 3}', encoding="utf-8")
-    result = _show(project.parent, "--project-dir", str(project), "1.1")
+    result = _show(project.parent, "--project-dir", str(project), "1.1", roadmap=None)
     assert result.returncode == 1
     assert result.stdout == b""
     stderr = result.stderr.decode("utf-8")
     assert len(stderr.splitlines()) == 1
-    assert stderr.startswith("Invalid 'max_iterations' in ")
-    assert "(a value that shapes a run; it belongs in " in stderr
+    assert "--roadmap" in stderr
 
 
 def test_an_escalation_without_its_heading_gives_the_whole_answer(tmp_path):

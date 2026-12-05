@@ -34,12 +34,12 @@ from .artifact_layout import (
     sidecar_path,
     test_run_pattern,
 )
-from .config import OrchestratorConfig, validate_roadmap_path
+from .config import validate_roadmap_path
 from .dispositions import merge_items, read_record, record_path
 from .errors import RunDataRefusal
 from .exchange import remove_task
 from .iteration_ref import remove_iteration_refs
-from .layout import _artifact_subdir, _resolve_roadmap_relpath
+from .layout import _artifact_subdir, resolve_my_roadmap
 from .observations import collect_entries
 from .ports import Repository
 from .protocol import _has_escalation, _read_artifact, _read_sessions, _replace_sessions
@@ -50,7 +50,7 @@ from .roadmap import Task, find_task, parse_roadmap
 # The version of the JSON the commands print: a field added keeps it, and any
 # change to or removal of a command, a field, a token or a refusal takes the
 # next.
-RUN_DATA_VERSION = 1
+RUN_DATA_VERSION = 2
 
 # The positions a task can be taken back to, in the order `show` lists them.
 _START = "start"
@@ -136,28 +136,41 @@ def refuse(exception: BaseException) -> NoReturn:
     sys.exit(1)
 
 
-def show(config: OrchestratorConfig, project_dir: Path, *, roadmap: str | None = None, task: str | None = None, phase: str | None = None) -> None:
+def _command_roadmap(project_dir: Path, roadmap: str) -> tuple[str, Path]:
+    """The roadmap a command over a run's data addresses, from its required
+    ``--roadmap`` value alone — no settings are read: ``my`` is the current
+    developer's named roadmap, any other value a path relative to
+    `.ai-factory`, so a bare slug is a path and is refused as one that does not
+    exist. An absolute value or one with a ``..`` segment is refused by the
+    path check with a SystemExit. Returns the roadmap's path under
+    `.ai-factory` and its file."""
+    validate_roadmap_path(roadmap, None)
+    relpath = resolve_my_roadmap(project_dir) if roadmap == "my" else str(Path(roadmap))
+    roadmap_path = project_dir / ".ai-factory" / relpath
+    if not roadmap_path.is_file():
+        raise RunDataRefusal(f"The roadmap does not exist: .ai-factory/{relpath}")
+    return relpath, roadmap_path
+
+
+def show(project_dir: Path, *, roadmap: str, task: str | None = None, phase: str | None = None) -> None:
     """The `show` command: print what the orchestrator holds for the addressed
     task or phase as one JSON object, UTF-8 through the standard output, its
     `version` first and its keys in the order the reference gives them.
 
-    `roadmap` is the ``--roadmap`` option's value, taking the roadmap a run of
-    the project would take where none is given; `task` is the task's ``N.M``
+    `roadmap` is the required ``--roadmap`` value, ``my`` or a path relative to
+    `.ai-factory`; `task` is the task's ``N.M``
     or split child's ``N.M.k``, or a flat task's title, and `phase` a
     phase's number as written — exactly one of the two. Refuses through
-    RunDataRefusal, HaltError or the configuration's SystemExit, which the
-    dispatch prints as its first line on standard error with status 1.
+    RunDataRefusal, HaltError or the SystemExit of the roadmap path's check
+    (an absolute value or one with a ``..`` segment), which the dispatch
+    prints as its first line on standard error with status 1.
     """
     if task is not None:
         if phase is not None:
             raise RunDataRefusal("A selector is doubled: give a task or --phase, not both")
     elif phase is None:
         raise RunDataRefusal("A selector is missing: give a task or --phase")
-    validate_roadmap_path(roadmap, None)
-    relpath = _resolve_roadmap_relpath(config, project_dir, roadmap)
-    roadmap_path = project_dir / ".ai-factory" / relpath
-    if not roadmap_path.is_file():
-        raise RunDataRefusal(f"The roadmap does not exist: .ai-factory/{relpath}")
+    relpath, roadmap_path = _command_roadmap(project_dir, roadmap)
     listed = parse_roadmap(roadmap_path, keep_after_breakpoint=True)
     if task is None:
         # A task was not given, so a phase was — the selector check above saw
@@ -212,17 +225,18 @@ def positions_of(project_dir: Path, relpath: str, task: Task, group: TaskGroup |
     return positions
 
 
-def rollback(config: OrchestratorConfig, project_dir: Path, *, roadmap: str | None = None, task: str | None = None, position: str | None = None) -> None:
+def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, position: str | None = None) -> None:
     """The `rollback` command: take the addressed task back to the position
     `show` listed for it and print `version` and `position`.
 
-    `roadmap` is the ``--roadmap`` option's value, taking the roadmap a run of
-    the project would take where none is given; `task` is the task's ``N.M``
+    `roadmap` is the required ``--roadmap`` value, ``my`` or a path relative to
+    `.ai-factory`; `task` is the task's ``N.M``
     or split child's ``N.M.k``, or a flat task's title, and `position`
     one of the tokens `show` lists.
-    Refuses through RunDataRefusal, HaltError or the configuration's
-    SystemExit, which the dispatch prints as its first line on standard error
-    with status 1.
+    Refuses through RunDataRefusal, HaltError or the SystemExit of the
+    roadmap path's check (an absolute value or one with a ``..`` segment),
+    which the dispatch prints as its first line on standard error with
+    status 1.
 
     The order is the record first for every position but `start`, then the
     artifacts; `start` goes on to the task's iteration refs and the sidecar
@@ -231,11 +245,7 @@ def rollback(config: OrchestratorConfig, project_dir: Path, *, roadmap: str | No
     position until its last step is done."""
     if task is None or position is None:
         raise RunDataRefusal("A task and a position are required: rollback TASK POSITION")
-    validate_roadmap_path(roadmap, None)
-    relpath = _resolve_roadmap_relpath(config, project_dir, roadmap)
-    roadmap_path = project_dir / ".ai-factory" / relpath
-    if not roadmap_path.is_file():
-        raise RunDataRefusal(f"The roadmap does not exist: .ai-factory/{relpath}")
+    relpath, roadmap_path = _command_roadmap(project_dir, roadmap)
     listed = parse_roadmap(roadmap_path, keep_after_breakpoint=True)
     addressed = find_task(listed.tasks, task)
     address = addressed.number if addressed.number is not None else addressed.title
@@ -264,12 +274,12 @@ def rollback(config: OrchestratorConfig, project_dir: Path, *, roadmap: str | No
     _print_object({"version": RUN_DATA_VERSION, "position": position})
 
 
-def sweep(config: OrchestratorConfig, project_dir: Path, *, roadmap: str | None = None, phase: str | None = None) -> None:
+def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     """The `sweep` command: remove the run's artifacts of every task the
     roadmap lists under the addressed phase, and print `version` and `phase`.
 
-    `roadmap` is the ``--roadmap`` option's value, taking the roadmap a run of
-    the project would take where none is given; `phase` is the phase's number
+    `roadmap` is the required ``--roadmap`` value, ``my`` or a path relative to
+    `.ai-factory`; `phase` is the phase's number
     as written, the tasks past a ``---STOP---`` marker among them. Every task
     of the phase must be done: a task whose line is not checked is named by
     its address and nothing is removed, so the artifacts of a task in flight
@@ -277,17 +287,14 @@ def sweep(config: OrchestratorConfig, project_dir: Path, *, roadmap: str | None 
     slug in the roadmap's segment goes; a group no line of the roadmap names
     stays, and so does a group an earlier attempt left unfinished. The
     directories a sweep empties stay, and the roadmap's own files are never
-    touched. Refuses through RunDataRefusal, HaltError or the configuration's
-    SystemExit, which the dispatch prints as its first line on standard error
+    touched. Refuses through RunDataRefusal, HaltError or the SystemExit of
+    the roadmap path's check (an absolute value or one with a ``..``
+    segment), which the dispatch prints as its first line on standard error
     with status 1.
     """
     if phase is None:
         raise RunDataRefusal("A phase is required: sweep --phase N")
-    validate_roadmap_path(roadmap, None)
-    relpath = _resolve_roadmap_relpath(config, project_dir, roadmap)
-    roadmap_path = project_dir / ".ai-factory" / relpath
-    if not roadmap_path.is_file():
-        raise RunDataRefusal(f"The roadmap does not exist: .ai-factory/{relpath}")
+    relpath, roadmap_path = _command_roadmap(project_dir, roadmap)
     listed = parse_roadmap(roadmap_path, keep_after_breakpoint=True)
     # A phase that is not a number is one the roadmap lacks, as `show` reads
     # it.
