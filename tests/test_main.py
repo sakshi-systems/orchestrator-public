@@ -4060,6 +4060,27 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
         assert "SCENARIO DONE" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("ending", ["ends-well", "stopped", "ends-abnormally"])
+def test_run_proof_follows_the_scenarios_end_not_a_walks_exhaustion(completion_env, monkeypatch, ending):
+    env = completion_env
+    _write_scenario(env, "plain", "steps:\n  - walk: implement\n")
+
+    def scenario_ends(scenario, kinds):
+        if ending == "stopped":
+            main_module.state.stop_requested = True
+        elif ending == "ends-abnormally":
+            raise RuntimeError("scenario broke")
+
+    monkeypatch.setattr(main_module, "run_scenario", scenario_ends)
+    if ending == "ends-abnormally":
+        with pytest.raises(RuntimeError, match="scenario broke"):
+            _scenario_cli(env, monkeypatch, "plain")
+    else:
+        assert _scenario_cli(env, monkeypatch, "plain") is None
+    assert main_module.state.queue_exhausted is False
+    _assert_completion(env, "SUCCESS" if ending == "ends-well" else "FAIL")
+
+
 def _recording_process(env, captured):
     def record(project, task, mode):
         captured.append(mode.roadmap_relpath)

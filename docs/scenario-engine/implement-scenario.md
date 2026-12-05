@@ -1,0 +1,167 @@
+# The implement scenario
+
+The implement scenario takes a roadmap's open tasks one after another and carries each to a commit. It plans the task, reviews the plan, builds it, reviews the code and lands it. It closes each phase whose last task has landed. A task that does not converge, or whose role escalates, goes to a rescue as part of the scenario, and the run carries on.
+
+It is written only in the [scenario engine](scenario-engine.md)'s constructs. It carries every act and every alert of the script engine's `orchestrator implement`, at the same moments. Who plays each role, who comes to a closure or a rescue, how many rounds each cycle gets and the stages that run are the scenario engine's settings, not the file's.
+
+The script engine's `orchestrator implement` stands beside it, and [its page](../script-engine/flow.md#beside-the-implement-scenario) states how the two differ.
+
+## The files
+
+The scenario is six files, each one call deep, so that every part can be read alone and reused.
+
+`implement`: the tasks, and the closure when a phase is done.
+
+```yaml
+# implement: every open task, one after another; a phase is closed when its last task has landed
+steps:
+  - cycle:
+      until: no-task
+      steps:
+        - command: next-task            # prints task, closure-owed or no-task
+          on:
+            closure-owed:
+              - scenario: close-phase
+        - scenario: task
+  - alert: done
+on:
+  ESCALATION:
+    - alert: escalation
+  halt:
+    - alert: stop
+  stop:
+    - alert: stop
+  error:
+    - alert: stop
+```
+
+`task`: one task, from a clean tree to its commit.
+
+```yaml
+# task: one task, from a clean tree to its commit
+steps:
+  - command: start-task                 # a task's first start needs a clean tree, or halts; records its base
+  - scenario: planning
+    stage: planning
+    on: &stopped
+      exhausted:
+        - alert: task-fail
+        - scenario: rescue
+      ESCALATION:
+        - alert: escalation
+        - scenario: rescue
+  - scenario: build
+    on: *stopped
+  - command: land                       # marks the task done in the same commit, commits, pushes, clears the task's refs
+  - alert: task
+```
+
+`planning`: the plan, and its review until it passes.
+
+```yaml
+# planning: the planner writes the plan, and the plan reviewer reads it until it passes
+steps:
+  - role: planner
+    template: planner.md
+  - cycle:
+      until: PLAN_REVIEW_PASS
+      bound: plan-review
+      stage: plan-review
+      steps:
+        - role: plan-reviewer
+          template: plan-review.md
+        - role: planner                 # revises in its own session
+          template: planner.md
+```
+
+`build`: the code, and its review until it passes.
+
+```yaml
+# build: the implementer builds and the code reviewer reads, until the review passes
+steps:
+  - cycle:
+      until: REVIEW_PASS
+      bound: build
+      steps:
+        - role: implementer
+          template: implementer.md
+        - command: share-state          # the tree's state as the task's iteration ref, for a reviewer on any machine
+        - role: code-reviewer
+          template: reviewer.md
+```
+
+`rescue` and `close-phase`: a call to a head and its team, and a commit of what they leave.
+
+```yaml
+# rescue: a task stopped; its rounds were spent, or a role escalated
+steps:
+  - role: builder                       # comes with the rescue's team from the settings
+    template: rescue.md
+  - command: commit                     # commits the repair in the project's memory before the next pass
+```
+
+```yaml
+# close-phase: a phase's last task has landed; its deferred observations are closed
+steps:
+  - role: builder                       # comes with the closure's team from the settings
+    template: closure.md
+  - command: commit                     # commits the dispositions in the project's memory before the next pass
+```
+
+## How it runs
+
+**The task.** `next-task` takes the first open task of the roadmap, before its `---STOP---` marker. A task that was started before resumes from where its record stands ([Resume](../shared-services/resume.md)). A task's first start needs a clean tree, because its implementer or reviewer may work on another machine and sees only what was committed and pushed. A tree that is not clean halts the run. Where the project's memory is a link into a repository of its own, the tree is both repositories, for the check and for every commit.
+
+**The plan.** With the stage `planning` on, the planner writes the plan from the task's spec, and the plan reviewer reads it. A review that does not pass goes back to the planner, who revises in the same session, for as many rounds as the bound `plan-review` allows. With `planning` off, the step is passed over and the task's spec is the plan. With `plan-review` off, the plan goes straight to the build.
+
+**The build.** The implementer builds. The task's tree is then handed to the code reviewer as a commit on the task's own ref, never in the branch's history. The reviewer reads it, and a review that does not pass goes back to the implementer, for as many rounds as the bound `build` allows.
+
+**The landing.** A task whose review passes is marked done in the roadmap and committed with its mark in the same commit, then pushed. Its refs are cleared and the alert `task` is sent.
+
+**A stop.** A task stops when either cycle spends its bound (`exhausted`) or any role returns `ESCALATION`. The alert of that stop, `task-fail` or `escalation`, is sent at that moment. Then `rescue` calls the builder with the rescue's team. The template names the stopped task, the run's roadmap and where its records and reviews lie. How to rescue a task is the `task-rescue` skill's lens. The head repairs to the depth of the root cause, then takes one of three ends:
+- it rolls the task back to a position ([Rollback positions](reference.md#rollback-positions)), and the next pass of the cycle resumes the task from there;
+- it removes the task or its phase;
+- it answers `ESCALATION` when the decision is not its to take, and the run ends with the alert `escalation`.
+
+What the rescue repaired in the project's memory, the spec, the contract line, its report and the heads' writes, is committed before the next pass, so a participant on another machine sees the repair. The product's working diff is not committed: a rescue that keeps the attempt's code leaves it for the task's own landing, and the resumed task carries it to the reviewer by the iteration ref, as any round does. This is why the clean tree is the condition of a task's first start and not of its resume.
+
+**The closure.** Before each task, `next-task` checks whether a phase whose tasks have all landed still owes its closure. If one does, `close-phase` calls the builder with the closure's team to close that phase's deferred observations. How to dispose of them, whether they are pinned to a new phase or an existing one, is the lens of the builder's skill. The dispositions are committed before the next task. A closure that leaves an observation undisposed is met again on the next pass, because the phase still owes its closure.
+A head that cannot dispose because the decision is not its own answers `ESCALATION`.
+
+**The end.** When no task is open, the cycle ends and the alert `done` is sent. A halt, the person's stop and an unrecognised error send the alert `stop`, and an escalation no step answered sends `escalation`. Which alerts reach Telegram is the common setting `telegram_alerts` ([Alerts](../shared-services/settings.md#alerts)).
+
+## Its settings
+
+Everything here varies by team, and the files above do not change. This is an example of the scenario engine's settings; the keys, their values and their defaults are in [The scenario engine's settings](settings.md):
+
+```json
+{
+  "roles": {
+    "planner":       { "runtime": "claude", "model": "opus", "effort": "medium" },
+    "plan-reviewer": { "runtime": "claude", "model": "opus", "effort": "high" },
+    "implementer":   { "runtime": "claude", "model": "sonnet", "effort": "high" },
+    "code-reviewer": { "runtime": "claude", "model": "opus", "effort": "high" },
+    "builder":       { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "01" } },
+    "razor":         { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "02" } },
+    "navigator":     { "runtime": "head", "head": { "repository": "/path/to/skills", "owner": "alice", "folder": "09" } }
+  },
+  "teams": {
+    "rescue":      ["navigator", "razor"],
+    "close-phase": ["razor"]
+  },
+  "bounds": { "plan-review": 2, "build": 2 },
+  "stages": { "planning": true }
+}
+```
+
+- **A role can move.** It can go from a fresh session to Hermes, a head or the person without the scenario changing.
+- **A call's team is chosen per call.** Asking a closure not to call the razor, or a rescue to call the navigator alone, is one line.
+- **A project that wants another flow writes its own file.** For example, a builder who checks the remaining tasks after every task writes its own `task` or `implement` under its `.ai-factory/scenarios/`, and the engine is the same.
+
+## The test scenario
+
+The `test` scenario is the same shape over the roadmap's test sibling:
+- its planning uses the test planner's template and carries no stage, so no setting turns it off, since the test run reads its command from the plan;
+- its build cycle runs the plan's test command as a command, until the command prints `TEST_PASS`, in place of the code reviewer.
+
+The script engine's `orchestrator test` is described in [Test mode](../script-engine/test-mode.md).

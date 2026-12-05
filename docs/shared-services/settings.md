@@ -1,0 +1,48 @@
+# The common settings
+
+The orchestrator has three kinds of settings: these, common to both engines, and each engine's own ([the script engine's](../script-engine/settings.md), [the scenario engine's](../scenario-engine/settings.md)). They are three data models, so they live in three places, even where a field has the same name in two of them.
+
+The common settings are the machine's: what both engines reach on this machine and what this machine's subscription allows. They live in the machine's base, `~/.local/state/orchestrator/orchestrator.json`, in a directory only its owner reads, outside every repository and outside the installed copy of the orchestrator, so installing the next release leaves it as it is. The base is optional: a machine that reaches no Hermes instance, sends no alert and keeps the default thresholds has none. The environment variable `ORCHESTRATOR_CONFIG` names another file. A named file that does not exist halts the run at its start, since the operator asked for it; only the default path's absence means no base.
+
+## The keys
+
+| Key | Default | Value |
+|---|---|---|
+| `hermes_instances` | none | The Hermes instances a role may be played by: an object from an instance's name to `{"server", "port", "key_file"}` ([Hermes instances](#hermes-instances)) |
+| `telegram_bot_token`, `telegram_chat_id` | absent | The bot's credentials. With either empty or absent, no alert is sent, and that is no error |
+| `telegram_alerts` | absent | The alert kinds that are sent ([Alerts](#alerts)). Absent or empty, nothing is sent |
+| `usage_threshold_5h` | `90` | The threshold of a five-hour usage window, a finite number, read by [the usage watcher](usage-limits.md#thresholds) |
+| `usage_threshold_weekly` | `95` | The threshold of a weekly usage window, a finite number, read by [the usage watcher](usage-limits.md#thresholds) |
+
+```json
+{
+  "hermes_instances": {
+    "hermes4": { "server": "127.0.0.1", "port": 8642, "key_file": "/path/to/hermes4.key" }
+  },
+  "telegram_bot_token": "1234567890:AAF...",
+  "telegram_chat_id": "-1001234567890",
+  "telegram_alerts": ["task-fail", "escalation", "stop", "done"],
+  "usage_threshold_5h": 85
+}
+```
+
+Every value is validated when an engine starts and never converted: a wrong type, a value outside its set or an unknown key is a startup error naming the key, the value, what was required and the file. A key of either engine's settings found in the base is a startup error naming the file it belongs in.
+
+## Hermes instances
+
+Each instance's key stays in its file and is never printed or copied. The file holds one key: surrounding whitespace and a trailing line break are ignored. A file with no key, with whitespace, a line break or another control character inside the key, or with a character outside latin-1 is a configuration fault. It names the file and never the key, and is raised before any request. The values are the stand's and are written in no repository (Hermes takes any role inside the run).
+
+## Alerts
+
+`telegram_alerts` lists the alert kinds that are sent. Both engines send through one composer and one sender: the script engine at the fixed moments of its flow, the scenario engine where its scenario puts an alert step. The colour says what happened ([Operator notifications](../concepts/fault-handling.md#operator-notifications)):
+
+| Kind | Colour | What happened |
+|---|---|---|
+| `task` | 🟢 | A task landed |
+| `done` | 🟢 | No task is open |
+| `task-fail` | 🔴 | A task's review cycle spent its budget |
+| `escalation` | 🔵 | A role escalated |
+| `blocker` | 🔵 | A head stopped on a blocker (A head notifies the person) |
+| `stop` | 🟡 | A halt, a person's stop or an unrecognised error |
+
+A send that fails is logged and does not stop the run.

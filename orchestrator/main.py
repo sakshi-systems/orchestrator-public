@@ -738,10 +738,13 @@ def cli() -> None:
     finally:
         if completion_path is not None:
             try:
-                _write_completion_proof(
-                    completion_path, invocation_id,
-                    completed_normally and state.queue_exhausted and not state.stop_requested,
-                )
+                # A scenario's end is its proof: only a task walk sets queue
+                # exhaustion, so a scenario with no walk never would.
+                if args.command == "run":
+                    succeeded = completed_normally and not state.stop_requested
+                else:
+                    succeeded = completed_normally and state.queue_exhausted and not state.stop_requested
+                _write_completion_proof(completion_path, invocation_id, succeeded)
             except BaseException as e:
                 # Optional evidence must preserve the run's own return or exception.
                 try:

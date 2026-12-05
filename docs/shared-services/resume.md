@@ -1,0 +1,33 @@
+# A task's record and its resume
+
+Every task either engine starts has a record: which task it is, who plays its roles, its sessions and its base. A run that stops, for any reason, leaves the record on disk, and the next run of the project continues the task from it rather than from the start. A rescue's rollback works on the same record: it sets the task back to a position, and the next pass resumes from there ([Rolling a task back](run-data.md#rolling-a-task-back)).
+
+The record is a shared service: both engines write it and read it, and the commands over a run's data reach it for clients ([A run's data is reached through commands](run-data.md)). How far a task has got is each engine's own. The script engine keeps it in the record's `step` ([The script engine's resume](../script-engine/resume.md)), the scenario engine in the deposits of its steps ([How data passes](../scenario-engine/scenario-engine.md#how-data-passes)).
+
+## What the record holds
+
+The record is a JSON file beside the task's plan, named by the plan's stem, under the roadmap's artifact segment ([Named roadmaps](named-roadmaps.md)). It holds:
+
+- **The engine** that holds the task ([Who holds the task](#who-holds-the-task)).
+- **`runtime`:** who plays each role the engine calls for the task, as that engine's settings named it when the task started: the runtime, and the instance or the head's address where a role has one.
+- **`step`:** the boundary a task of the script engine has reached ([Steps](../script-engine/resume.md#steps)).
+- **The sessions:** `planner`, `implementer` and `code-reviewer`, each the identity of that role's own session. A role played by a head records the head's `<owner>/<folder>`, and nothing is continued from it, since the head's chat is its own. The plan reviewer's identity of each attempt is recorded for audit and never continued.
+- **`bases`:** the commit each repository of the run's tree was at when the task started, written once and read by every call of the task.
+- **`times`:** the time of each step by role and attempt, in whole seconds. Their sum is the stamp on the task's roadmap line when it lands.
+- **`escalation`:** the account of an escalation, when the task stopped on one.
+
+A record is written atomically: the update is merged into the existing record, written to a temporary file and moved into place. An unreadable file, malformed JSON or an invalid known field halts the run. Bad evidence is never replaced by an empty record. Unknown fields are kept.
+
+## Who holds the task
+
+A task is held by the engine that started it, and the record names that engine. The other engine, meeting the task, refuses to resume it and names the engine that holds it, since each engine knows its own progress alone: the script engine's `step` means nothing to the scenario engine, and the scenario engine's deposits nothing to the script engine. A person who wants the other engine to take the task rolls it back to `start`, which removes the record and with it the hold ([Rolling a task back](run-data.md#rolling-a-task-back)). The positions between `start` and the end are the holding engine's own, and `show` lists them from it.
+
+## Who may continue it
+
+A task is continued only by the players it started with. A role whose player in the holding engine's settings differs from the record's, by runtime, instance or head address, halts the run before anything is touched, naming the role. Sessions are never converted, rebuilt or silently replaced by fresh ones. Switching a task in flight to another player is a deliberate act prepared outside the run.
+
+Continuing needs what the first run had: each local runtime's executable, authentication and session storage, the reach of each Hermes instance, and each head's address.
+
+## Closing a record
+
+A task that lands is marked done in the roadmap and committed, the mark in the same commit; in the script engine its record's `step` is set to `done` first ([Steps](../script-engine/resume.md#steps)). A verification always follows the implementer's turn, so a turn that changed nothing reaches the reviewer with an empty diff, and a task whose work already holds is passed by it.

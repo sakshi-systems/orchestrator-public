@@ -1,77 +1,41 @@
 # Workflow
 
-The orchestrator is an executor, not a planner. Before running it, the roadmap must be ready: tasks are atomic, described precisely, and grouped in the right order. This document describes the established working pattern from an empty roadmap to a pruned `ARCHITECTURE.md`.
+The orchestrator executes; it does not plan. A roadmap is ready before a run starts: its tasks are atomic, precisely described and in order. This page follows a project's work from an empty roadmap to a pruned one.
 
-## Phases
+## Filling the roadmap
 
-### 1. Filling the roadmap
+Work starts in conversation with the team's heads, through the skills of the planning chain:
+- `/roadmap-outline` lays out phases, one capability each;
+- the docs step writes the governing spec each phase is built against;
+- `/roadmap-decompose` cuts a phase into atomic tasks, each a contract line in the roadmap and a task spec beside it.
 
-Work starts with a dialogue in Claude Code: `/roadmap-outline` explores the codebase and discusses what needs to be done. Candidate tasks emerge from the discussion.
+A task is decomposed precisely enough that the planner never guesses intent ([Target project](shared-services/reference/target-project.md#task-format)).
 
-`/roadmap-decompose` takes these tasks and decomposes them to an atomic level — each task should do one thing and describe it precisely enough that the planner does not have to guess intent. The `/roadmap-outline` → `/roadmap-decompose` cycle repeats a few times, until the tasks are atomic and self-contained.
-
-A good task looks like this:
-
-```
-- [ ] **Name** — a specific description with file names, types, behavior.
-  More detail means a more precise plan.
-```
-
-### 2. The implement flow
-
-Once the roadmap is ready:
+## Running it
 
 ```bash
-orchestrator implement /path/to/project
+orchestrator run implement /path/to/project
 ```
 
-The orchestrator processes tasks one at a time: plan → plan review → implementation → code review → commit, the stages a project sets ([Pipeline](pipeline.md#planning-is-a-stage-a-project-can-switch-off)). Each task is marked `[x]` after it completes. `orchestrator run implement /path/to/project` runs the same flow as the one step of a scenario, and a project's own scenarios add steps around it ([The scenario engine](features/scenario-engine.md)).
+The orchestrator holds two engines, and `run` is the scenario engine's. Its implement scenario takes the open tasks one after another and carries each to a commit:
+- **a task** is planned, its plan reviewed, it is built and its code reviewed, then it is landed;
+- **a task that does not converge, or whose role escalates,** goes to a rescue by the head the scenario engine's settings name, and the run goes on from where the head leaves the task;
+- **a phase whose last task has landed** is closed by the builder and its team, who dispose of the phase's deferred observations.
 
-If the reviewer's signature does not appear within the iteration limit, the orchestrator stops with artifacts left on disk — what that means and how to work through it is described in [non-convergence.md](concepts/non-convergence.md).
+[The implement scenario](scenario-engine/implement-scenario.md) states all of it. A `---STOP---` marker in the roadmap ends the run where it stands ([Breakpoint](shared-services/reference/target-project.md#breakpoint)).
 
-#### The scenario run, the closure and the rescue
+The script engine's `orchestrator implement` carries a task through plan, plan review, implement, verify and commit in a flow of its own, written in code, with no rescue and no closure ([The script engine](script-engine/flow.md)). A task that one engine began is resumed only by that engine.
 
-`orchestrator run implement /path/to/project` runs the implement flow as the scenario the orchestrator ships ([The scenario engine](features/scenario-engine.md)). Where `orchestrator implement` goes on to the next task, the scenario first calls the builder, with the razor, to close a phase whose tasks are all done and whose deferred observations are not yet disposed ([The closure of a phase](features/phase-closure.md)). A scenario takes its roadmap by slug ([A run takes a roadmap by slug](features/named-roadmaps.md#a-run-takes-a-roadmap-by-slug)).
+## Test coverage
 
-A run that stops, or a task shown wrong in its spec or its phase, is repaired through a rescue ([After a stop](concepts/non-convergence.md#what-to-read-after-a-stop)): the head reads what the run left ([A run's data is reached through commands](features/run-data.md)), repairs to the depth of the cause and sets the task back to a position, and the run goes on from there; a task that is done has no position and is never fixed, and what it got wrong is repaired by a new phase ([Rolling a task back](features/run-data.md#rolling-a-task-back)).
-
-### 3. Test coverage
-
-Once enough tasks have accumulated, it is worth addressing test coverage. `/roadmap-test-coverage` explores the codebase and identifies what is worth covering — which files, classes, behaviors.
-
-`/roadmap-decompose` in test mode writes test tasks into `ROADMAP_TESTS.md` — a separate file that does not clutter the main roadmap.
-
-Then:
+Test tasks live in the roadmap's test sibling, `ROADMAP_TESTS.md` or `roadmaps/<slug>-tests.md`, decomposed like any task with the targets they cover named. They run with:
 
 ```bash
-orchestrator test /path/to/project
+orchestrator run test /path/to/project
 ```
 
-See [test-mode.md](features/test-mode.md) for what makes this final check different from the implement flow.
+Their verification is a real test run, not a model's review ([The test scenario](scenario-engine/implement-scenario.md#the-test-scenario)); the script engine's `orchestrator test` is [Test mode](script-engine/test-mode.md).
 
-### 4. Pruning the roadmap
+## Pruning
 
-Once the roadmap accumulates many completed `[x]` tasks, `/roadmap-prune` groups them into named features, records a summary in `ARCHITECTURE.md` anchored to commit hashes, and deletes the completed tasks from the roadmap.
-
-After pruning, the roadmap is short again — only pending tasks.
-
-## Diagram
-
-```
-/roadmap-outline      ← exploration + discussion
-/roadmap-decompose    ← breaking tasks down into ROADMAP.md
-   (repeat a few times)
-        │
-        ▼
-orchestrator implement
-        │
-        ▼
-/roadmap-test-coverage  ← what's worth covering with tests
-/roadmap-decompose      ← test tasks into ROADMAP_TESTS.md
-        │
-        ▼
-orchestrator test
-        │
-        ▼
-/roadmap-prune          ← summary into ARCHITECTURE.md, roadmap cleanup
-```
+When a roadmap has gathered many done tasks, `/roadmap-prune` folds them into named features in `ARCHITECTURE.md`, anchored to their commits. The closed phases' run artifacts are removed through `orchestrator sweep`, which names the roadmap it sweeps ([Sweeping a phase](shared-services/run-data.md#sweeping-a-phase)). The roadmap is short again, holding only what is still to do.

@@ -1,17 +1,17 @@
 # Context model: the agent's tree of perception
 
-The pipeline passes the agent a minimum: the task's contract line and the path to the roadmap, with the plan and the results of the roles before it inline. All other context the agent raises itself, by following links out from that line. This page describes what an agent's effective perception is made of, and why it is assembled lazily — as a tree around the task, not a graph of the whole project.
+A call to a role carries a minimum: the trigger, which names the occasion and the answer awaited, and the material the role cannot be without. For a task the material is the contract line and the path to the roadmap, with the plan and the results of the roles before the role inline ([What a call carries and returns](../shared-services/agent-runtime.md#what-a-call-carries-and-returns)). All other context the agent raises itself, by following links out from that line. This page describes what an agent's effective perception is made of, and why it is assembled lazily — as a tree around the task, not a graph of the whole project.
 
 ## What the agent receives literally
 
 - **The planner** — the task's title and description (the whole contract line) plus the line `Roadmap: <path> (line N)`, the path relative to the project's root; on a revision, the current plan and the plan review inline.
 - **The plan reviewer** — the plan inline; a fresh session on every attempt.
-- **The reviewer** — the plan inline, the implementer's answer and the previous review, and the changes, which reach it as [Invoking a role](../features/agent-runtime.md#invoking-a-role) states; it runs in a session of its own, never the planner's, fresh per task and continued across the task's fix iterations, so it knows the plan from its message and none of the planner's exploration.
-- **The implementer** — the plan inline, or under planning off the task's spec laid as the plan, plus, on its first message, the line `Roadmap: <path> (line N)`, the path relative to the project's root — optional context for what is already done, what comes next, and where a neighbouring task's scope begins, which it is not forced to read; on a fix iteration, the review inline; it holds one session through the whole fix cycle.
+- **The code reviewer** — the plan inline, the implementer's answer and the previous review, and the changes, which reach it as [How the code travels](../shared-services/agent-runtime.md#how-the-code-travels) states; it runs in a session of its own, never the planner's, fresh per task and continued across the task's fix rounds, so it knows the plan from its message and none of the planner's exploration.
+- **The implementer** — the plan inline, or under planning off the task's spec laid as the plan, plus, on its first message, the line `Roadmap: <path> (line N)`, the path relative to the project's root — optional context for what is already done, what comes next, and where a neighbouring task's scope begins, which it is not forced to read; on a fix round, the review inline; it continues one session through the whole fix cycle.
 
-Every message is self-contained: an agent that runs in the run's tree may read what it names, and an agent that does not, such as a Hermes instance or a head, needs no path ([Invoking a role](../features/agent-runtime.md#invoking-a-role)).
+Every message is self-contained: an agent that runs in the run's tree may read what it names, and an agent that does not, such as a Hermes instance or a head, needs no path ([What a call carries and returns](../shared-services/agent-runtime.md#what-a-call-carries-and-returns)).
 
-Neighboring tasks and architecture documents are not injected into the prompt, and neither is a spec note, except under planning off, where the task's spec is the plan the implementer receives ([Planning is a stage a project can switch off](../pipeline.md#planning-is-a-stage-a-project-can-switch-off)).
+Neighboring tasks and architecture documents are not injected into the message, and neither is a spec note, except under planning off, where the task's spec is the plan the implementer receives ([The implement scenario](../scenario-engine/implement-scenario.md#how-it-runs)).
 
 ## The edges context is raised along
 
@@ -25,10 +25,10 @@ Effective context is assembled by walking links:
 
 ## A tree instead of a graph
 
-`enable_phase_sessions` chooses between two context-raising strategies:
+Whether the planner's session carries over between tasks chooses between two context-raising strategies: the scenario engine's role setting `session` ([Sessions](../scenario-engine/settings.md#sessions)), the script engine's `enable_phase_sessions` ([The keys](../script-engine/settings.md#the-keys)):
 
-- **`true` — eager loading.** The planner's session carries over between the tasks of a phase; by the last task, its session prefix holds the whole phase's graph — every plan, review, and tool output. The agent sees everything, but context burns out even at a million tokens, and cost grows super-linearly — see [phase-sessions.md](../features/phase-sessions.md) for the token economics.
-- **`false` (default) — lazy raising.** For each task, only the tree around it is raised into memory: the root is the contract line, the branches are the spec note with its own links, roadmap neighbors, architecture documents. Cross-task memory lives not in the session but in files — artifacts, notes, the roadmap — and is fetched on demand.
+- **`phase` — eager loading.** The planner's session carries over between the tasks of a phase; by the last task, its session prefix holds the whole phase's graph — every plan, review, and tool output. The agent sees everything, but context burns out even at a million tokens, and it costs more with no measured gain (the measurement).
+- **`task`, the planner's default — lazy raising.** For each task, only the tree around it is raised into memory: the root is the contract line, the branches are the spec note with its own links, roadmap neighbors, architecture documents. Cross-task memory lives not in the session but in files — artifacts, notes, the roadmap — and is fetched on demand.
 
 A lazy tree scales as the roadmap grows: the depth raised is set by how connected the notes are, not by the length of accumulated history. An eager graph does not: its prefix grows with every task regardless of whether the current task needs that memory.
 

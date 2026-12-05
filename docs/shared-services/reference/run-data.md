@@ -1,23 +1,24 @@
 # Run data reference
 
-[A run's data is reached through commands](../features/run-data.md) governs behaviour. This page holds its values: the commands' arguments, the JSON they print with its version, the positions, the dispositions and the refusals.
+[A run's data is reached through commands](../run-data.md) governs behaviour. This page holds its values: the commands' arguments, the JSON they print with its version, the positions, the dispositions and the refusals.
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. Where `--roadmap VALUE` is absent, a command takes the roadmap a run of the project would take, and a given value is one the setting `roadmap_path` takes, `my` or an explicit relative path under `.ai-factory`, and never a slug ([Named roadmaps — What it is](../features/named-roadmaps.md#what-it-is)).
+The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. `--roadmap VALUE` names the roadmap and every command requires it; its values are those `orchestrator run` takes ([Named roadmaps](../named-roadmaps.md#a-run-takes-a-roadmap-by-slug)). No command reads either engine's settings.
 
 ```text
-orchestrator show     [--project-dir DIR] [--roadmap VALUE] TASK
-orchestrator show     [--project-dir DIR] [--roadmap VALUE] --phase N
-orchestrator rollback [--project-dir DIR] [--roadmap VALUE] TASK POSITION
-orchestrator sweep    [--project-dir DIR] [--roadmap VALUE] --phase N
-orchestrator dispose  [--project-dir DIR]
+orchestrator show     --roadmap VALUE [--project-dir DIR] TASK
+orchestrator show     --roadmap VALUE [--project-dir DIR] --phase N
+orchestrator rollback --roadmap VALUE [--project-dir DIR] TASK POSITION
+orchestrator sweep    --roadmap VALUE [--project-dir DIR] --phase N
+orchestrator dispose  --roadmap VALUE [--project-dir DIR]
 ```
 
 `TASK` is the task's number as its contract line writes it, `N.M` or a split child's `N.M.k`, or, for a flat task, its title exactly as its roadmap line gives it. `dispose` reads its deposit from standard input as UTF-8.
 
 Each command exits with status `0` when it acts and prints one JSON object on standard output. It exits with status `1`, prints one line on standard error, prints nothing on standard output and changes nothing when it refuses. A refusal is any of these:
 
+- `--roadmap` is absent, the refusal naming the option;
 - the roadmap does not exist, or the phase or the task is not in it;
 - a flat task's title stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;
@@ -27,7 +28,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 
 ## The JSON
 
-Every object holds `version`, an integer, `1` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next.
+Every object holds `version`, an integer, `2` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next.
 
 `show` holds `scope`, `task` or `phase`, and then:
 
@@ -36,7 +37,7 @@ Every object holds `version`, an integer, `1` at present. The interface changes 
 | `task` | `roadmap`, `task`, `steps`, `escalation`, `observations`, `positions` |
 | `phase` | `roadmap`, `phase`, `tasks` |
 
-`task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the scenario's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none.
+`task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the holding engine's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none.
 
 `tasks`, in a phase's object, is a list of each task's `address`, `title`, `state`, `escalation` and `observations`.
 
@@ -48,7 +49,7 @@ The deposit `dispose` reads is an object of `version` and `dispositions`, a list
 
 ## Positions
 
-A position is a token of the interface's version. `show` lists the ones a task can take, and `rollback` accepts only those. The escalation is cleared under every one, and each row says the rest.
+A position is a token of the interface's version. `show` lists the ones a task can take, from the engine that holds the task ([Who holds the task](../resume.md#who-holds-the-task)), and `rollback` accepts only those. `start` is every engine's, and the rest are the holding engine's own: the rows below are the script engine's, and the scenario engine's are in [its rollback positions](../../scenario-engine/reference.md#rollback-positions). The escalation is cleared under every one, and each row says the rest.
 
 | Token | Listed when | What stays | What goes | The next run |
 |---|---|---|---|---|
@@ -71,7 +72,7 @@ A disposition's `kind` is one of three literals, `fixed`, `routed` and `dismisse
 
 ## What an agent writes
 
-What an agent writes in its answer is a token a program scans, and it stays as it is: the PASS signals and `ESCALATION` ([Completion signals](../pipeline.md#completion-signals)), and the deferred observations section a review may carry, whose entries are lines of this form, the reviewer writing nothing after the text:
+What an agent writes in its answer is a token a program scans, and it stays as it is: the PASS signals and `ESCALATION` ([Completion signals](../signals.md#completion-signals)), and the deferred observations section a review may carry, whose entries are lines of this form, the reviewer writing nothing after the text:
 
 ```text
 ## Deferred observations

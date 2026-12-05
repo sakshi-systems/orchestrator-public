@@ -10,16 +10,18 @@ Nor is a verdict read from silence. A review lives in the answer the reviewer re
 
 ## An unrecognized fault surfaces
 
-The default has a direction, and the direction is outward. A fault the orchestrator cannot recognize is treated as a defect to be seen, not as weather to be waited out. Absorbing an unknown fault hides a defect behind a retry; surfacing a known-transient one costs a run. The asymmetry is deliberate: a visible defect is cheap to correct, an invisible one is not. Recognition is therefore something the orchestrator claims explicitly, never something it assumes.
+The default has a direction, and the direction is outward. A fault the orchestrator cannot recognize is treated as a defect to be seen, not as weather to be waited out. Absorbing an unknown fault hides a defect behind a retry; surfacing a known-transient one costs a run. The asymmetry is deliberate: a visible defect is cheap to correct, an invisible one is not. Recognition is therefore something the orchestrator claims explicitly, never something it assumes. An unrecognized fault ends the run. The script engine sends the alert `stop` and ends with the error ([A stop](../script-engine/flow.md#a-stop)); the scenario engine ends the scenario as the outcome `error`, after the scenario's top-level `on` ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)).
 
 ## What each kind is owed
 
 | Kind of fault | What the run does |
 |---|---|
-| A judgment about the work | The review cycle's own budget decides — see [outcomes.md](outcomes.md) |
+| A judgment about the work | The review cycle's own budget decides; the script engine ends the run, and a scenario may answer it with a rescue — see [outcomes.md](outcomes.md) |
 | A transient infrastructure fault | Retried a bounded number of times |
-| A fault outside an agent's authority | Escalation — see [escalation.md](../features/escalation.md) |
+| A fault outside an agent's authority | Escalation, which ends the script engine's run and which a scenario may answer with a rescue — see [escalation.md](../shared-services/escalation.md) |
 | An unrecognized fault | Surfaces |
+
+A halt is answered by no step: it ends the run at once, the scenario engine's after the scenario's top-level `on: halt`.
 
 ## The known faults
 
@@ -37,22 +39,21 @@ Every fault the orchestrator can meet, and the handling it requires.
 | An answer that is empty when one was required, from any role | A halt; the resumed run repeats that call |
 | A call to a Hermes instance that meets a refused connection, a timeout, a server error or a fault while the answer is read | Handled as a transport failure with no answer: retried a bounded number of times, then a halt |
 | A call to a Hermes instance that his server refuses on the key, that is answered by a redirect, or whose key file holds no usable key | Surfaces as a defect, a configuration fault, not absorbed |
-| A head taking a role of the run that cannot be reached, a non-send | A halt at once, with the person told; see A head takes a role of the run |
+| A head playing a role of the run that cannot be reached, a non-send | A halt at once, with the person told; see [A head](../shared-services/agent-runtime.md#a-head) |
 
 **From the budget**
 
 | Fault | What the run does |
 |---|---|
-| The session threshold is exceeded | A halt — see [usage-limits.md](../features/usage-limits.md) |
-| The weekly threshold is exceeded | A halt — see [usage-limits.md](../features/usage-limits.md) |
+| A usage threshold, five-hour or weekly, is reached | The usage watcher sends the engine the stop a person's first Ctrl+C sends: the task in progress finishes, then the run ends with the alert `stop` — see [usage-limits.md](../shared-services/usage-limits.md) |
 
 **From the environment**
 
 | Fault | What the run does |
 |---|---|
 | A notification that cannot be sent | Logged; the run continues |
-| A push that fails | Logged; the run continues — see [target-project.md](../reference/target-project.md) |
-| Usage output that cannot be read | Logged; the run continues without gating on it — see [usage-limits.md](../features/usage-limits.md) |
+| A push that fails | Logged; the run continues — see [target-project.md](../shared-services/reference/target-project.md) |
+| Usage output that cannot be read | Logged; the watcher goes on without that figure — see [usage-limits.md](../shared-services/usage-limits.md) |
 | A user-slug that cannot be derived, since neither `user.email` nor `user.name` yields one | A halt |
 
 **From configuration or the operator**
@@ -62,8 +63,9 @@ Every fault the orchestrator can meet, and the handling it requires.
 | No usable identity for a named roadmap | A halt |
 | A named roadmap that does not exist | A halt |
 | An owner line that does not match, on `my` | A halt |
-| Recognized invalid, corrupt, unreadable or ambiguous persisted resume metadata, or a resumable runtime-owner mismatch | A halt — see [Resume](../features/resume.md) |
+| Recognized invalid, corrupt, unreadable or ambiguous persisted resume metadata, or a resumable runtime-owner mismatch | A halt — see [Resume](../shared-services/resume.md) |
 | A resume that would start past the attempt budget | A halt |
+| A task that the other engine holds | Refused at the start, naming the holding engine; a rollback to `start` frees the task — see [Who holds the task](../shared-services/resume.md#who-holds-the-task) |
 | An operator stopping the run | A halt — a soft stop lets the current task finish, with the machine kept awake until it has, a forced one ends it immediately |
 
 **Not faults at all**
@@ -71,13 +73,17 @@ Every fault the orchestrator can meet, and the handling it requires.
 | Not a fault | What it is |
 |---|---|
 | A review cycle that spends its budget without a pass | A judgment about the work — see [outcomes.md](outcomes.md) |
-| An agent that reaches the boundary of its authority | Escalation — see [escalation.md](../features/escalation.md) |
+| An agent that reaches the boundary of its authority | Escalation — see [escalation.md](../shared-services/escalation.md) |
 
 ## Reporting a fault
 
 ### Operator notifications
 
-An outcome reaches a human through the notification, and it may not be ambiguous. Delivery is attempted, not guaranteed: a send is tried once, and one that fails is logged and nothing more — the fault that stops a run is routinely the fault that stops the report of it. Nothing is lost by that, because the notification was never the account. The account is in the run's own output and in the artifacts the run wrote, which is where a person goes when the alert never came. Invariant 5 of [outcomes.md](outcomes.md) holds throughout — a failed send never changes the outcome.
+An outcome reaches a human through the notification, and it may not be ambiguous.
+
+**When it is sent.** A notification is sent at the moment of its outcome, and the machine's `telegram_alerts` decides which kinds are sent. The script engine sends at fixed moments ([The alerts](../script-engine/flow.md#the-alerts)). In the scenario engine a notification is a step: the scenario puts an alert where it wants one ([The scenario engine](../scenario-engine/scenario-engine.md#an-alert)). The implement scenario alerts a failure and an escalation when they occur, before any rescue is called, and a halt, the person's stop and an unrecognized error from its top-level `on`, where an escalation no step answered is alerted too.
+
+**Delivery is attempted, not guaranteed.** A send is tried once, and one that fails is logged and nothing more — the fault that stops a run is routinely the fault that stops the report of it. Nothing is lost by that, because the notification was never the account. The account is in the run's own output and in the artifacts the run wrote, which is where a person goes when the alert never came. Invariant 5 of [outcomes.md](outcomes.md) holds throughout — a failed send never changes the outcome.
 
 **A notification is a signal, not the account.** It says that something happened and to which project — never the account itself, and never where to find it. The full account lives in the artifact the run wrote and in the run's own output, which is where a person goes once the signal has reached them. A notification that carries the account instead stops being readable at a glance, which is the only thing a notification is for. The detail of an outcome the run composes itself is therefore short — a fixed clause, a task's name or a number, or nothing at all — and never a filesystem path or a line an agent wrote; an unforeseen error's alert carries the exception's type and the first line of its message.
 
@@ -90,9 +96,9 @@ An outcome reaches a human through the notification, and it may not be ambiguous
 | 🟢 | The work: it advanced — a task closed and was committed, or every task in the roadmap is done. |
 | 🟡 | The machine: nothing happened to the work at all; the machine got in the way, and no roadmap or spec needs touching. |
 
-Three of the four speak about the work — red, blue, and green — and one, yellow, about the machine. Within the three, red and blue stay distinct: red is a verdict about the work, blue makes no verdict but still needs a roadmap or a spec changed. Which token in a configuration enables which alert lives in [configuration.md](../reference/configuration.md).
+Three of the four speak about the work — red, blue, and green — and one, yellow, about the machine. Within the three, red and blue stay distinct: red is a verdict about the work, blue makes no verdict but still needs a roadmap or a spec changed. Which kind in the machine's base enables which alert lives in [the common settings](../shared-services/settings.md#alerts).
 
-**One shape, composed in one place.** What a notification looks like is a property of the outcome it reports, never of the site that raised it. Every operator notification the orchestrator sends is composed in one place — the ones that report success no less than the ones that report a fault — so a new outcome cannot introduce a new shape by accident. A review that Sakshi raised and that fails is no run and has no outcome, and its notification is composed there too, from a fixed reason and never from free text, as Sakshi's reference states.
+**One shape, composed in one place.** What a notification looks like is a property of the outcome it reports, never of the step that raises it. Every operator notification the orchestrator sends is composed in one place — the ones that report success no less than the ones that report a fault — so a new outcome cannot introduce a new shape by accident. A review that Sakshi raised and that fails is no run and has no outcome, and its notification is composed there too, from a fixed reason and never from free text, as Sakshi's reference states.
 
 ## Invariants
 

@@ -1,0 +1,84 @@
+# A role and who plays it
+
+An engine calls roles: the script engine its four, the scenario engine those its scenarios name. Who plays each role is that engine's own setting ([the script engine's roles](../script-engine/settings.md#roles), [the scenario engine's](../scenario-engine/settings.md#roles)), and the engine reaches each player in its own way. The role does not change. This page, a shared service both engines use, states what every call to a role carries and returns, and then each kind of player:
+- Claude and Codex, which the run starts as local processes;
+- Hermes, an agent on a server of its own;
+- a head, a session with memory, reached by its address.
+
+## A player's shape
+
+A player is named by its runtime and what that runtime needs to be reached. Both engines' settings name a player this way:
+
+| Shape | The player |
+|---|---|
+| `{"runtime": "claude"}` or `{"runtime": "codex"}` | That local runtime |
+| `{"runtime": "hermes", "instance": <name>}` | The named Hermes instance of the common settings ([Hermes instances](settings.md#hermes-instances)) |
+| `{"runtime": "head", "head": {"repository": <absolute path>, "owner": <slug>, "folder": <NN>}}` | The head at that address |
+
+A head's address is a path on one machine, written into a committed settings file: it names the person's directories and is public wherever that repository is public, a pitfall nothing refuses.
+
+## What a call carries and returns
+
+A call is one self-contained message, so that no player depends on reaching a path in the run's tree. It carries:
+- **the role's instructions**, complete on every call, a continued one included: the shared execution instructions, then the role's own prompt, then the escalation instructions;
+- **the assignment.** That is the plan inline, or, where no plan was made, the task's spec laid as the plan. A fix round adds the review inline after the plan. The code reviewer's assignment adds the implementer's answer and the previous review;
+- **where the code is.** Each repository of the run's tree is named by what it is, with its base commit, and for the code reviewer with the commit of the iteration it reads ([How the code travels](#how-the-code-travels));
+- **the roadmap line,** where the role reads one. It is named by its path relative to the project's root, `.ai-factory/roadmaps/<slug>.md (line N)`, which holds in the tree, in a clone off the machine and wherever the project lies. No message carries an absolute path of the run's tree, except to a player that works in that tree;
+- **the grammar its answer takes,** ending with its token: `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION` ([Completion signals](signals.md#completion-signals)).
+
+A role returns its result as its answer. The run writes the answer as the role's artifact, and no role writes an artifact itself. An empty answer is no result: it halts the run, and the resumed run repeats the call ([Fault handling](../concepts/fault-handling.md#the-known-faults)).
+
+Every player of a model receives the same shared execution instructions. A role works with the tools it has: it reads, searches, edits and runs commands. It finishes what it starts within its own turn, and promises nothing for later. A tool that returns a running operation has not completed it, so the role waits on it until it ends and reads its exit status before claiming completion. The implementer writes into the project's architecture document only what its task names.
+
+## How the code travels
+
+Code travels by git and text by message, so a player sees the code the same way wherever it lives.
+
+1. **The base.** At the task's start the run records the commit each repository of its tree is at ([Git repository](reference/target-project.md#git-repository)). Every call of the task names those same bases.
+2. **The iteration.** After the implementer's turn, the run writes the tree's state as a commit on a ref of its own and pushes it, in each repository: `refs/orchestrator-iteration/<name>`. Its parent is the base, it never enters a branch's history, and the run removes it when the task ends.
+3. **The review.** The code reviewer reads the change as the difference between each base and its iteration commit, with `git diff` or `git show` or in a worktree of its own. It never checks anything out in the run's tree, where a checkout would delete what the tree holds only in its working copy.
+
+The plan reviewer reads before any code exists, so its message names no commit.
+
+## Claude and Codex
+
+The run starts Claude Code or Codex as one non-interactive process per call. The process ends when the role ends its turn, and nothing wakes it later. The runtime receives the role's identity apart from its instruction text, so its native policy never depends on recognising prose.
+
+- **Claude.** The instructions go as the native system prompt, and a continued call resumes the session by its identity. The native tool policy and flags are the adapter's.
+- **Codex.** The instructions go in the developer layer on the first call, and the assignment on standard input. A continued call resumes the thread, which keeps its first instructions. The adapter keeps the project's guidance, the user's configuration and authentication, and removes the caller's own identity from the child's environment. Its command forms, the fields it reads from the stream, how it tells a fault and its retry limits are in [Codex runtime](reference/codex-runtime.md).
+
+A runtime a role names that is not available halts the run at its start, before any task, and no other runtime is put in its place. The usage of each local runtime a role takes is watched by the usage watcher, which stops the engine at a threshold ([Usage limits](usage-limits.md)). A session is continued only by the runtime that holds it, so changing a role's runtime under a task in flight halts its resume ([Resume](resume.md)).
+
+## Hermes
+
+Hermes answers over his API and works in his own clone on his own server. The run never lends him its tree. What a call to him names, how his clone is built from the run's tree, and how his implementer's result is laid back into the run's tree is stated in Hermes takes any role inside the run.
+
+## A head
+
+A head is a session with memory, such as the razor or the builder, named by its address: repository, owner and folder. It plays a role as any other player does.
+
+**The message.** The run writes the role's message to a file outside the project's tree. It then sends the head one short line through the courier, carrying the file's absolute path, because the courier is a model and could reword a longer text. The message carries:
+- the role's instructions verbatim, the reviewer's strictness included;
+- the project's absolute path, where the head reads the code;
+- how to answer.
+
+The file names and the directory are in the head exchange reference.
+
+**The wait.** The run waits for the answer with no bound, no reminder and no timeout, because a head that works will answer. A head that cannot be reached, a non-send, halts the run at once and tells the person. A message is sent once: a resume finds the record that it was sent and waits again, since a second send would be a second turn in the head's chat.
+
+**The answer.** The head deposits its answer with the command `orchestrator-answer`, which the message names. Its reply in its own chat is not read. The first deposit wins, so the answer the run reads is whole. Where Sakshi holds the head, Sakshi deposits the head's reply at the same path. The run's wait is the same either way, so the engine depends on nothing of Sakshi.
+
+**At the start.** When any role is played by a head, each engine checks two things at its start, before any task or step: that each head's address can be read, and that the answer command exists. A head that meets a missing command says so in its own chat, which the run does not read.
+
+A head may play any role, the implementer among them. An implementer head works in the run's tree, and what its turn leaves there, its own memory included, goes into the task's commit. A head that reviews is the building team's standing head, the razor being the intended one, and never a seed (Teams).
+
+## No combination is refused
+
+The call is the same for every role and every player, so an engine's settings may give one player several roles: the planner and the plan reviewer, or the implementer and the reviewer of its own code. What a combination costs is untested, and stated as such:
+- **A head reviewing its own work** is assumed to lose the independence of a reading by another.
+- **A fresh reader** is assumed to be worth its cost for a plan review, and possibly for a code review, since it reads with nothing of the work's making.
+- **A head as implementer** keeps its memory across iterations and tasks. What that does to the code and to a task's cost is not measured.
+
+## Where the run can go
+
+A role played by a head or by Hermes is reached through the machine or its stand, so the run stays on that machine. A run in the cloud that meets such a role refuses to start, naming the setting, and never substitutes another player (A run in the cloud).
