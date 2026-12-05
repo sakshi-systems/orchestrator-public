@@ -45,7 +45,7 @@ The scenario does not change when the settings move a role from one of these to 
 
 A call to a role is a short trigger: the step's template, one or two sentences naming the occasion, where the material lies and what answer is awaited. How the role does its work is its own skill or prompt, never the template's text. A rescue is written this way: the rescue step's template names the stopped task, and how to rescue a task is the `task-rescue` skill's lens. A closure is written this way too.
 
-A call can bring a team. The settings name a call's responsible role and the roles it works with. The engine sends the message to the responsible one, names the others in it, and waits for the responsible one's answer. Who works with whom is the settings' choice, and it belongs to no particular step: a closure and a rescue are composed the same way.
+A call can bring a team. The settings name a call's responsible role and the heads it works with. The engine sends the message to the responsible one, names the others in it, and waits for the responsible one's answer. Who works with whom is the settings' choice, and it belongs to no particular step: a closure and a rescue are composed the same way.
 
 ### A command
 
@@ -70,13 +70,16 @@ A step can call another scenario by name. It runs as one step, and its end is th
 
 Steps hand each other files and named values, and the engine passes nothing else:
 - Every call leaves a deposit: a plan, a review, an answer, a command's output.
-- The engine has one rule for where each deposit lies. A step reads earlier deposits by the names of the steps that left them, so neither a scenario nor a skill spells out a path.
+- The engine has one rule for where each deposit lies: under the name of the step that left it, within the task and the round it belongs to. A step reads earlier deposits by those names, so neither a scenario nor a skill spells out a path.
 - The engine reads a deposit only for its outcome. That is a token on the answer's last line, such as `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, or the token a command prints. It never reads a deposit's content.
 - A command may print, beside its token, named values, such as the task it took. The engine keeps each value under its name and fills the placeholder of that name in a later step's template, without knowing what the value means.
 
-A deposit is also how a started-again scenario knows what is done:
-- A step whose deposit exists is not run again.
-- A call whose message was sent and whose answer has not come resumes its wait and is never sent twice (Head exchange).
+A cycle repeats the names of its steps, so a pass is told apart by what the deposits carry. A pass of a cycle inside a task is the task and its round, which each deposit holds on disk: the review of the second round lies beside the review of the first and never replaces it. The engine stores no pass and resets nothing when a pass begins, and a cycle's bound counts the passes whose deposits already lie.
+
+A deposit is also how a started-again scenario knows what is done, and what it does with a step whose deposit exists depends on the kind of step:
+- **A role's call and a command that changes the world** are not run again, and **a command that only reads** is; [The commands](reference.md#the-commands) says which each command is.
+- **`next-task`,** which only reads, prints on a restart what the roadmap now gives, the same open task. The engine takes the values from the command's output, never from a deposit.
+- **A call whose message was sent and is still open is finished first, and never sent twice.** Its answer is read if it was deposited and waited for if not, the head exchange holding the sent call (Head exchange), and the scenario that holds the call goes on from that step, so the step after it runs even when what led to the call no longer holds.
 
 The engine keeps no other state of its own. A task's identity, its base and its sessions are in the task's record, which both engines share ([A task's record and its resume](../shared-services/resume.md)).
 
@@ -93,7 +96,7 @@ The engine keeps no other state of its own. A task's identity, its base and its 
 Everything that varies between teams and projects lives in the scenario engine's own [settings](settings.md), and the scenario stays the same. What both engines share on a machine is in the [common settings](../shared-services/settings.md).
 - who plays each role, with runtime, model and effort;
 - whether a role's session continues across tasks;
-- the composition of each call: the responsible role and the roles it works with;
+- the composition of each call: the responsible role and the heads it works with;
 - the bound of each cycle;
 - whether the stages a scenario offers run, such as planning.
 

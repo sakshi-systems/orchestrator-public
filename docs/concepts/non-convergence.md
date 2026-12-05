@@ -1,6 +1,6 @@
 # When the loop does not converge
 
-Non-convergence is [failure](outcomes.md): a signature (`PLAN_REVIEW_PASS` or `REVIEW_PASS`) did not appear within its cycle's budget, the task is not marked done, and every round's artifacts stay on disk. The script engine ends its run there; in the scenario engine the cycle ends `exhausted`, and a scenario answers it with a rescue. Reading what a stop left and repairing it to the depth of its root cause is the `task-rescue` skill's, which sets the task's position through the orchestrator's `rollback`, the engine that holds the task resuming from there ([A run's data is reached through commands](../shared-services/run-data.md#rolling-a-task-back)).
+Non-convergence is [failure](outcomes.md): a signature (`PLAN_REVIEW_PASS` or `REVIEW_PASS`) did not appear within its cycle's budget, the task is not marked done, and every round's artifacts stay on disk. The script engine ends its run there; in the scenario engine the cycle ends `exhausted`, which a scenario may answer with a rescue. Reading what a stop left and repairing it to the depth of its root cause is the `task-rescue` skill's, which sets the task's position through the orchestrator's `rollback`, the engine that holds the task resuming from there ([A run's data is reached through commands](../shared-services/run-data.md#rolling-a-task-back)).
 
 ## A persistent session's stale verdict
 

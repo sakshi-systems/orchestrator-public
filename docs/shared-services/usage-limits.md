@@ -1,6 +1,6 @@
 # Usage limits
 
-A run spends the subscriptions its roles' players are logged into. The usage watcher keeps that spend under the thresholds of the common settings. It is a shared service of its own, beside the engine it watches: neither engine checks usage in its flow.
+A run spends the subscriptions its roles' players are logged into. The usage watcher compares that spend with the thresholds of the common settings and requests a stop when a window reaches one: a threshold is a trigger, and usage can pass it while the engine finishes its task. It is a shared service of its own, beside the engine it watches: neither engine checks usage in its flow.
 
 ## The watcher
 

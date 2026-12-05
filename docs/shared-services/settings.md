@@ -2,11 +2,11 @@
 
 The orchestrator has three kinds of settings: these, common to both engines, and each engine's own ([the script engine's](../script-engine/settings.md), [the scenario engine's](../scenario-engine/settings.md)). They are three data models, so they live in three places, even where a field has the same name in two of them.
 
-The common settings are the machine's: what both engines reach on this machine and what this machine's subscription allows. They live in the machine's base, `~/.local/state/orchestrator/orchestrator.json`, in a directory only its owner reads, outside every repository and outside the installed copy of the orchestrator, so installing the next release leaves it as it is. The base is optional: a machine that reaches no Hermes instance, sends no alert and keeps the default thresholds has none. The environment variable `ORCHESTRATOR_CONFIG` names another file. A named file that does not exist halts the run at its start, since the operator asked for it; only the default path's absence means no base.
+The common settings are the machine's: what both engines reach on this machine and what this machine's subscription allows. The installed copy of the orchestrator carries a common config, and its values are the defaults: no Hermes instance, no alert and the usage thresholds below. The machine's own values live in the machine's base, `~/.local/state/orchestrator/orchestrator.json`, in a directory only its owner reads, outside every repository and outside the installed copy, so installing the next release leaves it as it is. The base lies over the shipped config, and a key in it replaces the shipped key whole. The base is optional: a machine that reaches no Hermes instance, sends no alert and keeps the shipped thresholds has none and runs on the shipped config alone. The environment variable `ORCHESTRATOR_CONFIG` names another file. A named file that does not exist halts the run at its start, since the operator asked for it; only the default path's absence means no base.
 
 ## The keys
 
-| Key | Default | Value |
+| Key | Shipped value | Value |
 |---|---|---|
 | `hermes_instances` | none | The Hermes instances a role may be played by: an object from an instance's name to `{"server", "port", "key_file"}` ([Hermes instances](#hermes-instances)) |
 | `telegram_bot_token`, `telegram_chat_id` | absent | The bot's credentials. With either empty or absent, no alert is sent, and that is no error |

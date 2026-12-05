@@ -5,17 +5,17 @@
 ## The command
 
 ```text
-orchestrator run SCENARIO [project_dir] [--roadmap VALUE] [--arg NAME=VALUE ...]
+orchestrator run SCENARIO project_dir --roadmap VALUE [--arg NAME=VALUE ...]
 ```
 
 | Argument | Meaning |
 |---|---|
 | `SCENARIO` | The scenario's name, one path component without `.yaml` |
-| `project_dir` | The project; the current directory when omitted |
-| `--roadmap VALUE` | The roadmap to run; absent, `ROADMAP.md`. The values and what each halts on are in [A run takes a roadmap by slug](../shared-services/named-roadmaps.md#a-run-takes-a-roadmap-by-slug) |
+| `project_dir` | The project, required |
+| `--roadmap VALUE` | The roadmap to run, required: its path relative to `.ai-factory`. Its form and what it halts on are in [A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap) |
 | `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component |
 
-`--completion-file` and `--invocation-id`, supplied together, have the meaning the launcher's reference gives them (Ordinary CLI proof options); what a `run`'s proof says is in How the end is proved.
+`--completion-file` and `--invocation-id`, supplied together, have the meaning the launcher's reference gives them ([Ordinary CLI proof options](../launcher/reference.md#ordinary-cli-proof-options)); what a `run`'s proof says is in [How the end is proved](../launcher/launcher.md#how-the-end-is-proved).
 
 ## Where a name resolves
 
@@ -23,7 +23,7 @@ A name, a scenario's or a template's, resolves to the first file that exists:
 1. `<project>/.ai-factory/scenarios/<name>.yaml`, and for a template `<project>/.ai-factory/scenarios/templates/<name>`;
 2. the scenario or template of that name the orchestrator ships.
 
-When the project's file runs in place of a shipped one, the run says so at its start. The shipped scenarios are `implement` and `test`, and the files they call: `task`, `planning`, `build`, `rescue` and `close-phase` ([The implement scenario](implement-scenario.md)).
+When the project's file runs in place of a shipped one, the run says so at its start. The shipped scenarios are `implement` and `test`. `implement` calls `task`, `planning`, `build`, `rescue` and `close-phase`, and `test` calls `test-task`, `test-planning` and `test-build` and the same `close-phase` ([The implement scenario](implement-scenario.md)).
 
 ## The file
 
@@ -54,14 +54,14 @@ YAML anchors and aliases may name a repeated `on`. Comments are the place for a 
 
 ## The commands
 
-| Command | What it does | Outcomes |
-|---|---|---|
-| `next-task` | Takes the first open task before the `---STOP---` marker; first checks whether a phase whose tasks have all landed owes its closure | `task` with the value `task`, the task's address; `closure-owed` with the value `phase`, the phase's number; `no-task` |
-| `start-task` | Starts or resumes the task and records its base; a first start on a tree that is not clean halts ([The implement scenario — How it runs](implement-scenario.md#how-it-runs)) | `started` |
-| `share-state` | Stages the tree and pushes it as the task's iteration ref, never in the branch's history | `shared` |
-| `land` | Marks the task done, commits it with its mark, pushes, clears the task's refs | `landed` |
-| `commit` | Commits and pushes what a head left in the project's memory | `committed` |
-| `run-test-command` | Runs the plan's `## Test Command` | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise |
+| Command | What it does | Outcomes | When the run starts again |
+|---|---|---|---|
+| `next-task` | Takes the first open task before the `---STOP---` marker | `task` with the value `task`, the task's address; `no-task` | Runs again, since it only reads |
+| `start-task` | Starts or resumes the task and records its base; a first start on a tree that is not clean halts ([The implement scenario — How it runs](implement-scenario.md#how-it-runs)) | `started` | Not run again |
+| `share-state` | Stages the tree and pushes it as the task's iteration ref, never in the branch's history | `shared` | Not run again |
+| `land` | Marks the task done, commits it with its mark, pushes, clears the task's refs; where the task was the last of its phase, says so | `landed`; `phase-done` with the value `phase`, the phase's number | Not run again |
+| `commit` | Commits and pushes what a head left in [the project's memory](../shared-services/reference/target-project.md#git-repository) | `committed` | Not run again |
+| `run-test-command` | Runs the plan's `## Test Command` | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise | Not run again |
 
 ## Outcomes
 
@@ -77,7 +77,7 @@ YAML anchors and aliases may name a repeated `on`. Comments are the place for a 
 
 ## Rollback positions
 
-A position of a task the scenario engine holds is a step of the scenario that holds it: `start`, and each step the task has passed. `show` lists them by the step's name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a step removes the deposits from that step on, and the next pass resumes at it, since a step whose deposit exists is not run again ([How data passes](scenario-engine.md#how-data-passes)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)). What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
+A position of a task the scenario engine holds is a step of the scenario that holds it: `start`, and each step the task has passed. `show` lists them by the step's name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a step removes the deposits from that step on, and the next pass resumes at it, since a role's call or a command that changes the world whose deposit exists is not run again ([How data passes](scenario-engine.md#how-data-passes)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)). What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
 
 ## Templates and placeholders
 
@@ -89,8 +89,8 @@ A placeholder is a lowercase word in braces. The set is closed: the engine's own
 |---|---|
 | `{project}` | The project's absolute path |
 | `{roadmap}` | The run's roadmap, relative to `.ai-factory`, as `orchestrator show --roadmap` takes it |
-| A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed: `next-task` prints the task's address as `task` and the phase that owes its closure as `phase` |
-| `{team}` | The addresses of the roles the settings' team names for the call |
+| A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
+| `{team}` | The addresses of the heads the settings' team names for the call |
 
 Every value but `{team}`'s is filled quoted for a POSIX shell, so a path with a space reaches a command of the message as one argument.
 
@@ -108,10 +108,13 @@ A scenario is refused at load, before any step, naming the file and the key, for
 
 A run is refused at its start, before any step, for:
 - a scenario name that is not one path component, or that resolves to no file;
-- a `--roadmap` or `--arg` value outside its form;
+- a `project_dir` that is absent, the refusal naming the argument;
+- a `--roadmap` that is absent, the refusal naming the option, or a `--roadmap` or `--arg` value outside its form;
 - an undeclared argument, an argument given twice, or a declared one not given;
 - a task that the script engine holds, naming that engine ([Who holds the task](../shared-services/resume.md#who-holds-the-task));
-- a role the scenario engine's settings do not hold, other than the four of a task;
+- a project whose lock another `run` holds ([Project lock](../launcher/reference.md#project-lock));
+- a role the scenario names that the scenario engine's settings do not hold, the refusal naming the role and the file ([Roles](settings.md#roles));
+- a role in `teams` that no head plays, the refusal naming the call, the role and the file ([Teams](settings.md#teams));
 - a bound or a stage the scenario engine's settings do not hold;
 - a template no place holds, or a placeholder outside the set.
 

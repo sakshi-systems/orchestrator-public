@@ -4,21 +4,21 @@
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs in the project's directory, or with `--project-dir DIR` for another. `--roadmap VALUE` names the roadmap and every command requires it; its value is `my` or the roadmap's path relative to `.ai-factory` ([Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase)). No command reads either engine's settings.
+The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project and `--roadmap VALUE` the roadmap, and every command requires both; its value is the roadmap's path relative to `.ai-factory` ([Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase)). No command reads either engine's settings.
 
 ```text
-orchestrator show     --roadmap VALUE [--project-dir DIR] TASK
-orchestrator show     --roadmap VALUE [--project-dir DIR] --phase N
-orchestrator rollback --roadmap VALUE [--project-dir DIR] TASK POSITION
-orchestrator sweep    --roadmap VALUE [--project-dir DIR] --phase N
-orchestrator dispose  --roadmap VALUE [--project-dir DIR]
+orchestrator show     --project-dir DIR --roadmap VALUE TASK
+orchestrator show     --project-dir DIR --roadmap VALUE --phase N
+orchestrator rollback --project-dir DIR --roadmap VALUE TASK POSITION
+orchestrator sweep    --project-dir DIR --roadmap VALUE --phase N
+orchestrator dispose  --project-dir DIR --roadmap VALUE
 ```
 
 `TASK` is the task's number as its contract line writes it, `N.M` or a split child's `N.M.k`, or, for a flat task, its title exactly as its roadmap line gives it. `dispose` reads its deposit from standard input as UTF-8.
 
 Each command exits with status `0` when it acts and prints one JSON object on standard output. It exits with status `1`, prints one line on standard error, prints nothing on standard output and changes nothing when it refuses. A refusal is any of these:
 
-- `--roadmap` is absent, the refusal naming the option, or is an absolute path or holds a `..` segment;
+- `--project-dir` or `--roadmap` is absent, the refusal naming the option, or `--roadmap` is an absolute path or holds a `..` segment;
 - the roadmap does not exist, or the phase or the task is not in it;
 - a flat task's title stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;

@@ -13,8 +13,10 @@ A task is decomposed precisely enough that the planner never guesses intent ([Ta
 
 ## Running it
 
+The implement scenario needs `builder` in the person's scenario settings ([The scenario engine's settings — Roles](scenario-engine/settings.md#roles)).
+
 ```bash
-orchestrator run implement /path/to/project
+orchestrator run implement /path/to/project --roadmap ROADMAP.md
 ```
 
 The orchestrator holds two engines, and `run` is the scenario engine's. Its implement scenario takes the open tasks one after another and carries each to a commit:
@@ -28,14 +30,14 @@ The script engine's `orchestrator implement` carries a task through plan, plan r
 
 ## Test coverage
 
-Test tasks live in the roadmap's test sibling, `ROADMAP_TESTS.md` or `roadmaps/<slug>-tests.md`, decomposed like any task with the targets they cover named. They run with:
+Test tasks live in the roadmap's test sibling, `ROADMAP_TESTS.md` or `roadmaps/<slug>-tests.md`, which has phases like any roadmap, each task decomposed like any task with the targets it covers named. They run with:
 
 ```bash
-orchestrator run test /path/to/project
+orchestrator run test /path/to/project --roadmap ROADMAP.md
 ```
 
 Their verification is a real test run, not a model's review ([The test scenario](scenario-engine/implement-scenario.md#the-test-scenario)); the script engine's `orchestrator test` is [Test mode](script-engine/test-mode.md).
 
 ## Pruning
 
-When a roadmap has gathered many done tasks, `/roadmap-prune` folds them into named features in `ARCHITECTURE.md`, anchored to their commits. The closed phases' run artifacts are removed through `orchestrator sweep`, which names the roadmap it sweeps ([Sweeping a phase](shared-services/run-data.md#sweeping-a-phase)). The roadmap is short again, holding only what is still to do.
+When a roadmap has gathered many done tasks, `/roadmap-prune` folds them into named features in `ARCHITECTURE.md`, anchored to their commits. A closed phase is swept while its task lines still stand, through `orchestrator sweep`, which names the roadmap it sweeps and finds the phase's artifacts through those lines ([Sweeping a phase](shared-services/run-data.md#sweeping-a-phase)); the prune then removes the lines. The roadmap is short again, holding only what is still to do.

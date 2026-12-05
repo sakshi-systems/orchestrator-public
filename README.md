@@ -22,7 +22,7 @@ It also needs the command-line tool of the runtime it runs on, installed and aut
 
 ## Configure
 
-There are three kinds of settings, each in its own place. The common settings are the machine's base, `~/.local/state/orchestrator/orchestrator.json`, which is optional and holds what both engines share on the machine: the Hermes instances, the Telegram credentials, the event types a run notifies on and the usage thresholds; it stays outside every repository ([the common settings](docs/shared-services/settings.md)). The script engine's settings are one file of your own in the project, `.ai-factory/run-settings/<your-slug>.json`, committed with the project: the `runtime` key selects Claude or Codex, `roadmap_path` selects which roadmap to run (empty means the default `ROADMAP.md`), and `max_iterations` bounds the review rounds of a task ([the script engine's settings](docs/script-engine/settings.md)). The scenario engine's settings are a file of its own, `.ai-factory/scenario-settings/<your-slug>.json`, whose `bounds` bound its cycles ([the scenario engine's settings](docs/scenario-engine/settings.md)). A key the files leave out takes its default.
+There are three kinds of settings, each in its own place. The common settings are the machine's base, `~/.local/state/orchestrator/orchestrator.json`, which is optional and holds what both engines share on the machine: the Hermes instances, the Telegram credentials, the event types a run notifies on and the usage thresholds; it stays outside every repository ([the common settings](docs/shared-services/settings.md)). The script engine's settings are one file of your own in the project, `.ai-factory/run-settings/<your-slug>.json`, committed with the project: the `runtime` key selects Claude or Codex, `roadmap_path` selects which roadmap to run (`ROADMAP.md` unless you name another), and `max_iterations` bounds the review rounds of a task ([the script engine's settings](docs/script-engine/settings.md)). The scenario engine's settings are a file of its own, `.ai-factory/scenario-settings/<your-slug>.json`, whose `bounds` bound its cycles ([the scenario engine's settings](docs/scenario-engine/settings.md)). A key the files leave out takes its shipped value.
 
 ## Commands
 
@@ -30,9 +30,9 @@ There are three kinds of settings, each in its own place. The common settings ar
 |---------|--------|-------------|
 | `orchestrator implement /path/to/project` | Script engine | Plans and implements every pending task |
 | `orchestrator test /path/to/project` | Script engine | Writes tests for the tasks in `ROADMAP_TESTS.md` |
-| `orchestrator run SCENARIO /path/to/project` | Scenario engine | Runs a declared scenario of steps |
+| `orchestrator run SCENARIO /path/to/project --roadmap VALUE` | Scenario engine | Runs a declared scenario of steps |
 
-Without a command the orchestrator runs `implement` on the current directory. [Test mode](docs/script-engine/test-mode.md) describes the second command, and [The scenario engine](docs/scenario-engine/scenario-engine.md) the declared files that `run` takes.
+The command and the project path are required: a bare `orchestrator` runs nothing and refuses, naming the commands, and a command without its path refuses, naming the missing argument. [Test mode](docs/script-engine/test-mode.md) describes the second command, and [The scenario engine](docs/scenario-engine/scenario-engine.md) the declared files that `run` takes.
 
 ## Documentation
 

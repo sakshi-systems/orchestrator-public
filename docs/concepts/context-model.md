@@ -25,7 +25,7 @@ Effective context is assembled by walking links:
 
 ## A tree instead of a graph
 
-Whether the planner's session carries over between tasks chooses between two context-raising strategies: the scenario engine's role setting `session` ([Sessions](../scenario-engine/settings.md#sessions)), the script engine's `enable_phase_sessions` ([The keys](../script-engine/settings.md#the-keys)):
+Whether the planner's session carries over between tasks chooses between two context-raising strategies. The scenario engine's role setting `session` names them `phase` and `task` ([Sessions](../scenario-engine/settings.md#sessions)), and the script engine's `enable_phase_sessions` names them `true` and `false` ([The keys](../script-engine/settings.md#the-keys)): `true` is `phase`, `false` is `task`.
 
 - **`phase` — eager loading.** The planner's session carries over between the tasks of a phase; by the last task, its session prefix holds the whole phase's graph — every plan, review, and tool output. The agent sees everything, but context burns out even at a million tokens, and it costs more with no measured gain (the measurement).
 - **`task`, the planner's default — lazy raising.** For each task, only the tree around it is raised into memory: the root is the contract line, the branches are the spec note with its own links, roadmap neighbors, architecture documents. Cross-task memory lives not in the session but in files — artifacts, notes, the roadmap — and is fetched on demand.

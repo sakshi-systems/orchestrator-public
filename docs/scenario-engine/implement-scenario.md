@@ -10,18 +10,15 @@ The script engine's `orchestrator implement` stands beside it, and [its page](..
 
 The scenario is six files, each one call deep, so that every part can be read alone and reused.
 
-`implement`: the tasks, and the closure when a phase is done.
+`implement`: the tasks.
 
 ```yaml
-# implement: every open task, one after another; a phase is closed when its last task has landed
+# implement: every open task, one after another; the task scenario closes a phase when its last task has landed
 steps:
   - cycle:
       until: no-task
       steps:
-        - command: next-task            # prints task, closure-owed or no-task
-          on:
-            closure-owed:
-              - scenario: close-phase
+        - command: next-task            # prints task or no-task
         - scenario: task
   - alert: done
 on:
@@ -35,7 +32,7 @@ on:
     - alert: stop
 ```
 
-`task`: one task, from a clean tree to its commit.
+`task`: one task, from a clean tree to its commit, and its phase's closure when it was the phase's last.
 
 ```yaml
 # task: one task, from a clean tree to its commit
@@ -52,7 +49,11 @@ steps:
         - scenario: rescue
   - scenario: build
     on: *stopped
-  - command: land                       # marks the task done in the same commit, commits, pushes, clears the task's refs
+  - command: land                       # marks the task done in the same commit, commits, pushes, clears the task's refs; prints phase-done where the task was its phase's last
+    on:
+      phase-done:
+        - alert: task
+        - scenario: close-phase
   - alert: task
 ```
 
@@ -110,13 +111,13 @@ steps:
 
 ## How it runs
 
-**The task.** `next-task` takes the first open task of the roadmap, before its `---STOP---` marker. A task that was started before resumes from where its record stands ([Resume](../shared-services/resume.md)). A task's first start needs a clean tree, because its implementer or reviewer may work on another machine and sees only what was committed and pushed. A tree that is not clean halts the run. Where the project's memory is a link into a repository of its own, the tree is both repositories, for the check and for every commit.
+**The task.** `next-task` takes the first open task of the roadmap, before its `---STOP---` marker. A task that was started before resumes from where its record stands ([Resume](../shared-services/resume.md)). A task's first start needs a clean tree, because its implementer or reviewer may work on another machine and sees only what was committed and pushed. A tree that is not clean halts the run. Where [the project's memory](../shared-services/reference/target-project.md#git-repository) is a link into a repository of its own, the tree is both repositories, for the check and for every commit.
 
 **The plan.** With the stage `planning` on, the planner writes the plan from the task's spec, and the plan reviewer reads it. A review that does not pass goes back to the planner, who revises in the same session, for as many rounds as the bound `plan-review` allows. With `planning` off, the step is passed over and the task's spec is the plan. With `plan-review` off, the plan goes straight to the build.
 
 **The build.** The implementer builds. The task's tree is then handed to the code reviewer as a commit on the task's own ref, never in the branch's history. The reviewer reads it, and a review that does not pass goes back to the implementer, for as many rounds as the bound `build` allows.
 
-**The landing.** A task whose review passes is marked done in the roadmap and committed with its mark in the same commit, then pushed. Its refs are cleared and the alert `task` is sent.
+**The landing.** A task whose review passes is marked done in the roadmap and committed with its mark in the same commit, then pushed. Its refs are cleared and the alert `task` is sent, and where the task was the last of its phase, the landing says so and the closure follows.
 
 **A stop.** A task stops when either cycle spends its bound (`exhausted`) or any role returns `ESCALATION`. The alert of that stop, `task-fail` or `escalation`, is sent at that moment. Then `rescue` calls the builder with the rescue's team. The template names the stopped task, the run's roadmap and where its records and reviews lie. How to rescue a task is the `task-rescue` skill's lens. The head repairs to the depth of the root cause, then takes one of three ends:
 - it rolls the task back to a position ([Rollback positions](reference.md#rollback-positions)), and the next pass of the cycle resumes the task from there;
@@ -125,22 +126,21 @@ steps:
 
 What the rescue repaired in the project's memory, the spec, the contract line, its report and the heads' writes, is committed before the next pass, so a participant on another machine sees the repair. The product's working diff is not committed: a rescue that keeps the attempt's code leaves it for the task's own landing, and the resumed task carries it to the reviewer by the iteration ref, as any round does. This is why the clean tree is the condition of a task's first start and not of its resume.
 
-**The closure.** Before each task, `next-task` checks whether a phase whose tasks have all landed still owes its closure. If one does, `close-phase` calls the builder with the closure's team to close that phase's deferred observations. How to dispose of them, whether they are pinned to a new phase or an existing one, is the lens of the builder's skill. The dispositions are committed before the next task. A closure that leaves an observation undisposed is met again on the next pass, because the phase still owes its closure.
-A head that cannot dispose because the decision is not its own answers `ESCALATION`.
+**The closure.** When a landed task was the last of its phase, `land` says so with the phase's number, and `close-phase` calls the builder with the closure's team to close that phase's deferred observations. How to dispose of them, whether they are pinned to a new phase or an existing one, is the lens of the builder's skill. The dispositions are committed before the next task, and the run reads nothing back: an observation a head leaves undisposed is for the prune's gate to catch. A head that cannot dispose because the decision is not its own answers `ESCALATION`. What a restart does with an open closure is [Interruption](phase-closure.md#interruption).
 
 **The end.** When no task is open, the cycle ends and the alert `done` is sent. A halt, the person's stop and an unrecognised error send the alert `stop`, and an escalation no step answered sends `escalation`. Which alerts reach Telegram is the common setting `telegram_alerts` ([Alerts](../shared-services/settings.md#alerts)).
 
 ## Its settings
 
-Everything here varies by team, and the files above do not change. This is an example of the scenario engine's settings; the keys, their values and their defaults are in [The scenario engine's settings](settings.md):
+Everything here varies by team, and the files above do not change. This is an example of the scenario engine's settings; the keys and their shipped values are in [The scenario engine's settings](settings.md):
 
 ```json
 {
   "roles": {
-    "planner":       { "runtime": "claude", "model": "opus", "effort": "medium" },
-    "plan-reviewer": { "runtime": "claude", "model": "opus", "effort": "high" },
-    "implementer":   { "runtime": "claude", "model": "sonnet", "effort": "high" },
-    "code-reviewer": { "runtime": "claude", "model": "opus", "effort": "high" },
+    "planner":       { "runtime": "claude", "model": "opus", "effort": "medium", "session": "task" },
+    "plan-reviewer": { "runtime": "claude", "model": "opus", "effort": "high", "session": "attempt" },
+    "implementer":   { "runtime": "claude", "model": "sonnet", "effort": "high", "session": "task" },
+    "code-reviewer": { "runtime": "claude", "model": "opus", "effort": "high", "session": "task" },
     "builder":       { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "01" } },
     "razor":         { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "02" } },
     "navigator":     { "runtime": "head", "head": { "repository": "/path/to/skills", "owner": "alice", "folder": "09" } }
@@ -160,8 +160,9 @@ Everything here varies by team, and the files above do not change. This is an ex
 
 ## The test scenario
 
-The `test` scenario is the same shape over the roadmap's test sibling:
-- its planning uses the test planner's template and carries no stage, so no setting turns it off, since the test run reads its command from the plan;
-- its build cycle runs the plan's test command as a command, until the command prints `TEST_PASS`, in place of the code reviewer.
+The `test` scenario is the same shape over the roadmap's test sibling, in files of its own where the shape differs: `test`, `test-task`, `test-planning` and `test-build`, beside the `close-phase` it shares with `implement`:
+- `test-planning` uses the test planner's template and carries no stage, so no setting turns it off, since the test run reads its command from the plan;
+- `test-build` runs the plan's test command as a command, until the command prints `TEST_PASS`, in place of the code reviewer;
+- a test roadmap has phases like any roadmap, and `test-task` lands as `task` does, so `test` closes a phase as `implement` does, with `close-phase`.
 
 The script engine's `orchestrator test` is described in [Test mode](../script-engine/test-mode.md).
