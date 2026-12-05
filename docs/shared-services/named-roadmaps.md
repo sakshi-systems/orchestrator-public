@@ -42,7 +42,7 @@ The commands over a run's data take the same values, and require the option: the
    { "roadmap_path": "my" }
    ```
 
-   Every key of the project's `.ai-factory/orchestrator.json` moves into this file, and that file is deleted: where it exists, the run stops at its start, naming it and the file its values move to.
+   Every key of the project's `.ai-factory/orchestrator.json` moves into this file, except the machine's keys, `telegram_alerts` among them, which move into the machine's base ([The common settings](settings.md)); then that file is deleted: where it exists, the run stops at its start, naming it and the file its values move to.
 
    The scenario engine reads no `roadmap_path`: `orchestrator run SCENARIO --roadmap my` takes the personal roadmap.
 
