@@ -12,7 +12,7 @@ orchestrator run SCENARIO project_dir --roadmap VALUE [--arg NAME=VALUE ...]
 |---|---|
 | `SCENARIO` | The scenario's name, one path component without `.yaml` |
 | `project_dir` | The project, required |
-| `--roadmap VALUE` | The roadmap to run, required: its path relative to `.ai-factory`. Its form and what it halts on are in [A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap) |
+| `--roadmap VALUE` | The roadmap to run, required: its path relative to `.ai-factory`, `ROADMAP.md`, `ROADMAP_TESTS.md` or `roadmaps/<name>.md`. Its form and what it halts on are in [A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap) |
 | `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component |
 
 `--completion-file` and `--invocation-id`, supplied together, have the meaning the launcher's reference gives them ([Ordinary CLI proof options](../launcher/reference.md#ordinary-cli-proof-options)); what a `run`'s proof says is in [How the end is proved](../launcher/launcher.md#how-the-end-is-proved).
@@ -54,14 +54,16 @@ YAML anchors and aliases may name a repeated `on`. Comments are the place for a 
 
 ## The commands
 
-| Command | What it does | Outcomes | When the run starts again |
-|---|---|---|---|
-| `next-task` | Takes the first open task before the `---STOP---` marker | `task` with the value `task`, the task's address; `no-task` | Runs again, since it only reads and leaves no deposit |
-| `start-task` | Starts or resumes the task and records its base; a first start on a tree that is not clean halts ([The implement scenario — How it runs](implement-scenario.md#how-it-runs)) | `started` | Not run again while its deposit lies |
-| `share-state` | Stages the tree and pushes it as the task's iteration ref, never in the branch's history | `shared` | Not run again while its deposit lies |
-| `land` | Marks the task done, commits it with its mark, pushes, clears the task's refs; where the task was the last of its phase, says so | `landed`; `phase-done` with the value `phase`, the phase's number | Not run again while its deposit lies |
-| `commit` | Commits and pushes what a head left in [the project's memory](../shared-services/reference/target-project.md#git-repository) | `committed` | Not run again while its deposit lies |
-| `run-test-command` | Runs the plan's `## Test Command` | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise | Not run again while its deposit lies |
+| Command | What it does | Outcomes |
+|---|---|---|
+| `next-task` | Takes the first open task before the `---STOP---` marker | `task` with the value `task`, the task's address; `no-task` |
+| `start-task` | Starts or resumes the task and records its base; a first start on a tree that is not clean halts ([The implement scenario — How it runs](implement-scenario.md#how-it-runs)) | `started` |
+| `share-state` | Stages the tree and pushes it as the task's iteration ref, never in the branch's history | `shared` |
+| `land` | Marks the task done, commits it with its mark, pushes, clears the task's refs; where the task was the last of its phase, says so | `landed`; `phase-done` with the value `phase`, the phase's number |
+| `commit` | Commits and pushes what a head left in [the project's memory](../shared-services/reference/target-project.md#git-repository) | `committed` |
+| `run-test-command` | Runs the plan's `## Test Command` | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise |
+
+A command that changes the world finds its effect already made and does not make it twice, so a restart runs every command where the position stands ([Where a run stands](scenario-engine.md#where-a-run-stands)).
 
 ## Outcomes
 
@@ -77,7 +79,7 @@ YAML anchors and aliases may name a repeated `on`. Comments are the place for a 
 
 ## Rollback positions
 
-A position of a task the scenario engine holds is a step of the scenario that holds it: `start`, and each step the task has passed. `show` lists them by the step's name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a step removes the deposits from that step on, and the next pass resumes at it, since a role's call or a command that changes the world whose deposit exists is not run again ([How data passes](scenario-engine.md#how-data-passes)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)). What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
+A position of a task the scenario engine holds is a step of the scenario that holds it: `start`, and each step the task has passed. `show` lists them by the step's name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a step sets the recorded position to it, and the next run goes on from there ([Where a run stands](scenario-engine.md#where-a-run-stands)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)). What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
 
 ## Templates and placeholders
 
@@ -88,7 +90,7 @@ A placeholder is a lowercase word in braces. The set is closed: the engine's own
 | Placeholder | Replaced by |
 |---|---|
 | `{project}` | The project's absolute path |
-| `{roadmap}` | The run's roadmap, relative to `.ai-factory`, as `orchestrator show --roadmap` takes it |
+| `{roadmap}` | The value `--roadmap` passed, the roadmap the run walks, relative to `.ai-factory`, as `orchestrator show --roadmap` takes it |
 | A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
 | `{team}` | The addresses of the heads the settings' team names for the call |
 
@@ -109,7 +111,7 @@ A scenario is refused at load, before any step, naming the file and the key, for
 A run is refused at its start, before any step, for:
 - a scenario name that is not one path component, or that resolves to no file;
 - a `project_dir` that is absent, the refusal naming the argument;
-- a `--roadmap` that is absent, the refusal naming the option, or a `--roadmap` or `--arg` value outside its form;
+- a `--roadmap` that is absent, the refusal naming the option, or a `--roadmap` value outside that set, the refusal naming the value, or an `--arg` value outside its form;
 - an undeclared argument, an argument given twice, or a declared one not given;
 - a task that the script engine holds, naming that engine ([Who holds the task](../shared-services/resume.md#who-holds-the-task));
 - a tree the run commits into whose lock another `run` holds, the refusal naming the tree ([Project lock](../launcher/reference.md#project-lock));

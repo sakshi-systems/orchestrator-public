@@ -28,7 +28,7 @@ A tree is held while a `run` that commits into it holds its lock, so a decomposi
 - **When it frees.** The operating system frees a lock when its last holder exits, a crash included.
 - **Who takes none.** Only a `run` takes the locks. The commands over a run's data take none, so a head can dispose during a closure while the run holds them; the reference lists every command that takes none.
 
-Each lock is keyed by its tree's git toplevel, not by the project's path. It does not reach across clones: two runs in two clones of one project write the same roadmap.
+Each lock lies in its tree's git directory, so every run of the tree meets the same one, whoever starts it. It does not reach across clones: two runs in two clones of one project write the same roadmap.
 
 ## How the end is proved
 

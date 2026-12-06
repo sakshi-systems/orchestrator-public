@@ -2,7 +2,7 @@
 
 Every task either engine starts has a record: which task it is, who plays its roles, its sessions and its base. A run that stops, for any reason, leaves the record on disk, and the next run of the project continues the task from it rather than from the start. A rescue's rollback works on the same record: it sets the task back to a position, and the next pass resumes from there ([Rolling a task back](run-data.md#rolling-a-task-back)).
 
-The record is a shared service: both engines write it and read it, and the commands over a run's data reach it for clients ([A run's data is reached through commands](run-data.md)). How far a task has got is each engine's own. The script engine keeps it in the record's `step` ([The script engine's resume](../script-engine/resume.md)), the scenario engine in the deposits of its steps, finishing the one instance started and not ended ([How data passes](../scenario-engine/scenario-engine.md#how-data-passes)).
+The record is a shared service: both engines write it and read it, and the commands over a run's data reach it for clients ([A run's data is reached through commands](run-data.md)). How far a task has got is each engine's own. The script engine keeps it in the record's `step` ([The script engine's resume](../script-engine/resume.md)), the scenario engine in the record's position ([Where a run stands](../scenario-engine/scenario-engine.md#where-a-run-stands)).
 
 ## What the record holds
 
@@ -11,6 +11,7 @@ The record is a JSON file beside the task's plan, named by the plan's stem, unde
 - **The engine** that holds the task ([Who holds the task](#who-holds-the-task)).
 - **`runtime`:** who plays each role the engine calls for the task, as that engine's settings named it when the task started: the runtime, and the instance or the head's address where a role has one.
 - **`step`:** the boundary a task of the script engine has reached ([Steps](../script-engine/resume.md#steps)).
+- **The position:** where a task of the scenario engine stands, the path of steps it is at, with the task's address and the values the position was reached with, written before a step starts and moved on when it ends ([Where a run stands](../scenario-engine/scenario-engine.md#where-a-run-stands)).
 - **The sessions:** `planner`, `implementer` and `code-reviewer`, each the identity of that role's own session. A role played by a head records the head's `<owner>/<folder>`, and nothing is continued from it, since the head's chat is its own. The plan reviewer's identity of each attempt is recorded for audit and never continued.
 - **`bases`:** the commit each repository of the run's tree was at when the task started, written once and read by every call of the task.
 - **`times`:** the time of each step by role and attempt, in whole seconds. Their sum is the stamp on the task's roadmap line when it lands.
@@ -20,7 +21,7 @@ A record is written atomically: the update is merged into the existing record, w
 
 ## Who holds the task
 
-A task is held by the engine that started it, and the record names that engine. The other engine, meeting the task, refuses to resume it and names the engine that holds it, since each engine knows its own progress alone: the script engine's `step` means nothing to the scenario engine, and the scenario engine's deposits nothing to the script engine. A person who wants the other engine to take the task rolls it back to `start`, which removes the record and with it the hold ([Rolling a task back](run-data.md#rolling-a-task-back)). The positions between `start` and the end are the holding engine's own, and `show` lists them from it.
+A task is held by the engine that started it, and the record names that engine. The other engine, meeting the task, refuses to resume it and names the engine that holds it, since each engine knows its own progress alone: the script engine's `step` means nothing to the scenario engine, and the scenario engine's position nothing to the script engine. A person who wants the other engine to take the task rolls it back to `start`, which removes the record and with it the hold ([Rolling a task back](run-data.md#rolling-a-task-back)). The positions between `start` and the end are the holding engine's own, and `show` lists them from it.
 
 ## Who may continue it
 

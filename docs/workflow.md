@@ -30,10 +30,10 @@ The script engine's `orchestrator implement` carries a task through plan, plan r
 
 ## Test coverage
 
-Test tasks live in the roadmap's test sibling, `ROADMAP_TESTS.md` or `roadmaps/<slug>-tests.md`, which has phases like any roadmap, each task decomposed like any task with the targets it covers named. They run with:
+Test tasks live in a test roadmap, `ROADMAP_TESTS.md` or `roadmaps/<slug>-tests.md`, which has phases like any roadmap, each task decomposed like any task with the targets it covers named. A test run names it:
 
 ```bash
-orchestrator run test /path/to/project --roadmap ROADMAP.md
+orchestrator run test /path/to/project --roadmap ROADMAP_TESTS.md
 ```
 
 Their verification is a real test run, not a model's review ([The test scenario](scenario-engine/implement-scenario.md#the-test-scenario)); the script engine's `orchestrator test` is [Test mode](script-engine/test-mode.md).

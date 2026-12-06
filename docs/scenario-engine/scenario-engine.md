@@ -69,20 +69,18 @@ A step can call another scenario by name. It runs as one step, and its end is th
 ## How data passes
 
 Steps hand each other files and named values, and the engine passes nothing else:
-- A role's call and a command that changes the world leave a deposit: a plan, a review, an answer, a command's output. A called scenario leaves two, one when it starts and one when it ends. A command that only reads leaves none: its values are taken from its output as it runs, and it runs again on a restart. An alert leaves none either.
-- The engine has one rule for where each deposit lies: under the name of the step that left it, within the instance and the round it belongs to. A step reads earlier deposits by those names, so neither a scenario nor a skill spells out a path.
-- The engine reads a deposit only for its outcome: a token on the answer's last line, such as `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, or the token a command prints, with the named values it printed. It never reads a deposit's content.
+- A role's call and a command that changes the world leave a deposit: a plan, a review, an answer, a command's output. A deposit has one job, to hand a step's result to the steps after it, and nothing is inferred from which deposits lie.
+- The engine has one rule for where each deposit lies: under the name of the step that left it, in the pass it was made in, so the review of the second round lies beside the review of the first and never replaces it. A step reads earlier deposits by those names, so neither a scenario nor a skill spells out a path.
+- The engine reads a deposit only for its outcome: a token on the answer's last line, such as `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, or the token a command prints. It never reads a deposit's content.
 - A command may print, beside its token, named values, such as the task it took. The engine keeps each value under its name and fills the placeholder of that name in a later step's template, without knowing what the value means.
 
-A called scenario is a step that deposits twice: when it starts, the values it is called with, which name its instance, and when it ends, its outcome, as a role's call leaves its answer. Each run of a called scenario is an instance, keyed by the scenario and those values, `instances/<scenario>/<values>`; its steps' deposits lie in it, by step and pass. An instance whose start deposit lies and whose end deposit does not is open, and its having reached its end is that end deposit lying, so a step that leaves none, an alert, decides nothing.
+## Where a run stands
 
-A cycle repeats the names of its steps, so a pass is told apart by what the deposits carry: the instance and its round, which each deposit holds on disk, so the review of the second round lies beside the review of the first and never replaces it. The engine stores no pass and resets nothing when a pass begins, and a cycle's bound counts the passes whose deposits already lie.
+The engine records where a run stands in the task's record, which both engines keep ([A task's record and its resume](../shared-services/resume.md)), as the script engine records its step before each call. The position is the path of steps the task stands at: the scenario, the step, the cycle's pass, and inside a called scenario its own step and pass. It is written before a step starts and moved on when the step ends, and a cycle's bound counts the passes the position records.
 
-A deposit is also how a started-again scenario knows what is done. Steps run one at a time, so at most one chain of instances is open. On a restart the engine walks from the top scenario, taking each deposited step's outcome, its token and the named values it printed, in place of running it, so `on`, `until` and stages route as they did, and it runs the first step it reaches that has no deposit. A called scenario's step that finds its start deposit enters that instance with the values recorded there, not with what a command that only reads has just printed again, and finishes it before its caller goes on; that is how the one open instance is found, with no search:
-- **A role's call and a command that changes the world** are not run again while their deposit lies, a rollback removing it ([Rollback positions](reference.md#rollback-positions)); **a command that only reads** runs again ([The commands](reference.md#the-commands) says which each command is).
-- **A call whose message was sent and has no answer** is waited for and never sent twice, the head exchange holding the sent call (Head exchange); an unsent one is sent.
+On a restart the engine reads the record that is not done and goes on from the recorded position. The steps the position has passed are not looked at, whatever they left. A call whose message was sent is waited for and never sent twice, the head exchange holding the sent call (Head exchange). A command that changes the world finds its effect already made and does not make it twice, so a step the position stands at may run again. The values a step needs on a resume come from the record, which holds the task's address and the values its position was reached with. A rollback sets the same position ([Rollback positions](reference.md#rollback-positions)).
 
-The engine keeps no other state of its own. A task's identity, its base and its sessions are in the task's record, which both engines share ([A task's record and its resume](../shared-services/resume.md)).
+The engine keeps no other state of its own.
 
 ## Outcomes and ends
 

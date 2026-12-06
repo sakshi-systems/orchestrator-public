@@ -4,7 +4,7 @@
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project and `--roadmap VALUE` the roadmap, and every command requires both; its value is the roadmap's path relative to `.ai-factory` ([Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase)). No command reads either engine's settings.
+The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project and `--roadmap VALUE` the roadmap, and every command requires both; its value is the roadmap's path relative to `.ai-factory`, from the set [Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase) states. No command reads either engine's settings.
 
 ```text
 orchestrator show     --project-dir DIR --roadmap VALUE TASK
@@ -18,7 +18,7 @@ orchestrator dispose  --project-dir DIR --roadmap VALUE
 
 Each command exits with status `0` when it acts and prints one JSON object on standard output. It exits with status `1`, prints one line on standard error, prints nothing on standard output and changes nothing when it refuses. A refusal is any of these:
 
-- `--project-dir` or `--roadmap` is absent, the refusal naming the option, or `--roadmap` is an absolute path or holds a `..` segment;
+- `--project-dir` or `--roadmap` is absent, the refusal naming the option, or `--roadmap` is a path outside that set, the refusal naming the value;
 - the roadmap does not exist, or the phase or the task is not in it;
 - a flat task's title stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;

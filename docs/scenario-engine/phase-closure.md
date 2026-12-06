@@ -14,8 +14,8 @@ The run reads nothing of the dispositions, before the call or after it, and keep
 
 The template `closure.md` is the message. It is a trigger, not instructions. It names:
 - the phase;
-- how its entries are read through `orchestrator show --phase`, naming the project and the run's roadmap by `--project-dir` and `--roadmap`;
-- the project and the run's roadmap;
+- how its entries are read through `orchestrator show --phase`, naming the project and the roadmap by `--project-dir` and `--roadmap`;
+- the project and the roadmap the run walks;
 - the team that comes with the builder;
 - the answer awaited: every entry disposed through `orchestrator dispose`, with the same project and roadmap named, or `ESCALATION`.
 
@@ -27,4 +27,4 @@ The builder's answer ends the call:
 
 ## Interruption
 
-A run that stops anywhere between the last task's `land` and the closure's `commit` is resumed as [How data passes](scenario-engine.md#how-data-passes) states for any restart: the open `task` instance is entered again from its start deposit, `land`'s `phase-done` and its `phase` taken from its deposit, the closure's call sent if it was not and waited for if it was, and `commit` then commits the dispositions in the project's memory as the next step. What the head itself leaves undisposed is for the prune's gate, as [The call](#the-call) says.
+A stop between `land` and the closure's `commit` loses nothing, since the recorded position stands inside the task after `land` and the restart goes on from it ([Where a run stands](scenario-engine.md#where-a-run-stands)): the closure's call is sent if it was not and waited for if it was, and `commit` then commits the dispositions in the project's memory. What the head itself leaves undisposed is for the prune's gate, as [The call](#the-call) says.

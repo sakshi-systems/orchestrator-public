@@ -6,7 +6,7 @@ The script engine, `orchestrator implement` and `orchestrator test`, reads its o
 
 | Key | Shipped value | Value |
 |---|---|---|
-| `roadmap_path` | `"ROADMAP.md"` | The roadmap the run reads, a relative path under `.ai-factory`, such as `"roadmaps/alice.md"` ([Named roadmaps](../shared-services/named-roadmaps.md#what-it-is)) |
+| `roadmap_path` | `"ROADMAP.md"` | The roadmap the run reads, a relative path under `.ai-factory` from the set Named roadmaps states, but a main roadmap only, `"ROADMAP.md"` or `"roadmaps/alice.md"`, never a test roadmap, since `orchestrator test` derives its sibling from it ([Named roadmaps](../shared-services/named-roadmaps.md#what-it-is)) |
 | `runtime` | `claude` | The runtime of every role that `roles` does not name: `claude` or `codex` |
 | `roles` | absent | The player of each role that does not take `runtime` ([Roles](#roles)) |
 | `claude_agents`, `codex_agents` | an entry for every role, below | The model and effort of each role on that runtime ([Models and effort](#models-and-effort)) |
