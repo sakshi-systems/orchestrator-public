@@ -1,34 +1,30 @@
 # The closure of a phase
 
-When a phase's last task has landed, the deferred observations its reviews left are disposed of before the run goes on. In the implement scenario this is the scenario `close-phase`: a call to the builder with the closure's team, then a commit of what they leave ([The implement scenario](implement-scenario.md)). The script engine closes no phase ([its flow](../script-engine/flow.md#beside-the-implement-scenario)), so there whoever holds the project's work disposes of the observations by hand.
+When a phase's last task has landed, the builder and its team are called to dispose of the deferred observations its reviews left. In the implement and test scenarios this is the scenario `close-phase`: that call, then a commit of what they leave ([The implement scenario](implement-scenario.md)). The script engine closes no phase ([its flow](../script-engine/flow.md#beside-the-implement-scenario)), so there whoever holds the project's work disposes of the observations by hand.
 
-## When a phase owes its closure
+## When a phase is closed
 
-A phase owes its closure when every one of its tasks is done and it holds a deferred observation with no disposition ([Disposing of deferred observations](../shared-services/run-data.md#disposing-of-deferred-observations)). The tasks after a `---STOP---` marker count, so a phase half run to the marker is not done.
-
-The run reads this from the roadmap's marks and the recorded dispositions each time it asks, and keeps no state of its own. `next-task` asks before every task, the one at the run's start included, so:
+A phase is closed when its last task lands: `land` prints that the phase is done, with the phase's number as the named value `phase`, and the scenario calls `close-phase` on that outcome ([The commands](reference.md#the-commands)). The tasks after a `---STOP---` marker count, so a phase half run to the marker is not done, its last task not having landed. So:
 - the roadmap's last phase is closed even though no task follows it;
-- a phase whose last task stands right above the marker is closed;
-- a run that stopped after a phase's last commit finds the closure owed when it starts again.
+- a phase whose last task stands right above the marker is closed.
 
-A test task's reviews are nobody's to close, so the test scenario has no closure.
+The run reads nothing of the dispositions, before the call or after it, and keeps no state of its own. A phase that left no deferred observation has nothing for the builder to dispose of, and its answer says so. A test roadmap has phases like any roadmap, and the test scenario closes a phase as `implement` does, with the same `close-phase`.
 
 ## The call
 
 The template `closure.md` is the message. It is a trigger, not instructions. It names:
 - the phase;
-- how its entries are read through `orchestrator show --phase`, with the run's roadmap named;
+- how its entries are read through `orchestrator show --phase`, naming the project and the run's roadmap by `--project-dir` and `--roadmap`;
 - the project and the run's roadmap;
 - the team that comes with the builder;
-- the answer awaited: every entry disposed through `orchestrator dispose`, with the same roadmap named, or `ESCALATION`.
+- the answer awaited: every entry disposed through `orchestrator dispose`, with the same project and roadmap named, or `ESCALATION`.
 
 How the heads read the entries, dispose of them and reconcile their readings is their skills' lens. A project's own `closure.md` changes how its team closes a phase, never the engine ([Templates and placeholders](reference.md#templates-and-placeholders)).
 
 The builder's answer ends the call:
 - **`ESCALATION`.** A decision is not the builder's to take. It ends the scenario as an escalation, with the alert `escalation`.
-- **Any other answer.** It ends the call, and `commit` commits the dispositions in the project's memory before the next task starts.
-- **An entry left undisposed.** It keeps the phase owing its closure, and the next pass meets it again.
+- **Any other answer.** It ends the call, and `commit` commits the dispositions in [the project's memory](../shared-services/reference/target-project.md#git-repository) before the next task starts. The run reads nothing back: the head said it was done, and an entry it left undisposed is for the prune's gate to catch ([Disposing of deferred observations](../shared-services/run-data.md#disposing-of-deferred-observations)).
 
 ## Interruption
 
-A run that stops while the call waits finds, when it starts again, the phase still owing its closure. If the message was sent, the call waits for the answer again, or reads it if it was deposited. If every entry was disposed in the meantime, the phase owes nothing and the answer is not read.
+A run that stops anywhere between the last task's `land` and the closure's `commit` is resumed as [How data passes](scenario-engine.md#how-data-passes) states for any restart: the open `task` instance is entered again from its start deposit, `land`'s `phase-done` and its `phase` taken from its deposit, the closure's call sent if it was not and waited for if it was, and `commit` then commits the dispositions in the project's memory as the next step. What the head itself leaves undisposed is for the prune's gate, as [The call](#the-call) says.

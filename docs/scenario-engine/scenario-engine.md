@@ -26,7 +26,7 @@ These are all the constructs the engine understands. A construct is added only w
   - What remains of the enclosing sequence is passed over: the rest of a cycle's pass, which then begins its next pass, or the rest of the scenario.
   - An outcome that no `on` names goes on to the next step, except `exhausted` and `ESCALATION`, which end every enclosing cycle and scenario until an `on` names them.
   - The scenario's own top-level `on` answers how the whole run ends: `ESCALATION`, `halt`, `stop` and `error`. This is where a scenario puts the alerts of those endings.
-- **Stage.** A step may name a stage, such as `planning`. The settings turn each stage on or off, and a step of a stage that is off is passed over. This is how a setting changes what runs without changing the file.
+- **Stage.** A step may name a stage, such as `plan-review`. A cycle may name one too, and a cycle whose stage is off is passed over whole ([Refusals](reference.md#refusals) says which stages on a cycle's steps are refused). The settings turn each stage on or off, and a step of a stage that is off is passed over. This is how a setting changes what runs without changing the file.
 - **End.** The scenario ends after its last step, or by an outcome that ends it, as above.
 
 ## What a step calls
@@ -45,7 +45,7 @@ The scenario does not change when the settings move a role from one of these to 
 
 A call to a role is a short trigger: the step's template, one or two sentences naming the occasion, where the material lies and what answer is awaited. How the role does its work is its own skill or prompt, never the template's text. A rescue is written this way: the rescue step's template names the stopped task, and how to rescue a task is the `task-rescue` skill's lens. A closure is written this way too.
 
-A call can bring a team. The settings name a call's responsible role and the roles it works with. The engine sends the message to the responsible one, names the others in it, and waits for the responsible one's answer. Who works with whom is the settings' choice, and it belongs to no particular step: a closure and a rescue are composed the same way.
+A call can bring a team. The settings name a call's responsible role and the heads it works with. The engine sends the message to the responsible one, names the others in it, and waits for the responsible one's answer. Who works with whom is the settings' choice, and it belongs to no particular step: a closure and a rescue are composed the same way.
 
 ### A command
 
@@ -69,21 +69,25 @@ A step can call another scenario by name. It runs as one step, and its end is th
 ## How data passes
 
 Steps hand each other files and named values, and the engine passes nothing else:
-- Every call leaves a deposit: a plan, a review, an answer, a command's output.
-- The engine has one rule for where each deposit lies. A step reads earlier deposits by the names of the steps that left them, so neither a scenario nor a skill spells out a path.
-- The engine reads a deposit only for its outcome. That is a token on the answer's last line, such as `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, or the token a command prints. It never reads a deposit's content.
+- A role's call and a command that changes the world leave a deposit: a plan, a review, an answer, a command's output. A called scenario leaves two, one when it starts and one when it ends. A command that only reads leaves none: its values are taken from its output as it runs, and it runs again on a restart. An alert leaves none either.
+- The engine has one rule for where each deposit lies: under the name of the step that left it, within the instance and the round it belongs to. A step reads earlier deposits by those names, so neither a scenario nor a skill spells out a path.
+- The engine reads a deposit only for its outcome: a token on the answer's last line, such as `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, or the token a command prints, with the named values it printed. It never reads a deposit's content.
 - A command may print, beside its token, named values, such as the task it took. The engine keeps each value under its name and fills the placeholder of that name in a later step's template, without knowing what the value means.
 
-A deposit is also how a started-again scenario knows what is done:
-- A step whose deposit exists is not run again.
-- A call whose message was sent and whose answer has not come resumes its wait and is never sent twice (Head exchange).
+A called scenario is a step that deposits twice: when it starts, the values it is called with, which name its instance, and when it ends, its outcome, as a role's call leaves its answer. Each run of a called scenario is an instance, keyed by the scenario and those values, `instances/<scenario>/<values>`; its steps' deposits lie in it, by step and pass. An instance whose start deposit lies and whose end deposit does not is open, and its having reached its end is that end deposit lying, so a step that leaves none, an alert, decides nothing.
+
+A cycle repeats the names of its steps, so a pass is told apart by what the deposits carry: the instance and its round, which each deposit holds on disk, so the review of the second round lies beside the review of the first and never replaces it. The engine stores no pass and resets nothing when a pass begins, and a cycle's bound counts the passes whose deposits already lie.
+
+A deposit is also how a started-again scenario knows what is done. Steps run one at a time, so at most one chain of instances is open. On a restart the engine walks from the top scenario, taking each deposited step's outcome, its token and the named values it printed, in place of running it, so `on`, `until` and stages route as they did, and it runs the first step it reaches that has no deposit. A called scenario's step that finds its start deposit enters that instance with the values recorded there, not with what a command that only reads has just printed again, and finishes it before its caller goes on; that is how the one open instance is found, with no search:
+- **A role's call and a command that changes the world** are not run again while their deposit lies, a rollback removing it ([Rollback positions](reference.md#rollback-positions)); **a command that only reads** runs again ([The commands](reference.md#the-commands) says which each command is).
+- **A call whose message was sent and has no answer** is waited for and never sent twice, the head exchange holding the sent call (Head exchange); an unsent one is sent.
 
 The engine keeps no other state of its own. A task's identity, its base and its sessions are in the task's record, which both engines share ([A task's record and its resume](../shared-services/resume.md)).
 
 ## Outcomes and ends
 
 - **An outcome** is what a step returns. The scenario routes on it with `until` and `on`. The engine knows only the outcomes it returns itself, `exhausted` for a spent cycle and `done` for a step that ends with no token, and the tokens executors print.
-- **An escalation** is the outcome `ESCALATION`. Any role may return it, and so may a member of a call ([Escalation](../shared-services/escalation.md)). A step's `on` may answer it. Unanswered, it ends the scenario as an escalation.
+- **An escalation** is the outcome `ESCALATION`. Any role may return it, and so may a member of a call ([Escalation](../shared-services/escalation.md)). A step's `on` may answer it. Unanswered, it ends the scenario as an escalation, which in the shipped scenarios is the escalation of a head, a rescue or a closure having none above it but the person ([Escalation](../shared-services/escalation.md#what-happens-next)).
 - **A halt** is a fault outside the work: a network failure, a base commit missing from the remote ([Fault handling](../concepts/fault-handling.md)). No step's `on` answers it. The run ends at once, after the scenario's top-level `on: halt`.
 - **The person's stop** ends the scenario after the step in progress, after its top-level `on: stop`. The usage watcher's stop at a threshold is the same stop ([Usage limits](../shared-services/usage-limits.md#the-watcher)).
 - **An unrecognised error** ends the scenario after its top-level `on: error`.
@@ -93,9 +97,9 @@ The engine keeps no other state of its own. A task's identity, its base and its 
 Everything that varies between teams and projects lives in the scenario engine's own [settings](settings.md), and the scenario stays the same. What both engines share on a machine is in the [common settings](../shared-services/settings.md).
 - who plays each role, with runtime, model and effort;
 - whether a role's session continues across tasks;
-- the composition of each call: the responsible role and the roles it works with;
+- the composition of each call: the responsible role and the heads it works with;
 - the bound of each cycle;
-- whether the stages a scenario offers run, such as planning.
+- whether the stages a scenario offers run, such as the plan review.
 
 ## Shared services beneath
 

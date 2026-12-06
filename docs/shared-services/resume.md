@@ -2,7 +2,7 @@
 
 Every task either engine starts has a record: which task it is, who plays its roles, its sessions and its base. A run that stops, for any reason, leaves the record on disk, and the next run of the project continues the task from it rather than from the start. A rescue's rollback works on the same record: it sets the task back to a position, and the next pass resumes from there ([Rolling a task back](run-data.md#rolling-a-task-back)).
 
-The record is a shared service: both engines write it and read it, and the commands over a run's data reach it for clients ([A run's data is reached through commands](run-data.md)). How far a task has got is each engine's own. The script engine keeps it in the record's `step` ([The script engine's resume](../script-engine/resume.md)), the scenario engine in the deposits of its steps ([How data passes](../scenario-engine/scenario-engine.md#how-data-passes)).
+The record is a shared service: both engines write it and read it, and the commands over a run's data reach it for clients ([A run's data is reached through commands](run-data.md)). How far a task has got is each engine's own. The script engine keeps it in the record's `step` ([The script engine's resume](../script-engine/resume.md)), the scenario engine in the deposits of its steps, finishing the one instance started and not ended ([How data passes](../scenario-engine/scenario-engine.md#how-data-passes)).
 
 ## What the record holds
 
