@@ -22,7 +22,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 - the roadmap does not exist, or the phase or the task is not in it;
 - a flat task's title stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;
-- `rollback` is given a position that `show` did not list for the task, or a task that is done or has no attempt;
+- `rollback` is given a position that `show` did not list for the task, a task that is done or has no attempt, or a task that more than one run's record holds, the refusal naming the records;
 - `sweep` is given a phase that holds a task whose roadmap line is not done, the tasks being named;
 - `dispose` is given input that is not valid UTF-8 or JSON, a `version` it does not support, an entry that no task of the roadmap holds or that the deposit names twice, a disposition that is not an object of `kind` and, for `routed`, `target`, a `kind` outside the three, a `routed` with no `target` or another `kind` with one, a `target` that is not an object of `spec`, a string, or of `roadmap`, a string, and `phase`, an integer, or a disposition for an entry that already holds a different recorded one, the refusal naming the one it holds.
 
