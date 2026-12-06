@@ -28,7 +28,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 
 ## The JSON
 
-Every object holds `version`, an integer, `2` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next.
+Every object holds `version`, an integer, `3` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next.
 
 `show` holds `scope`, `task` or `phase`, and then:
 

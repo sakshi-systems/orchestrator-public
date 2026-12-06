@@ -6,7 +6,7 @@ What a run leaves, its plans, reviews, answers and the record of where each task
 
 What a client may rely on is the interface and nothing behind it: the commands, the JSON they print with its version, the positions a task can be taken back to as versioned tokens, and the tokens an agent writes in its answer. [Run data reference](reference/run-data.md) holds them. The orchestrator is the one that changes its layout, and a change of layout alters no client, so a skill carries no copy of it to keep in step.
 
-The shape follows `orchestrator-answer`: a head answers a run through that command and never writes the exchange's files (Head exchange reference — The answer command).
+The shape follows `orchestrator-answer`: a head answers a run through that command and never writes the exchange's files ([Head exchange reference — The answer command](reference/head-exchange.md#the-answer-command)).
 
 ## Addressing a task and a phase
 
@@ -23,7 +23,7 @@ A deferred observation is reported once when reviews of the task carry it with i
 
 ## Rolling a task back
 
-`rollback` takes a task back to a position that `show` listed for it, and any other position is refused, so no client keeps a list of positions of its own and learns the vocabulary from the orchestrator when it acts. The next run of the project, by the engine that holds the task, goes on from the position; for a task of the scenario engine a rollback records a step inside the current task, the only one in flight since tasks run one at a time, as the run's rollback target, and removes the artifacts from that step on, and the engine alone moves the position to the target at the next boundary ([Where a run stands](../scenario-engine/scenario-engine.md#where-a-run-stands)). Each engine's positions are held by meaning in its own rows: [the script engine's](reference/run-data.md#positions) and [the scenario engine's](../scenario-engine/reference.md#rollback-positions).
+`rollback` takes a task back to a position that `show` listed for it, and any other position is refused, so no client keeps a list of positions of its own and learns the vocabulary from the orchestrator when it acts. The next run of the project, by the engine that holds the task, goes on from the position; for a task of the scenario engine a rollback finds the record of the project and the roadmap it is given whose position holds a call made with the task's address, records a step inside that call as the run's rollback target first and then removes the artifacts from that step on, and the engine alone moves the position to the target at the next boundary ([Where a run stands](../scenario-engine/scenario-engine.md#where-a-run-stands)); where no record of that roadmap holds the task, the rollback acts on the task's records alone. Each engine's positions are held by meaning in its own rows: [the script engine's](reference/run-data.md#positions) and [the scenario engine's](../scenario-engine/reference.md#rollback-positions).
 
 The rollback resets the orchestrator's own state for the task, and its scope is a contract:
 

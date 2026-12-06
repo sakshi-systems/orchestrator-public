@@ -5,7 +5,7 @@
 ## The command
 
 ```text
-orchestrator run SCENARIO project_dir --roadmap VALUE [--arg NAME=VALUE ...]
+orchestrator run SCENARIO project_dir --roadmap VALUE [--arg NAME=VALUE ...] [--from-start]
 ```
 
 | Argument | Meaning |
@@ -14,6 +14,7 @@ orchestrator run SCENARIO project_dir --roadmap VALUE [--arg NAME=VALUE ...]
 | `project_dir` | The project, required |
 | `--roadmap VALUE` | The roadmap to run, required: its path relative to `.ai-factory`, `ROADMAP.md`, `ROADMAP_TESTS.md` or `roadmaps/<name>.md`. Its form and what it halts on are in [A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap) |
 | `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component |
+| `--from-start` | Removes the kept record of the run's key and starts at the top ([Where a run stands](scenario-engine.md#where-a-run-stands)) |
 
 `--completion-file` and `--invocation-id`, supplied together, have the meaning the launcher's reference gives them ([Ordinary CLI proof options](../launcher/reference.md#ordinary-cli-proof-options)); what a `run`'s proof says is in [How the end is proved](../launcher/launcher.md#how-the-end-is-proved).
 
@@ -79,11 +80,11 @@ A restart runs every command where the position stands, and what a repeat finds 
 
 ## Rollback positions
 
-A position of a task the scenario engine holds is a step inside the current task, named by the step and, for a step in a cycle, its pass, so two passes of one cycle are two positions and never one: `start` is the first, and each step the task has passed. Tasks run one at a time, so the current task is the only one a rollback can reach. `show` lists the positions by that name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a position records it as the run's rollback target and removes the artifacts from that step on, and the engine moves its position to the target at the next boundary and goes on from there ([Where a run stands](scenario-engine.md#where-a-run-stands)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)) and records the first step of the task as the target. What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
+A position of a task the scenario engine holds is a step inside the current task, named by the step and, for a step in a cycle, its pass, so two passes of one cycle are two positions and never one: `start` is the first, and each step the task has passed. Tasks run one at a time, so the current task is the only one a rollback can reach. `show` lists the positions by that name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a position records it as the run's rollback target and removes the artifacts from that step on, and the engine moves its position to the target at the next boundary and goes on from there ([Where a run stands](scenario-engine.md#where-a-run-stands)). `rollback`, a command, knows the task: it finds the record of the project and the roadmap it is given whose position holds a call made with the value `task` equal to the task's address, and records as the target a step inside that call, `start` being that call's first step, a rollback to `start` removing the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)) as well. Where no record of that roadmap holds the task, no run being in flight or the run finished, the task has no scenario-engine position to set, and `rollback` acts on its records alone. What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
 
 ## Templates and placeholders
 
-A template is a role's message: a trigger that names the occasion, where the material lies and what answer is awaited, and never how the work is done. The run adds the `## How to answer` section to a head's message (Head exchange reference — The message).
+A template is a role's message: a trigger that names the occasion, where the material lies and what answer is awaited, and never how the work is done. The run adds the `## How to answer` section to a head's message ([Head exchange reference — The message](../shared-services/reference/head-exchange.md#the-message)).
 
 A placeholder is a lowercase word in braces. The set is closed: the engine's own fields and the scenario's declared arguments.
 
@@ -120,6 +121,6 @@ A run is refused at its start, before any step, for:
 - a bound or a stage the scenario engine's settings do not hold;
 - a template no place holds, or a placeholder outside the set.
 
-A head whose address cannot be read, or an answer command that is missing, halts the run before any step ([A head](../shared-services/agent-runtime.md#a-head)).
+A head whose address cannot be read, an answer command that is missing, or a kept record whose recorded path names a step the scenario's file no longer holds, the halt naming the record and the step it could not find, halts the run before any step ([A head](../shared-services/agent-runtime.md#a-head), [Where a run stands](scenario-engine.md#where-a-run-stands)).
 
 A refusal prints its first line on standard error and ends the command with exit status 1.
