@@ -21,7 +21,7 @@ orchestrator run implement /path/to/project --roadmap ROADMAP.md
 
 The orchestrator holds two engines, and `run` is the scenario engine's. Its implement scenario takes the open tasks one after another and carries each to a commit:
 - **a task** is planned, its plan reviewed, it is built and its code reviewed, then it is landed;
-- **a task that does not converge, or whose role escalates,** goes to a rescue by the head the scenario engine's settings name, and the run goes on from where the head leaves the task;
+- **a task that does not converge, or whose role escalates,** goes to a rescue by the head the scenario engine's settings name, and the run goes on from where the head leaves the task, by the rollback target the engine moves its position to ([Where a run stands](scenario-engine/scenario-engine.md#where-a-run-stands));
 - **a phase whose last task has landed** is closed by the builder and its team, who dispose of the phase's deferred observations.
 
 [The implement scenario](scenario-engine/implement-scenario.md) states all of it. A `---STOP---` marker in the roadmap ends the run where it stands ([Breakpoint](shared-services/reference/target-project.md#breakpoint)).

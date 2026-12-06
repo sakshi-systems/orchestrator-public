@@ -110,7 +110,7 @@ steps:
 
 ## How it runs
 
-**The task.** `next-task` takes the first open task of the roadmap, before its `---STOP---` marker. A run that stops mid-task goes on from the position the task's record holds, and `next-task` is asked again only once that task has ended ([Where a run stands](scenario-engine.md#where-a-run-stands)). A task's first start needs a clean tree, because its implementer or reviewer may work on another machine and sees only what was committed and pushed. A tree that is not clean halts the run. Where [the project's memory](../shared-services/reference/target-project.md#git-repository) is a link into a repository of its own, the tree is both repositories, for the check and for every commit.
+**The task.** `next-task` takes the first open task of the roadmap, before its `---STOP---` marker. A run that stops mid-task goes on from the position the run's record holds, and `next-task` is asked again only once that task has ended ([Where a run stands](scenario-engine.md#where-a-run-stands)). A task's first start needs a clean tree, because its implementer or reviewer may work on another machine and sees only what was committed and pushed. A tree that is not clean halts the run. Where [the project's memory](../shared-services/reference/target-project.md#git-repository) is a link into a repository of its own, the tree is both repositories, for the check and for every commit.
 
 **The plan.** The planner writes the plan from the task's spec, and the plan reviewer reads it. A review that does not pass goes back to the planner, who revises in the same session, for as many rounds as the bound `plan-review` allows. With the stage `plan-review` off, the review cycle is passed over and the plan goes straight to the build. The scenario always plans: a team that wants no planning writes its own scenario without that step, with a template that builds from the spec.
 
@@ -119,7 +119,7 @@ steps:
 **The landing.** A task whose review passes is marked done in the roadmap and committed with its mark in the same commit, then pushed. Its refs are cleared and the alert `task` is sent, and where the task was the last of its phase, the landing says so and the closure follows.
 
 **A stop.** A task stops when either cycle spends its bound (`exhausted`) or any role returns `ESCALATION`. The alert of that stop, `task-fail` or `escalation`, is sent at that moment. Then `rescue` calls the builder with the rescue's team. The template names the stopped task, the run's roadmap and where its records and reviews lie. How to rescue a task is the `task-rescue` skill's lens. The head repairs to the depth of the root cause, then takes one of three ends:
-- it rolls the task back to a position ([Rollback positions](reference.md#rollback-positions)), and the next pass of the cycle resumes the task from there;
+- it rolls the task back to a position ([Rollback positions](reference.md#rollback-positions)), and once the rescue's call has ended and its `commit` has run, the run goes on from there, the engine moving its position to the rollback target ([Where a run stands](scenario-engine.md#where-a-run-stands));
 - it removes the task or its phase;
 - it answers `ESCALATION` when the decision is not its to take, and the run ends with the alert `escalation`.
 

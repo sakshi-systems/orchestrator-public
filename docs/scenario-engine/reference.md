@@ -63,7 +63,7 @@ YAML anchors and aliases may name a repeated `on`. Comments are the place for a 
 | `commit` | Commits and pushes what a head left in [the project's memory](../shared-services/reference/target-project.md#git-repository) | `committed` |
 | `run-test-command` | Runs the plan's `## Test Command` | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise |
 
-A command that changes the world finds its effect already made and does not make it twice, so a restart runs every command where the position stands ([Where a run stands](scenario-engine.md#where-a-run-stands)).
+A restart runs every command where the position stands, and what a repeat finds and prints is stated in [Where a run stands](scenario-engine.md#where-a-run-stands).
 
 ## Outcomes
 
@@ -79,7 +79,7 @@ A command that changes the world finds its effect already made and does not make
 
 ## Rollback positions
 
-A position of a task the scenario engine holds is a step of the scenario that holds it: `start`, and each step the task has passed. `show` lists them by the step's name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a step sets the recorded position to it, and the next run goes on from there ([Where a run stands](scenario-engine.md#where-a-run-stands)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)). What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
+A position of a task the scenario engine holds is a step inside the current task, named by the step and, for a step in a cycle, its pass, so two passes of one cycle are two positions and never one: `start` is the first, and each step the task has passed. Tasks run one at a time, so the current task is the only one a rollback can reach. `show` lists the positions by that name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a position records it as the run's rollback target and removes the artifacts from that step on, and the engine moves its position to the target at the next boundary and goes on from there ([Where a run stands](scenario-engine.md#where-a-run-stands)). A rollback to `start` removes the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)) and records the first step of the task as the target. What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
 
 ## Templates and placeholders
 

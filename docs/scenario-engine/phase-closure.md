@@ -8,6 +8,8 @@ A phase is closed when its last task lands: `land` prints that the phase is done
 - the roadmap's last phase is closed even though no task follows it;
 - a phase whose last task stands right above the marker is closed.
 
+The call rests on `land`'s `phase-done` alone, so a phase whose last open task a rescue removes rather than lands is not closed by the run, and its deferred observations are left to the prune's gate: the known behaviour of the shipped scenario. The engine tracks no phase, and a project that wants that case closed adds a step to its own scenario, a command that reports the phase done and then `close-phase`, never a change to the engine.
+
 The run reads nothing of the dispositions, before the call or after it, and keeps no state of its own. A phase that left no deferred observation has nothing for the builder to dispose of, and its answer says so. A test roadmap has phases like any roadmap, and the test scenario closes a phase as `implement` does, with the same `close-phase`.
 
 ## The call
@@ -27,4 +29,4 @@ The builder's answer ends the call:
 
 ## Interruption
 
-A stop between `land` and the closure's `commit` loses nothing, since the recorded position stands inside the task after `land` and the restart goes on from it ([Where a run stands](scenario-engine.md#where-a-run-stands)): the closure's call is sent if it was not and waited for if it was, and `commit` then commits the dispositions in the project's memory. What the head itself leaves undisposed is for the prune's gate, as [The call](#the-call) says.
+A stop between `land` and the closure's `commit` loses nothing, since the run's recorded position stands inside the task after `land` and the restart goes on from it ([Where a run stands](scenario-engine.md#where-a-run-stands)): the closure's call is sent again where the run cannot tell it went out, and its answer read where it lies, and `commit` then commits the dispositions in the project's memory. What the head itself leaves undisposed is for the prune's gate, as [The call](#the-call) says.

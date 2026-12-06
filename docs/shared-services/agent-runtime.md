@@ -64,7 +64,7 @@ A head is a session with memory, such as the razor or the builder, named by its 
 
 The file names and the directory are in the head exchange reference.
 
-**The wait.** The run waits for the answer with no bound, no reminder and no timeout, because a head that works will answer. A head that cannot be reached, a non-send, halts the run at once and tells the person. A message is sent once: a resume finds the record that it was sent and waits again, since a second send would be a second turn in the head's chat.
+**The wait.** The run waits for the answer with no bound, no reminder and no timeout, because a head that works will answer. A head that cannot be reached, a non-send, halts the run at once and tells the person. A message is sent at least once: a resume looks for the answer first, waits where the exchange holds that the message was sent, and sends again where it cannot tell whether a send went out, a duplicate being harmless since the call has one place for its answer (The life of a call).
 
 **The answer.** The head deposits its answer with the command `orchestrator-answer`, which the message names. Its reply in its own chat is not read. The first deposit wins, so the answer the run reads is whole. Where Sakshi holds the head, Sakshi deposits the head's reply at the same path. The run's wait is the same either way, so the engine depends on nothing of Sakshi.
 
