@@ -20,7 +20,7 @@ The role ends its answer with `ESCALATION` as the last line, and the run writes 
 
 What follows an escalation is each engine's own.
 
-In the scenario engine an escalation is an outcome a scenario may answer ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)). The implement scenario answers a task's escalation with the alert `escalation` and a rescue, whose repair puts the task back where its next pass resumes it. Where no step answers it, the escalation ends the scenario, and the alert `escalation` is sent by the scenario's top-level `on`. An escalation of the head a rescue or a closure called is such an end: the decision is not the head's either, and it waits for the person.
+In the scenario engine an escalation is an outcome a scenario may answer ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)), and who takes it up the chain tells the two cases apart. A task role's escalation is taken by the head through the rescue: the implement scenario answers it with the alert `escalation` and a rescue, whose repair puts the task back where its next pass resumes it, and the run goes on. The escalation of a head, in a rescue or a closure, is taken by the person: the decision is not the head's either, no step answers it, and the run ends on it with the alert `escalation`, sent by the scenario's top-level `on`.
 
 In the script engine an escalation ends the run ([A stop](../script-engine/flow.md#a-stop)).
 

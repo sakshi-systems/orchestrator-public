@@ -9,7 +9,7 @@ A task the script engine began is continued from its record ([A task's record an
 | `step` | Meaning | The next run |
 |---|---|---|
 | `planning:N` | The planner's round N is pending | Repeats round N, whatever artifacts exist |
-| `planned:N` | Round N's plan is ready, not yet reviewed | Reviews it at attempt N; with plan review off, `planning` false or `plan_review_iterations` `0`, starts the build |
+| `planned:N` | Round N's plan is ready, not yet reviewed | Reviews it at attempt N; with plan review off, starts the build: `plan_review_iterations` is `0`, or, in `orchestrator implement` only, `planning` is false. `orchestrator test` always plans and reviews its plan by `plan_review_iterations` |
 | `plan_review_failed:N` | Round N's plan review failed | Plans round N + 1 |
 | `plan_reviewed` | The plan passed | Starts the build at round 1 |
 | `implemented:N` | Round N's code is ready, not yet verified | Verifies round N; a head's answer already deposited for it is read before the head is called again |
@@ -28,7 +28,7 @@ Before a role is called, the engine checks the step it is about to take against 
 
 The engine looks for the task's record among the artifacts of the current roadmap, grouped by the task's plan stem: a numeric prefix and the task's slug. Records that are `done` are set aside first. If two unfinished records share a number, the run halts as ambiguous. Otherwise it continues the lowest-numbered unfinished one. A new task takes the number one above the highest in use.
 
-A plan file from before records existed is adopted under Claude, its step inferred from the plan reviews on disk. A record whose step is missing or unknown halts, and pending planning never falls back to artifacts. A step whose artifact is gone is the one inference left: `plan_review_failed:N` with no plan review N, `plan_reviewed` with no passing plan review, and `review_failed:N` or `test_run_failed:N` with no review or test run N are cleared, and the next dispatch is derived from the plan reviews on disk.
+A plan file from before records existed is adopted under Claude, its step inferred from the plan reviews on disk. A record whose step is missing or unknown halts, and pending planning never falls back to artifacts. A step whose artifact is gone is the one inference left, and only a record within its budget reaches it, since a recorded step is checked against its budget first and one past the budget halts ([The budget](#the-budget)): `plan_review_failed:N` with no plan review N, `plan_reviewed` with no passing plan review, and `review_failed:N` or `test_run_failed:N` with no review or test run N are cleared, and the next dispatch is derived from the plan reviews on disk.
 
 ## Rollback positions
 

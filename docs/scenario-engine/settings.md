@@ -11,9 +11,9 @@ The file speaks the language of the scenarios: the roles they name, the calls th
 | `roles` | the four roles of a task, each on `claude` | Who plays each role a scenario names ([Roles](#roles)) |
 | `teams` | none | Who comes with the role a call names ([Teams](#teams)) |
 | `bounds` | `plan-review` and `build`: `3` | How many passes each cycle may make ([Bounds](#bounds)) |
-| `stages` | `planning` and `plan-review`: `true` | Which stages run ([Stages](#stages)) |
+| `stages` | `plan-review`: `true` | Which stages run ([Stages](#stages)) |
 
-An example, with the implementer on Hermes, the builder and the razor as heads, and planning off:
+An example, with the implementer on Hermes, the builder and the razor as heads, and the plan review off:
 
 ```json
 {
@@ -24,7 +24,7 @@ An example, with the implementer on Hermes, the builder and the razor as heads, 
     "razor":         { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "02" } }
   },
   "teams": { "rescue": ["razor"], "close-phase": ["razor"] },
-  "stages": { "planning": false }
+  "stages": { "plan-review": false }
 }
 ```
 
@@ -35,12 +35,12 @@ An example, with the implementer on Hermes, the builder and the razor as heads, 
 | Field | Value |
 |---|---|
 | `runtime` | The player's runtime in the shape [A player's shape](../shared-services/agent-runtime.md#a-players-shape) gives, with its `instance` or `head` address |
-| `model`, `effort` | For `claude` and `codex`: the model and the effort, non-empty strings |
+| `model`, `effort` | For `claude` and `codex`: the model and the effort, non-empty strings passed to the runtime as written; their valid values are the runtime's own, Claude's or Codex's, and no set the orchestrator keeps |
 | `session` | For `claude` and `codex`: how long the role's session lasts: `attempt`, `task` or `phase` ([Sessions](#sessions)) |
 
-The shipped `model` and `effort` of each role:
+The shipped config plays every role on Claude, so these are its `model` and `effort`; the Codex column is what a person writes when moving a role to Codex, and the shipped config holds no Codex entry:
 
-| Role | Claude | Codex |
+| Role | Shipped, on Claude | To write for Codex |
 |---|---|---|
 | `planner` | `opus`, `high` | `gpt-6.1-sol`, `high` |
 | `plan-reviewer` | `opus`, `high` | `gpt-6.1-sol`, `high` |
@@ -69,9 +69,7 @@ The shipped sessions: `plan-reviewer` `attempt`, so a plan is read with none of 
 
 ## Stages
 
-`stages` is an object from a stage's name to `true` or `false`. A step of a stage that is off is passed over. The shipped `implement` has two:
-- **`planning`.** Off, the task's spec is the plan, and no planner or plan reviewer is called.
-- **`plan-review`.** Off, the plan goes straight to the build.
+`stages` is an object from a stage's name to `true` or `false`. A step of a stage that is off is passed over. The shipped `implement` offers one, **`plan-review`**: off, the review cycle is passed over and the plan goes straight to the build.
 
 ## Layering and validation
 

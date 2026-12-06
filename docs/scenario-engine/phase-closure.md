@@ -1,6 +1,6 @@
 # The closure of a phase
 
-When a phase's last task has landed, the deferred observations its reviews left are disposed of before the run goes on. In the implement and test scenarios this is the scenario `close-phase`: a call to the builder with the closure's team, then a commit of what they leave ([The implement scenario](implement-scenario.md)). The script engine closes no phase ([its flow](../script-engine/flow.md#beside-the-implement-scenario)), so there whoever holds the project's work disposes of the observations by hand.
+When a phase's last task has landed, the builder and its team are called to dispose of the deferred observations its reviews left. In the implement and test scenarios this is the scenario `close-phase`: that call, then a commit of what they leave ([The implement scenario](implement-scenario.md)). The script engine closes no phase ([its flow](../script-engine/flow.md#beside-the-implement-scenario)), so there whoever holds the project's work disposes of the observations by hand.
 
 ## When a phase is closed
 
@@ -27,4 +27,4 @@ The builder's answer ends the call:
 
 ## Interruption
 
-A run that stops while the call waits, or after the head has disposed of the last entry, finishes the closure's call first, as [How data passes](scenario-engine.md#how-data-passes) states for any open call, and `commit` then commits the dispositions in the project's memory as the next step. A run that stops between `land` and the call's send has no call to finish, and that phase's closure is left to the prune.
+A run that stops anywhere between the last task's `land` and the closure's `commit` is resumed as [How data passes](scenario-engine.md#how-data-passes) states for any restart: the open `task` instance is entered again from its start deposit, `land`'s `phase-done` and its `phase` taken from its deposit, the closure's call sent if it was not and waited for if it was, and `commit` then commits the dispositions in the project's memory as the next step. What the head itself leaves undisposed is for the prune's gate, as [The call](#the-call) says.
