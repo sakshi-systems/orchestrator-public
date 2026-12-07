@@ -92,7 +92,7 @@ A placeholder is a lowercase word in braces. The set is closed: the engine's own
 |---|---|
 | `{project}` | The project's absolute path |
 | `{roadmap}` | The value `--roadmap` passed, the roadmap the run walks, relative to `.ai-factory`, as `orchestrator show --roadmap` takes it |
-| A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed, in the scenario or in its caller at the call: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
+| A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed, in the scenario, in its caller at the call, or in a scenario this one called once that call has ended, the last printed winning: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
 | `{team}` | The addresses of the heads the settings' team names for the call |
 
 Every value but `{team}`'s is filled quoted for a POSIX shell, so a path with a space reaches a command of the message as one argument.
