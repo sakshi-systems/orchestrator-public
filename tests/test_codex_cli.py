@@ -39,6 +39,7 @@ from orchestrator.agents import PlanReviewer
 from orchestrator.codex_cli import CodexAgentBackend
 from orchestrator.errors import EmptyAnswerError, NetworkError, RateLimitError
 from orchestrator.ports import AgentRole, RoleSetting
+from tests.fakes import shipped_agents
 
 CREATED_UUID = "11111111-1111-4111-8111-111111111111"
 SUPPLIED_UUID = "22222222-2222-4222-8222-222222222222"
@@ -322,7 +323,7 @@ class TestCodexChildLifetime:
             returncode=0,
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         spawn_kwargs = {
             key: child.popen_kwargs.get(key)
@@ -349,7 +350,7 @@ class TestCodexChildLifetime:
         original.__cause__ = root
         child = child_env.child([], effect=original)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.exc is original
         assert getattr(observed.exc, "__cause__", None) is root
@@ -364,7 +365,7 @@ class TestCodexChildLifetime:
         interrupt = KeyboardInterrupt()
         child = child_env.child([], effect=interrupt)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.exc is interrupt
         assert child.owned_during_communicate[:1] == [True]
@@ -383,7 +384,7 @@ class TestCodexChildLifetime:
 
         child = child_env.child([], effect=force_quit)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.exc is exit_exc
         assert child.owned_during_communicate[:1] == [True]
@@ -403,7 +404,7 @@ class TestCodexChildLifetime:
             returncode=0,
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=None))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=None))
 
         spawn = child_env.spawn
         assert observed.result == ("done", CREATED_UUID)
@@ -422,7 +423,7 @@ class TestCodexChildLifetime:
             returncode=0,
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
 
         spawn = child_env.spawn
         assert observed.result == ("done", SUPPLIED_UUID)
@@ -445,7 +446,7 @@ class TestCodexChildLifetime:
         prompt = "".join(f"line {i:06d} assignment payload\n" for i in range(40000))
 
         observed = _invoke(
-            CodexAgentBackend(),
+            CodexAgentBackend(shipped_agents("codex")),
             role=AgentRole.IMPLEMENTER,
             prompt=prompt,
             cwd=str(tmp_path),
@@ -468,31 +469,47 @@ _ROLE_MODELS = [
 ]
 
 
+def _block_with(role: AgentRole, **fields: str) -> dict:
+    """The shipped block with the named fields of one role replaced."""
+    block = shipped_agents("codex")
+    block[role.value] = {**block[role.value], **fields}
+    return block
+
+
 def _ok_child(child_env, thread=CREATED_UUID):
     return child_env.child([_thread_started(thread), _agent_message("done"), _turn_completed()])
 
 
 class TestCodexInvocation:
-    @pytest.mark.parametrize("args", [(), (None,), ({},), ({"implementer": {"model": "custom"}},)])
-    def test_construction_without_executable_raises_and_spawns_nothing(self, child_env, monkeypatch, args):
+    @pytest.mark.parametrize("agents", [shipped_agents("codex"), _block_with(AgentRole.IMPLEMENTER, model="custom")])
+    def test_construction_without_executable_raises_and_spawns_nothing(self, child_env, monkeypatch, agents):
         """A missing executable is an invocation fault at construction, before any process exists."""
         monkeypatch.setattr(codex_cli.shutil, "which", lambda name, *a, **k: None)
 
         with pytest.raises(FileNotFoundError):
-            CodexAgentBackend(*args)
+            CodexAgentBackend(agents)
 
         assert child_env.spawn.argvs == []
 
-    @pytest.mark.parametrize("args", [(), (None,), ({},), ({"implementer": {"model": "custom"}},)])
-    def test_construction_with_executable_spawns_nothing(self, child_env, args):
+    @pytest.mark.parametrize("agents", [shipped_agents("codex"), _block_with(AgentRole.IMPLEMENTER, model="custom")])
+    def test_construction_with_executable_spawns_nothing(self, child_env, agents):
         """Resolving the executable never launches a process."""
-        CodexAgentBackend(*args)
+        CodexAgentBackend(agents)
 
         assert child_env.spawn.argvs == []
 
-    @pytest.mark.parametrize("args", [(), (None,), ({},)])
-    def test_absent_settings_expose_complete_defaults_in_role_order(self, child_env, args):
-        backend = CodexAgentBackend(*args)
+    @pytest.mark.parametrize("role", list(AgentRole))
+    def test_construction_with_a_block_missing_a_role_fails(self, child_env, role):
+        agents = shipped_agents("codex")
+        del agents[role.value]
+
+        with pytest.raises(KeyError):
+            CodexAgentBackend(agents)
+
+        assert child_env.spawn.argvs == []
+
+    def test_the_shipped_block_reaches_role_settings_in_role_order(self, child_env):
+        backend = CodexAgentBackend(shipped_agents("codex"))
 
         assert backend.role_settings == {
             role: RoleSetting(model, "high") for role, model in _ROLE_MODELS
@@ -506,7 +523,7 @@ class TestCodexInvocation:
         {"model": "custom-model", "effort": "custom-effort"},
     ])
     def test_role_overrides_reach_fresh_and_continuing_turns(self, child_env, tmp_path, role, override):
-        backend = CodexAgentBackend({role.value: override})
+        backend = CodexAgentBackend(_block_with(role, **override))
         expected = {key: RoleSetting(model, "high") for key, model in _ROLE_MODELS}
         expected[role] = RoleSetting(
             override.get("model", expected[role].model),
@@ -536,7 +553,7 @@ class TestCodexInvocation:
             assert child.inputs == ["assignment"]
 
     def test_settings_mapping_and_values_are_immutable(self, child_env):
-        backend = CodexAgentBackend()
+        backend = CodexAgentBackend(shipped_agents("codex"))
 
         with pytest.raises(TypeError):
             backend.role_settings[AgentRole.IMPLEMENTER] = RoleSetting("other", "low")
@@ -545,19 +562,19 @@ class TestCodexInvocation:
         with pytest.raises(AttributeError):
             backend.role_settings = {}
 
-    def test_caller_mutation_does_not_change_snapshot_or_default_backend(self, child_env, tmp_path):
-        agents = {"implementer": {"model": "custom-model", "effort": "custom-effort"}}
+    def test_caller_mutation_does_not_change_snapshot_or_shipped_backend(self, child_env, tmp_path):
+        agents = _block_with(AgentRole.IMPLEMENTER, model="custom-model", effort="custom-effort")
         backend = CodexAgentBackend(agents)
         agents["implementer"]["model"] = "later-model"
         agents["implementer"]["effort"] = "later-effort"
-        agents["plan_reviewer"] = {"model": "later-review-model"}
-        default_backend = CodexAgentBackend()
-        defaults = {role: RoleSetting(model, "high") for role, model in _ROLE_MODELS}
-        expected = {**defaults, AgentRole.IMPLEMENTER: RoleSetting("custom-model", "custom-effort")}
+        agents["plan_reviewer"]["model"] = "later-review-model"
+        shipped_backend = CodexAgentBackend(shipped_agents("codex"))
+        shipped = {role: RoleSetting(model, "high") for role, model in _ROLE_MODELS}
+        expected = {**shipped, AgentRole.IMPLEMENTER: RoleSetting("custom-model", "custom-effort")}
 
         assert backend.role_settings == expected
-        assert default_backend.role_settings == defaults
-        for current, settings in ((backend, expected), (default_backend, defaults)):
+        assert shipped_backend.role_settings == shipped
+        for current, settings in ((backend, expected), (shipped_backend, shipped)):
             for session_id in (None, SUPPLIED_UUID):
                 thread = session_id or CREATED_UUID
                 child = _ok_child(child_env, thread)
@@ -577,7 +594,7 @@ class TestCodexInvocation:
         'line\nbreak\ttab \U0001F600 del\x7f ctl\x01 end',
     ])
     def test_effort_round_trips_as_one_toml_value(self, child_env, tmp_path, session_id, effort):
-        backend = CodexAgentBackend({"implementer": {"effort": effort}})
+        backend = CodexAgentBackend(_block_with(AgentRole.IMPLEMENTER, effort=effort))
         thread = session_id or CREATED_UUID
         child = _ok_child(child_env, thread)
 
@@ -601,7 +618,7 @@ class TestCodexInvocation:
         assert child.inputs == ["assignment"]
 
     def test_retry_keeps_resolved_settings_when_continuing_created_thread(self, child_env, tmp_path):
-        backend = CodexAgentBackend({"implementer": {"model": "custom-model", "effort": "low"}})
+        backend = CodexAgentBackend(_block_with(AgentRole.IMPLEMENTER, model="custom-model", effort="low"))
         first = child_env.child(
             [_thread_started(CREATED_UUID), _turn_failed("request timed out")], returncode=1,
         )
@@ -623,7 +640,7 @@ class TestCodexInvocation:
         """A fresh turn passes the instructions as the developer element and only the assignment on stdin."""
         child = _ok_child(child_env)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, role=role, instructions="role policy"))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, role=role, instructions="role policy"))
 
         assert observed.exc is None
         assert observed.result == ("done", CREATED_UUID)
@@ -643,7 +660,7 @@ class TestCodexInvocation:
         """A continuation carries no developer instructions and still delivers only the assignment."""
         child = _ok_child(child_env, SUPPLIED_UUID)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
 
         assert observed.exc is None
         assert observed.result == ("done", SUPPLIED_UUID)
@@ -667,7 +684,7 @@ class TestCodexInvocation:
         """Neither form uses the flags that would bypass user configuration or drop thread persistence."""
         _ok_child(child_env, session_id or CREATED_UUID)
 
-        _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=session_id))
+        _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=session_id))
 
         argv = child_env.spawn.argvs[0]
         for banned in ("--ignore-user-config", "--ignore-rules", "--last", "--ephemeral"):
@@ -682,7 +699,7 @@ class TestCodexInvocation:
         monkeypatch.setenv("CODEX_HOME", "/codex/home")
         child = _ok_child(child_env)
 
-        _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         env = child.popen_kwargs["env"]
         for name in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID"):
@@ -696,7 +713,7 @@ class TestCodexInvocation:
         original = 'quote " back \\ line\nbreak\ttab \U0001F600 del\x7f ctl\x01 end'
         _ok_child(child_env)
 
-        _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, instructions=original))
+        _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, instructions=original))
 
         element = next(a for a in child_env.spawn.argvs[0] if a.startswith("developer_instructions="))
         value = element[len("developer_instructions="):]
@@ -730,7 +747,7 @@ class TestCodexCompletion:
             _turn_completed(),
         ])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("last", CREATED_UUID)
 
@@ -744,7 +761,7 @@ class TestCodexCompletion:
         assert "\u2028" in line and "\u0085" in line
         child_env.child([_thread_started(CREATED_UUID), line, _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == (text, CREATED_UUID)
         assert len(child_env.spawn.argvs) == 1
@@ -761,7 +778,7 @@ class TestCodexCompletion:
             stderr="WARN something\nError: Quota exceeded. Check your plan and billing details.\n",
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("done", CREATED_UUID)
         assert len(child_env.spawn.argvs) == 1
@@ -792,7 +809,7 @@ class TestCodexCompletion:
         """A malformed consumed field is a defect, never a halt and never retried."""
         child_env.child(lines)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert str(observed.exc).splitlines()[0] == "Codex event stream is malformed"
@@ -803,7 +820,7 @@ class TestCodexCompletion:
         """A continuation that reports another thread than the requested one is rejected."""
         child_env.child([_thread_started(CREATED_UUID), _agent_message("x"), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
 
         assert type(observed.exc) is RuntimeError
         assert str(observed.exc).splitlines()[0] == "Codex resumed a different thread"
@@ -822,7 +839,7 @@ class TestCodexCompletion:
         """Completion evidence that is partial or contradicted by the exit status is not success."""
         child_env.child(lines, returncode=returncode)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert len(child_env.spawn.argvs) == 1
@@ -843,7 +860,7 @@ class TestCodexCompletion:
         id, and no retry."""
         child_env.child(lines)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.exc is None
         assert observed.result == (expected, CREATED_UUID)
@@ -859,7 +876,7 @@ class TestCodexCompletion:
         plan_path = tmp_path / ".ai-factory" / "01-slug.md"
         plan_path.write_text("# Plan: Add the door\n")
         review_path = tmp_path / ".ai-factory" / "01-slug-plan-review-1.md"
-        reviewer = PlanReviewer(tmp_path, CodexAgentBackend())
+        reviewer = PlanReviewer(tmp_path, CodexAgentBackend(shipped_agents("codex")))
 
         with pytest.raises(EmptyAnswerError) as exc_info:
             reviewer.review_plan(plan_path, review_path, 1)
@@ -878,7 +895,7 @@ class TestCodexCompletion:
         child_env.child([_turn_failed("request timed out")], returncode=1)
         child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("done", CREATED_UUID)
         assert _argv_shapes(child_env.spawn.argvs) == [(FAKE_BIN, False, "-"), (FAKE_BIN, False, "-")]
@@ -888,7 +905,7 @@ class TestCodexCompletion:
         for _ in range(3):
             child_env.child([_turn_failed("request timed out")], returncode=1)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert isinstance(observed.exc, NetworkError)
         assert len(child_env.spawn.argvs) == 3
@@ -899,7 +916,7 @@ class TestCodexCompletion:
         for _ in range(3):
             child_env.child([_thread_started(CREATED_UUID), _turn_failed("request timed out")], returncode=1)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert isinstance(observed.exc, NetworkError)
         assert _argv_shapes(child_env.spawn.argvs) == [
@@ -920,7 +937,7 @@ class TestCodexCompletion:
             effect=lambda: artifact.write_text("# plan"),
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert artifact.exists()
         assert observed.result is None
@@ -977,7 +994,7 @@ class TestCodexSuppliedIdentity:
         """A supplied value that is not canonical UUID text never reaches an argument builder or a process."""
         _ok_child(child_env)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=supplied))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=supplied))
 
         assert child_env.spawn.argvs == []
         assert builder_spies.fresh == []
@@ -992,7 +1009,7 @@ class TestCodexSuppliedIdentity:
         """An absent identity is the only path to creation: one fresh spawn, no continuation builder."""
         _ok_child(child_env)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=None))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=None))
 
         assert observed.exc is None
         assert len(child_env.spawn.argvs) == 1
@@ -1004,7 +1021,7 @@ class TestCodexSuppliedIdentity:
         """A canonical supplied identity reaches native continuation unchanged and is returned as the thread."""
         _ok_child(child_env, thread=SUPPLIED_UUID)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
 
         assert observed.exc is None
         assert len(child_env.spawn.argvs) == 1
@@ -1017,7 +1034,7 @@ class TestCodexSuppliedIdentity:
         """A canonical but unknown identity reaches native continuation; its fault surfaces, no fresh thread is created."""
         child_env.child([_turn_failed("thread not found")], returncode=1)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path, session_id=HEX_UUID))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=HEX_UUID))
 
         assert len(child_env.spawn.argvs) == 1
         assert _continuation_targets(child_env.spawn.argvs) == [HEX_UUID]
@@ -1074,7 +1091,7 @@ class TestCodexFailureRecognition:
         """An exhausted-usage diagnostic halts immediately on a single spawn."""
         _failed(child_env, message)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert isinstance(observed.exc, RateLimitError)
         assert str(observed.exc).splitlines()[0] == "Codex reported exhausted usage"
@@ -1085,7 +1102,7 @@ class TestCodexFailureRecognition:
         """With no stream diagnostic, an `Error:`-prefixed stderr record supplies the quota primary."""
         child_env.child([], returncode=1, stderr="Error: You\u2019ve hit your usage limit\n")
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert isinstance(observed.exc, RateLimitError)
         assert len(child_env.spawn.argvs) == 1
@@ -1096,7 +1113,7 @@ class TestCodexFailureRecognition:
         _failed(child_env, message)
         child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("done", CREATED_UUID)
         assert len(child_env.spawn.argvs) == 2
@@ -1107,7 +1124,7 @@ class TestCodexFailureRecognition:
         """A diagnostic outside both positive lists surfaces as an invocation defect."""
         _failed(child_env, message)
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert str(observed.exc).splitlines()[0] == "Codex invocation failed"
@@ -1118,7 +1135,7 @@ class TestCodexFailureRecognition:
         """A stderr-only missing-session error with empty stdout is an invocation defect."""
         child_env.child([], returncode=1, stderr="Error: thread not found (code -32600)\n")
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert len(child_env.spawn.argvs) == 1
@@ -1127,7 +1144,7 @@ class TestCodexFailureRecognition:
         """An unknown stream primary is never rescued by a transient stderr record."""
         _failed(child_env, "mystery failure", stderr="Error: request timed out\n")
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert child_env.sleeps == []
@@ -1137,7 +1154,7 @@ class TestCodexFailureRecognition:
         _failed(child_env, "request timed out",
                 stderr="Error: You\u2019ve hit your usage limit\n")
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert isinstance(observed.exc, RateLimitError)
         assert child_env.sleeps == []
@@ -1146,7 +1163,7 @@ class TestCodexFailureRecognition:
         """An unrecognized stderr error record blocks an otherwise retryable primary."""
         _failed(child_env, "request timed out", stderr="Error: invalid credentials\n")
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert child_env.sleeps == []
@@ -1156,7 +1173,7 @@ class TestCodexFailureRecognition:
         _failed(child_env, "request timed out", stderr="WARN slow network\nINFO reconnecting\n")
         child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("done", CREATED_UUID)
 
@@ -1172,7 +1189,7 @@ class TestCodexFailureRecognition:
         )
         child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("done", CREATED_UUID)
 
@@ -1184,7 +1201,7 @@ class TestCodexFailureRecognition:
             stderr="Error: You\u2019ve hit your usage limit\n",
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert child_env.sleeps == []
@@ -1195,7 +1212,7 @@ class TestCodexFailureRecognition:
                 stderr="Error: request timed out\nYou\u2019ve hit your usage limit\n")
         child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == ("done", CREATED_UUID)
 
@@ -1207,7 +1224,7 @@ class TestCodexFailureRecognition:
             returncode=1,
         )
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert type(observed.exc) is RuntimeError
         assert child_env.sleeps == []
@@ -1217,17 +1234,17 @@ class TestCodexFailureRecognition:
         """A completed turn whose final message reads like a fault is still a success."""
         child_env.child([_thread_started(CREATED_UUID), _agent_message(content), _turn_completed()])
 
-        observed = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path))
+        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
 
         assert observed.result == (content, CREATED_UUID)
 
     def test_halt_messages_open_with_a_fixed_line_and_carry_evidence_after(self, child_env, tmp_path):
         """The first line is fixed; exit status and native output follow on later lines."""
         _failed(child_env, "You\u2019ve hit your usage limit", stderr="native stderr text")
-        quota = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path)).exc
+        quota = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path)).exc
         for _ in range(3):
             _failed(child_env, "request timed out")
-        transient = _invoke(CodexAgentBackend(), **_run_kwargs(tmp_path)).exc
+        transient = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path)).exc
 
         assert isinstance(quota, RateLimitError)
         assert str(quota).splitlines()[0] == "Codex reported exhausted usage"

@@ -1,0 +1,8 @@
+{
+  "hermes_instances": {},
+  "telegram_bot_token": null,
+  "telegram_chat_id": null,
+  "telegram_alerts": [],
+  "usage_threshold_5h": 90,
+  "usage_threshold_weekly": 95
+}

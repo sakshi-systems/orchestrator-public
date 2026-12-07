@@ -26,7 +26,7 @@ The common settings are the machine's: what both engines reach on this machine a
 }
 ```
 
-Every value is validated when an engine starts and never converted: a wrong type, a value outside its set or an unknown key is a startup error naming the key, the value, what was required and the file. A key of either engine's settings found in the base is a startup error naming the file it belongs in.
+Every value is validated when an engine starts and never converted: a wrong type or a value outside its set is a startup error naming the key, the value, what was required and the file; an unknown key's is one naming the key and the file, and not its value. A key of either engine's settings found in the base is a startup error naming the file it belongs in.
 
 ## Hermes instances
 

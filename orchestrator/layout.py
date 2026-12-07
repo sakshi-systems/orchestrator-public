@@ -5,7 +5,6 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from .config import OrchestratorConfig
 from .errors import HaltError
 from .git_runner import run_git_sync
 
@@ -25,17 +24,6 @@ def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:
         return destination
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
         raise ValueError(f"Invalid external evidence path: {e}") from e
-
-
-def _resolve_roadmap_relpath(config: OrchestratorConfig, project_dir: Path) -> str:
-    """The script engine's reading of `roadmap_path`: `None` is the default
-    roadmap, ``ROADMAP.md``; any other value is returned unchanged, because
-    `load_config` has already normalized it through the roadmap guard.
-    """
-    value = config.roadmap_path
-    if value is None:
-        return "ROADMAP.md"
-    return value
 
 
 def _resolve_run_roadmap_relpath(project_dir: Path, roadmap: str) -> str:

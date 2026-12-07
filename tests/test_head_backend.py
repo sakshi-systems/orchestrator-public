@@ -16,6 +16,7 @@ from orchestrator.head_backend import HeadAgentBackend
 from orchestrator.locator import HeadIdentity
 from orchestrator.ports import AgentRole, Repository
 from tests.conftest import bounded_sleep
+from tests.fakes import common_settings, orchestrator_config
 
 IDENTITY = HeadIdentity(repository=Path("/repos/the-project"), owner="max", folder="r-d-head")
 PROMPT = "Review the changes, please."
@@ -255,7 +256,6 @@ def _flow_project(tmp_path, monkeypatch):
     """A project repository with an origin, a roadmap of one task and the plan
     directories, ready for process_task."""
     from orchestrator import pipeline as pipeline_module
-    from orchestrator.config import OrchestratorConfig
     from tests.conftest import bounded_sleep, git_in
 
     project = tmp_path / "project"
@@ -277,8 +277,7 @@ def _flow_project(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
-    config = OrchestratorConfig(max_iterations=3, usage_threshold_5h=90, usage_threshold_weekly=95,
-                                enable_phase_sessions=False)
+    config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
     return project, config
 
 
@@ -341,7 +340,7 @@ def _run_task(project, config, backend):
     from orchestrator.pipeline import process_task
     from orchestrator.implementer_result import WorkingTreeResult
     process_task(project, _TaskStub(), 1, config, backend=backend,
-                 implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
+                 alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
 
 
 def test_a_task_started_afresh_sends_its_messages_and_returns_no_leftover(tmp_path, monkeypatch):

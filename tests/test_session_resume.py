@@ -14,14 +14,14 @@ from orchestrator.errors import HaltError
 from orchestrator.protocol import _read_bases, _read_sessions, _write_artifact, _write_session, _write_sessions
 from orchestrator import pipeline
 from orchestrator.agents import Planner, SpecLayer, _load_prompt
-from orchestrator.config import OrchestratorConfig, role_runtimes
+from orchestrator.config import role_runtimes
 from orchestrator.errors import EscalationError
 from orchestrator.layout import _artifact_subdir, _tests_sibling
 from orchestrator.implementer_result import WorkingTreeResult
 from orchestrator.pipeline import IMPLEMENT_MODE, TEST_MODE, _artifact_dir, _next_number, process_task
 from orchestrator.ports import AgentRole, Repository
 from orchestrator.roadmap import parse_roadmap
-from tests.fakes import FakeAgentBackend
+from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 
 
 INVALID_FIELDS = [
@@ -158,7 +158,7 @@ def flow(tmp_path, monkeypatch):
         output = _artifact_dir(tmp_path, mode, mode.verify.output_dirname)
         for directory in (plans, prd, output):
             directory.mkdir(parents=True, exist_ok=True)
-        config = OrchestratorConfig(3, 90, 95, False, runtime=runtime)
+        config = orchestrator_config(runtime=runtime)
         return SimpleNamespace(project=tmp_path, task=task, mode=mode, roadmap=roadmap,
                                plan=plans / f"{prefix}-{task.slug}.md", prd=prd, output=output,
                                config=config)
@@ -201,7 +201,7 @@ def _backend(flow):
 
 def _run(flow, backend, *, phase=None):
     return process_task(flow.project, flow.task, _next_number(flow.plan.parent), flow.config,
-                        flow.mode, phase_session_id=phase, backend=backend, implementer_result=WorkingTreeResult(),
+                        flow.mode, phase_session_id=phase, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(),
                         tree=(Repository(directory=flow.project, folder=None),))
 
 
@@ -1349,8 +1349,8 @@ def test_a_repository_whose_head_cannot_be_read_halts_the_start(tmp_path):
 
     with pytest.raises(HaltError) as caught:
         process_task(
-            tmp_path, task, 1, OrchestratorConfig(3, 90, 95, False),
-            backend=backend, implementer_result=WorkingTreeResult(),
+            tmp_path, task, 1, orchestrator_config(),
+            backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(),
             tree=(Repository(directory=tmp_path, folder=None),),
         )
 

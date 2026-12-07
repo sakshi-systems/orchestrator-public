@@ -5,19 +5,16 @@ selects its alert type."""
 import pytest
 
 from orchestrator import notify as notify_module
-from orchestrator.config import OrchestratorConfig
+from orchestrator.common_settings import CommonSettings
 from orchestrator.notify import (Outcome, compose, notify, report,
                                  report_review_failure, _WORDS,
                                  _ALERT_TYPES)
 from orchestrator.reviews import ReviewFailureReason, ReviewRequest
+from tests.fakes import common_settings
 
 
-def _config(telegram_alerts, bot_token="t", chat_id="c") -> OrchestratorConfig:
-    return OrchestratorConfig(
-        max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
-        enable_phase_sessions=False,
+def _config(telegram_alerts, bot_token="t", chat_id="c") -> CommonSettings:
+    return common_settings(
         telegram_bot_token=bot_token,
         telegram_chat_id=chat_id,
         telegram_alerts=telegram_alerts,

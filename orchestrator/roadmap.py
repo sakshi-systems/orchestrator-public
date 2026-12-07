@@ -28,7 +28,7 @@ def roadmap_path_refusal(source: Path, value: object) -> SystemExit:
     )
 
 
-def validate_roadmap_path(value: object, source: Path | None) -> str | None:
+def validate_roadmap_path(value: object, source: Path | None) -> str:
     """The one guard every roadmap name passes, wherever it was read from.
 
     A roadmap is named by its path relative to `.ai-factory`, one of
@@ -36,13 +36,11 @@ def validate_roadmap_path(value: object, source: Path | None) -> str | None:
     `<name>` one non-empty path component. The value is normalized with
     ``str(Path(value))`` — the one place a roadmap value is normalized — and
     the normalized form is returned, so ``./ROADMAP.md`` comes back as
-    ``ROADMAP.md``; ``None`` returns ``None``. Any other value, a non-string
-    included, is a SystemExit naming the value as given: for a None `source`,
-    the ``--roadmap`` option's line, otherwise the person's file's line, which
-    `roadmap_path_refusal` holds.
+    ``ROADMAP.md``. Any other value, a non-string included, is a SystemExit
+    naming the value as given: for a None `source`, the ``--roadmap`` option's
+    line, otherwise the person's file's line, which `roadmap_path_refusal`
+    holds.
     """
-    if value is None:
-        return None
     if isinstance(value, str):
         normalized = str(Path(value))
         if normalized in ("ROADMAP.md", "ROADMAP_TESTS.md"):

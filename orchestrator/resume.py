@@ -22,11 +22,6 @@ def _parse_counter(step_value: str, prefix: str) -> int:
     return int(suffix)
 
 
-def plan_review_budget(max_iterations: int, plan_review_iterations: int | None) -> int:
-    """Return the number of plan reviews a plan gets: the setting when set, the iteration limit otherwise."""
-    return max_iterations if plan_review_iterations is None else plan_review_iterations
-
-
 _PLAN_FAMILY_STEPS = ("plan", "plan_review")
 _PLAN_FAMILY_PREFIXES = ("planning:", "planned:", "plan_review_failed:")
 
@@ -37,12 +32,12 @@ _ROLL_BACK_THE_RECORD = (
 )
 
 
-def _attempt_budget(label: str, max_iterations: int, plan_review_iterations: int | None, planning: bool = True) -> tuple[int, str, int | str, str]:
+def _attempt_budget(label: str, max_iterations: int, plan_review_iterations: int, planning: bool = True) -> tuple[int, str, int | str, str]:
     """Return the attempt bound for `label`, the setting that gives it, that
     setting's own value, and the line that says how to continue.
 
     The plan family — the dispatch steps `plan` and `plan_review` and the recorded values that
-    start `planning:`, `planned:` and `plan_review_failed:` — takes the plan-review budget floored
+    start `planning:`, `planned:` and `plan_review_failed:` — takes `plan_review_iterations` floored
     at 1, so the `planned:1` record written right after planning passes its check and meets the
     plan-review loop even at a budget of 0; for any budget of at least 1 the bound is the budget.
     With planning false the run lays the spec and no round past the first can continue, so the
@@ -52,12 +47,8 @@ def _attempt_budget(label: str, max_iterations: int, plan_review_iterations: int
     if label in _PLAN_FAMILY_STEPS or label.startswith(_PLAN_FAMILY_PREFIXES):
         if not planning:
             return (1, "planning", "false", _ROLL_BACK_THE_RECORD)
-        if plan_review_iterations is not None:
-            budget = max(plan_review_budget(max_iterations, plan_review_iterations), 1)
-            return (budget, "plan_review_iterations", plan_review_iterations,
-                    _RAISE_THE_SETTING.format(setting="plan_review_iterations"))
-        return (max(max_iterations, 1), "max_iterations", max_iterations,
-                _RAISE_THE_SETTING.format(setting="max_iterations"))
+        return (max(plan_review_iterations, 1), "plan_review_iterations", plan_review_iterations,
+                _RAISE_THE_SETTING.format(setting="plan_review_iterations"))
     return (max_iterations, "max_iterations", max_iterations,
             _RAISE_THE_SETTING.format(setting="max_iterations"))
 
@@ -183,7 +174,7 @@ def select_task_group(plans_dir: Path, slug: str) -> Path | None:
 def _detect_step(
     seq: str, slug: str,
     plan_path: Path, plan_reviews_dir: Path, output_dir: Path,
-    verify: VerifyKind, *, max_iterations: int, runtimes: dict[str, dict[str, str]], plan_review_iterations: int | None = None, planning: bool = True,
+    verify: VerifyKind, *, max_iterations: int, runtimes: dict[str, dict[str, str]], plan_review_iterations: int, planning: bool = True,
 ) -> tuple[str, int, Path]:
     """Detect where a previous run stopped and return (step, counter, plan_path) to resume from.
 

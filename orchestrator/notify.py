@@ -58,7 +58,7 @@ _ALERT_TYPES: dict[Outcome, str] = {
 
 class NotificationSettingsProtocol(Protocol):
     """The notification settings, read-only: what may be sent and
-    where. The run's configuration and Sakshi's own settings both
+    where. The common settings and Sakshi's own settings both
     satisfy it."""
 
     telegram_bot_token: str | None

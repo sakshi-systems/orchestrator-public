@@ -20,10 +20,10 @@ from orchestrator import usage as usage_module
 from orchestrator import user_slug as user_slug_module
 from orchestrator.agents import REVIEW_VERIFY, TEST_RUN_VERIFY, Planner, SpecLayer
 from orchestrator.errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RateLimitError, RunStoppedError
+from orchestrator.common_settings import load_common_settings
 from orchestrator.config import OrchestratorConfig, load_config, role_runtimes
 from orchestrator.layout import (
     _artifact_subdir,
-    _resolve_roadmap_relpath,
     _resolve_run_roadmap_relpath,
     _tests_sibling,
 )
@@ -47,9 +47,10 @@ from orchestrator.role_backend import RoleRoutedBackend
 from orchestrator.usage import _check_usage_limits, _parse_pct
 from orchestrator.agents import _load_prompt
 from orchestrator.ports import AgentRole, Repository, RoleSetting
+from orchestrator.scenario_settings import load_scenario_settings as real_load_scenario_settings
 from tests.conftest import git_in
 from orchestrator.roadmap import mark_done, validate_roadmap_path
-from tests.fakes import FakeAgentBackend
+from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config, scenario_settings, shipped_agents
 from tests.test_config import _write_config, _write_run_settings
 
 # ---------------------------------------------------------------------------
@@ -301,6 +302,7 @@ def _detect_task_step(
     return _detect_step(
         seq, slug, plan_path, plan_reviews_dir, reviews_dir,
         REVIEW_VERIFY, max_iterations=max_iterations, runtimes=role_runtimes("claude"),
+        plan_review_iterations=max_iterations,
     )
 
 
@@ -313,6 +315,7 @@ def _detect_test_task_step(
     return _detect_step(
         seq, slug, plan_path, plan_reviews_dir, test_runs_dir,
         TEST_RUN_VERIFY, max_iterations=max_iterations, runtimes=role_runtimes("claude"),
+        plan_review_iterations=max_iterations,
     )
 
 
@@ -816,21 +819,20 @@ def test_detect_test_task_step_passing_test_run_without_sidecar_step_returns_imp
 
 
 def _cli_config() -> OrchestratorConfig:
-    return OrchestratorConfig(
+    return orchestrator_config(
         max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
         enable_phase_sessions=False,
     )
 
 
 def _run_cli_with(monkeypatch, exc):
-    """Patch load_config/run_implement/report/argv; return the list report() calls get recorded into."""
+    """Patch load_common_settings/load_config/run_implement/report/argv; return the list report() calls get recorded into."""
     recorded = []
 
-    monkeypatch.setattr(main_module, "load_config", lambda project_dir=None, user_slug=None: _cli_config())
+    monkeypatch.setattr(main_module, "load_common_settings", lambda project_dir, user_slug: common_settings())
+    monkeypatch.setattr(main_module, "load_config", lambda project_dir, user_slug, hermes_instances: _cli_config())
 
-    def _raise_run_implement(project_dir, config):
+    def _raise_run_implement(project_dir, config, common):
         raise exc
 
     monkeypatch.setattr(main_module, "run_implement", _raise_run_implement)
@@ -894,17 +896,12 @@ def test_cli_run_stopped_error_exits_zero_and_reports_nothing(monkeypatch, capsy
 
 def test_check_usage_limits_raises_halt_error_over_threshold(monkeypatch):
     """Should raise HaltError when session usage crosses usage_threshold_5h."""
-    config = OrchestratorConfig(
-        max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
-        enable_phase_sessions=False,
-    )
+    common = common_settings(usage_threshold_5h=90, usage_threshold_weekly=95)
 
     monkeypatch.setattr(usage_module, "_run_usage_probe", lambda: "Current session: 99%")
 
     with pytest.raises(HaltError):
-        _check_usage_limits(config)
+        _check_usage_limits(common)
 
 
 def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_path, monkeypatch):
@@ -932,10 +929,8 @@ def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_p
     monkeypatch.setattr(pipeline_module, "mark_done", _fail_if_called)
     monkeypatch.setattr(pipeline_module, "_git_commit", _fail_if_called)
 
-    config = OrchestratorConfig(
+    config = orchestrator_config(
         max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
         enable_phase_sessions=False,
     )
 
@@ -946,7 +941,7 @@ def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_p
         line_number = 0
 
     with pytest.raises(EscalationError, match="pick A or B"):
-        process_task(tmp_path, _TaskStub(), 1, config, backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, config, backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
 
 def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkeypatch):
@@ -983,10 +978,8 @@ def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkey
     monkeypatch.setattr(pipeline_module, "_git_commit", _record)
     monkeypatch.setattr(pipeline_module.state, "tasks_done", 0)
 
-    config = OrchestratorConfig(
+    config = orchestrator_config(
         max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
         enable_phase_sessions=False,
     )
 
@@ -996,7 +989,7 @@ def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkey
         description = "Some description"
         line_number = 0
 
-    process_task(tmp_path, _TaskStub(), 1, config, backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, config, backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert recorded == ["implemented:1", "done"]
 
@@ -1013,10 +1006,8 @@ def test_process_task_resume_past_max_iterations_raises_halt_error(tmp_path):
     )
     before = sidecar.read_bytes()
 
-    config = OrchestratorConfig(
+    config = orchestrator_config(
         max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
         enable_phase_sessions=False,
     )
 
@@ -1028,37 +1019,23 @@ def test_process_task_resume_past_max_iterations_raises_halt_error(tmp_path):
 
     backend = FakeAgentBackend()
     with pytest.raises(HaltError):
-        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert backend.calls == []
     assert sidecar.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------
-# _resolve_roadmap_relpath: the script engine's reading of roadmap_path
+# The roadmap guard's normalization of the default pair's dotted aliases
 # ---------------------------------------------------------------------------
 
 
 def _config_with_roadmap_path(roadmap_path):
-    return OrchestratorConfig(
+    return orchestrator_config(
         max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
         enable_phase_sessions=False,
         roadmap_path=roadmap_path,
     )
-
-
-def test_resolve_roadmap_relpath_absent_returns_default(tmp_path):
-    """Should return 'ROADMAP.md' when roadmap_path is absent (byte-stable default)."""
-    config = _config_with_roadmap_path(None)
-    assert _resolve_roadmap_relpath(config, tmp_path) == "ROADMAP.md"
-
-
-def test_resolve_roadmap_relpath_explicit_already_normal_returned_unchanged(tmp_path):
-    """Should return an explicit path already normal unchanged."""
-    config = _config_with_roadmap_path("roadmaps/alice.md")
-    assert _resolve_roadmap_relpath(config, tmp_path) == "roadmaps/alice.md"
 
 
 def test_guard_normalizes_the_dotted_default_alias_to_the_flat_namespace():
@@ -1306,10 +1283,8 @@ class _TaskStub:
 
 
 def _flow_config() -> OrchestratorConfig:
-    return OrchestratorConfig(
+    return orchestrator_config(
         max_iterations=3,
-        usage_threshold_5h=90,
-        usage_threshold_weekly=95,
         enable_phase_sessions=False,
     )
 
@@ -1351,7 +1326,7 @@ def test_process_task_restores_saved_sessions_from_disk(tmp_path, monkeypatch):
     _neutralize_side_effects(monkeypatch)
     backend = _review_writing_backend(review_2)
 
-    process_task(tmp_path, _TaskStub(), 1, _flow_config(), phase_session_id="phase-sid", backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, _flow_config(), phase_session_id="phase-sid", backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     impl_call, review_call = backend.calls
     assert impl_call.role is AgentRole.IMPLEMENTER
@@ -1382,7 +1357,7 @@ def test_process_task_phase_session_never_reaches_the_code_reviewer(tmp_path, mo
     _neutralize_side_effects(monkeypatch)
     backend = _review_writing_backend(review_2)
 
-    process_task(tmp_path, _TaskStub(), 1, _flow_config(), phase_session_id="phase-sid", backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, _flow_config(), phase_session_id="phase-sid", backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     impl_call, review_call = backend.calls
     assert impl_call.session_id == "saved-impl"
@@ -1402,7 +1377,7 @@ def test_process_task_test_mode_verifies_by_shell_not_backend(tmp_path, monkeypa
 
     backend = FakeAgentBackend(on_call=_write)
 
-    process_task(tmp_path, _TaskStub(), 1, _flow_config(), TEST_MODE, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, _flow_config(), TEST_MODE, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert [c.role for c in backend.calls] == [
         AgentRole.PLANNER, AgentRole.PLAN_REVIEWER, AgentRole.IMPLEMENTER,
@@ -1437,7 +1412,7 @@ def test_process_task_runs_each_role_on_its_own_runtime_and_records_the_split(tm
     config = dataclasses.replace(_flow_config(), roles=roles)
     prd, rv, plan_path = _dms_dirs(tmp_path)
 
-    process_task(tmp_path, _TaskStub(), 1, config, backend=routed, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, config, backend=routed, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert [call.role for call in claude_backend.calls] == [AgentRole.PLANNER, AgentRole.PLAN_REVIEWER]
     assert [call.role for call in codex_backend.calls] == [AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER]
@@ -1476,7 +1451,7 @@ def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_
     policy_calls = []
     make_calls = []
     real_make_runtime = main_module._make_runtime
-    config = _config_with_roadmap_path(None)
+    config = _config_with_roadmap_path("ROADMAP.md")
     if backend_name is not None:
         config = dataclasses.replace(config, runtime=backend_name)
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", factory if selected == "claude" else _unexpected_runtime)
@@ -1484,9 +1459,9 @@ def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_
     monkeypatch.setattr(main_module, "_check_usage_limits", (lambda c: policy_calls.append((c,))) if selected == "claude" else _unexpected_runtime)
     monkeypatch.setattr(main_module, "_check_codex_usage_limits", (lambda c, p: policy_calls.append((c, p))) if selected == "codex" else _unexpected_runtime)
 
-    def make_runtime(c, p, roles, tree):
+    def make_runtime(c, cm, p, roles, tree):
         make_calls.append((c, p, roles, tree))
-        return real_make_runtime(c, p, roles, tree)
+        return real_make_runtime(c, cm, p, roles, tree)
 
     def capture_loop(project_dir, roadmap_path, config, process_fn, mode, *, usage_check, **k):
         captured.update(process_fn=process_fn, mode=mode, usage_check=usage_check)
@@ -1496,14 +1471,15 @@ def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_
     monkeypatch.setattr(main_module, "process_task", lambda *a, **k: process_calls.append((a, k)))
     _write_loop_roadmaps(tmp_path)
 
-    getattr(main_module, loop_name)(tmp_path, config)
+    common = common_settings()
+    getattr(main_module, loop_name)(tmp_path, config, common)
     assert policy_calls == []
     captured["usage_check"]()
     captured["process_fn"](_TaskStub(), 1, "sid")
 
     assert make_calls == [(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))]
     assert len(constructor_calls) == 1
-    assert policy_calls == ([(config,)] if selected == "claude" else [(config, tmp_path)])
+    assert policy_calls == ([(common,)] if selected == "claude" else [(common, tmp_path)])
     (_, kwargs), = process_calls
     routed = kwargs["backend"]
     assert isinstance(routed, RoleRoutedBackend)
@@ -1546,10 +1522,10 @@ def test_selected_constructor_preflights_without_probe(tmp_path, monkeypatch, ca
 
     if missing:
         with pytest.raises(RuntimeError, match="Selected executable missing"):
-            getattr(main_module, loop_name)(tmp_path, config)
+            getattr(main_module, loop_name)(tmp_path, config, common_settings())
         assert loops == []
     else:
-        getattr(main_module, loop_name)(tmp_path, config)
+        getattr(main_module, loop_name)(tmp_path, config, common_settings())
         assert len(loops) == 1
     assert resolutions == [selected]
     assert not (tmp_path / ".ai-factory" / "plans").exists()
@@ -1565,10 +1541,10 @@ def test_selected_constructor_preflights_without_probe(tmp_path, monkeypatch, ca
 @pytest.mark.parametrize("overrides", [False, True])
 def test_loops_apply_and_print_resolved_settings(tmp_path, monkeypatch, capsys, loop_name, selected, overrides):
     _write_loop_roadmaps(tmp_path)
-    block = {
-        "planner": {"model": "operator-model"},
-        "implementer": {"effort": "operator-effort"},
-    } if overrides else {}
+    block = shipped_agents(selected)
+    if overrides:
+        block["planner"]["model"] = "operator-model"
+        block["implementer"]["effort"] = "operator-effort"
     config = dataclasses.replace(
         _flow_config(), runtime=selected, **{f"{selected}_agents": block},
     )
@@ -1594,7 +1570,7 @@ def test_loops_apply_and_print_resolved_settings(tmp_path, monkeypatch, capsys, 
     monkeypatch.setattr(main_module, selected_name, construct)
     monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, **k: loops.append(k))
 
-    getattr(main_module, loop_name)(tmp_path, config)
+    getattr(main_module, loop_name)(tmp_path, config, common_settings())
 
     assert len(constructed) == 1
     assert constructed[0] is block
@@ -1631,7 +1607,7 @@ def test_loops_apply_and_print_resolved_settings(tmp_path, monkeypatch, capsys, 
 
 def _capture_loop_mode(monkeypatch, project_dir):
     captured = {}
-    monkeypatch.setattr(main_module, "_make_runtime", lambda c, p, roles, tree: (FakeAgentBackend(), lambda: None))
+    monkeypatch.setattr(main_module, "_make_runtime", lambda c, cm, p, roles, tree: (FakeAgentBackend(), lambda: None))
     monkeypatch.setattr(
         main_module, "_run_dynamic_loop",
         lambda project_dir, roadmap_path, config, process_fn, *, mode, usage_check, **k: captured.update(mode=mode),
@@ -1643,7 +1619,7 @@ def _capture_loop_mode(monkeypatch, project_dir):
 def test_implement_loop_mode_carries_the_review_kind(tmp_path, monkeypatch):
     captured = _capture_loop_mode(monkeypatch, tmp_path)
 
-    main_module._implement_loop(tmp_path, _flow_config())
+    main_module._implement_loop(tmp_path, _flow_config(), common_settings())
 
     assert captured["mode"].verify is REVIEW_VERIFY
 
@@ -1651,13 +1627,13 @@ def test_implement_loop_mode_carries_the_review_kind(tmp_path, monkeypatch):
 def test_test_loop_mode_carries_the_test_run_kind(tmp_path, monkeypatch):
     captured = _capture_loop_mode(monkeypatch, tmp_path)
 
-    main_module._test_loop(tmp_path, _flow_config())
+    main_module._test_loop(tmp_path, _flow_config(), common_settings())
 
     assert captured["mode"].verify is TEST_RUN_VERIFY
 
 
 @pytest.mark.parametrize("loop_name", ["_implement_loop", "_test_loop"])
-@pytest.mark.parametrize("plan_review_iterations,expected_budget", [(None, 3), (0, 0), (5, 5)])
+@pytest.mark.parametrize("plan_review_iterations,expected_budget", [(0, 0), (5, 5)])
 def test_loops_print_the_budget_after_the_agent_lines(
     tmp_path, monkeypatch, capsys, loop_name, plan_review_iterations, expected_budget,
 ):
@@ -1665,7 +1641,7 @@ def test_loops_print_the_budget_after_the_agent_lines(
     config = _flow_config()
     config.plan_review_iterations = plan_review_iterations
 
-    getattr(main_module, loop_name)(tmp_path, config)
+    getattr(main_module, loop_name)(tmp_path, config, common_settings())
 
     assert capsys.readouterr().out == f"Planning: on\nPlan review iterations: {expected_budget}\n"
 
@@ -1691,7 +1667,7 @@ def test_implement_loop_with_planning_off_prints_off_and_no_budget_line(tmp_path
     _capture_loop_mode(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), planning=False, plan_review_iterations=5)
 
-    main_module._implement_loop(tmp_path, config)
+    main_module._implement_loop(tmp_path, config, common_settings())
 
     assert capsys.readouterr().out == "Planning: off\n"
 
@@ -1702,7 +1678,7 @@ def test_implement_loop_assembles_the_spec_layer_and_two_roles_under_planning_of
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), planning=False, plan_review_iterations=5)
 
-    main_module._implement_loop(tmp_path, config)
+    main_module._implement_loop(tmp_path, config, common_settings())
 
     planner = captured["mode"].make_planner(tmp_path, FakeAgentBackend(), "planner")
     assert isinstance(planner, SpecLayer)
@@ -1718,7 +1694,7 @@ def test_implement_loop_keeps_the_planner_and_all_four_roles_with_planning_on(tm
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), plan_review_iterations=5)
 
-    main_module._implement_loop(tmp_path, config)
+    main_module._implement_loop(tmp_path, config, common_settings())
 
     planner = captured["mode"].make_planner(tmp_path, FakeAgentBackend(), "planner")
     assert isinstance(planner, Planner)
@@ -1732,7 +1708,7 @@ def test_test_loop_under_planning_false_prints_the_stage_it_runs(tmp_path, monke
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), planning=False, plan_review_iterations=5)
 
-    main_module._test_loop(tmp_path, config)
+    main_module._test_loop(tmp_path, config, common_settings())
 
     out = capsys.readouterr().out
     assert out.endswith("Planning: on\nPlan review iterations: 5\n")
@@ -1749,7 +1725,7 @@ def test_test_loop_keeps_its_test_planner_and_all_four_roles_under_planning_fals
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), planning=False, plan_review_iterations=5)
 
-    main_module._test_loop(tmp_path, config)
+    main_module._test_loop(tmp_path, config, common_settings())
 
     planner = captured["mode"].make_planner(tmp_path, FakeAgentBackend(), "test-planner")
     assert isinstance(planner, Planner)
@@ -1776,16 +1752,16 @@ def test_planning_off_adds_no_claude_usage_check_and_prints_two_role_lines(tmp_p
     monkeypatch.setattr(main_module, "_implementer_result", lambda *a: WorkingTreeResult())
     config = dataclasses.replace(
         _flow_config(), planning=False,
-        hermes_instances={"main": {"server": "https://hermes.invalid", "port": 443,
-                                   "key_file": str(tmp_path / "k.pem")}},
         roles={
             "implementer": {"runtime": "hermes", "instance": "main"},
             "code_reviewer": {"runtime": "head", "head": {
                 "repository": str(repository), "owner": "max", "folder": "r-d"}},
         },
     )
+    common = common_settings(hermes_instances={"main": {"server": "https://hermes.invalid", "port": 443,
+                                                       "key_file": str(tmp_path / "k.pem")}})
 
-    main_module._implement_loop(tmp_path, config)
+    main_module._implement_loop(tmp_path, config, common)
     captured["usage_check"]()
 
     assert checks == []  # no Claude role is called, so no Claude usage check runs
@@ -1808,7 +1784,7 @@ def test_a_head_named_only_as_the_planner_is_never_read_under_planning_off(tmp_p
             "repository": str(tmp_path / "nowhere"), "owner": "max", "folder": "r-d"}}},
     )
 
-    main_module._implement_loop(tmp_path, config)  # the unreadable address halts nothing
+    main_module._implement_loop(tmp_path, config, common_settings())  # the unreadable address halts nothing
     assert set(captured["mode"].roles) == {AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER}
 
 
@@ -1820,7 +1796,7 @@ def test_a_configuration_carrying_task_reviewer_is_retired(tmp_path, monkeypatch
     person_path = _write_run_settings(project_dir, "alice", {"task_reviewer": value})
 
     with pytest.raises(SystemExit) as exc:
-        load_config(project_dir, "alice")
+        load_config(project_dir, "alice", {})
 
     message = str(exc.value)
     assert message == (
@@ -1830,17 +1806,17 @@ def test_a_configuration_carrying_task_reviewer_is_retired(tmp_path, monkeypatch
     assert str(base_path) not in message
 
 
-def test_a_base_carrying_task_reviewer_is_ignored(tmp_path, monkeypatch):
-    """The base holds the machine's keys alone; the retired setting found in it is
-    ignored and the person's file loads as though it were not there."""
-    _write_config(tmp_path, monkeypatch, {"task_reviewer": "run"})
+def test_a_base_carrying_task_reviewer_is_refused_as_an_unknown_key(tmp_path, monkeypatch):
+    """The base refuses a key it does not hold: the retired setting found in it is
+    unknown there, and has no retirement message of its own."""
+    base_path = _write_config(tmp_path, monkeypatch, {"task_reviewer": "run"})
     project_dir = tmp_path / "project"
     project_dir.mkdir()
-    _write_run_settings(project_dir, "alice", {"max_iterations": 4})
 
-    config = load_config(project_dir, "alice")
+    with pytest.raises(SystemExit) as exc:
+        load_common_settings(project_dir, "alice")
 
-    assert config.max_iterations == 4
+    assert str(exc.value) == f"Invalid 'task_reviewer' in {base_path} (unknown key)"
 
 
 def test_a_configuration_without_task_reviewer_loads_and_runs_the_review_as_before(tmp_path, monkeypatch):
@@ -1849,7 +1825,7 @@ def test_a_configuration_without_task_reviewer_loads_and_runs_the_review_as_befo
     project_dir.mkdir()
     _write_run_settings(project_dir, "alice", {"max_iterations": 4})
 
-    config = load_config(project_dir, "alice")
+    config = load_config(project_dir, "alice", {})
 
     assert config.max_iterations == 4  # the merge still works; no field names a reviewer
 
@@ -1859,91 +1835,113 @@ def test_a_configuration_without_task_reviewer_loads_and_runs_the_review_as_befo
 # ---------------------------------------------------------------------------
 
 
-def test_run_settings_slug_derives_the_slug_where_run_settings_exists(tmp_path):
-    """Where .ai-factory/run-settings/ exists the slug comes from the project's git identity."""
+def _git_project(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     git_in(project, "init", "-q", "-b", "main", ".")
     git_in(project, "config", "user.email", "alice@example.com")
     git_in(project, "config", "user.name", "Alice")
-    (project / ".ai-factory" / "run-settings").mkdir(parents=True)
-
-    assert main_module._run_settings_slug(project) == "alice"
+    return project
 
 
-def test_run_settings_slug_is_none_where_the_directory_does_not_exist(tmp_path, monkeypatch):
-    """A project with no run-settings directory derives no slug; the git identity is never read."""
+@pytest.mark.parametrize("directory", ["run-settings", "scenario-settings"])
+def test_settings_slug_derives_the_slug_where_either_settings_directory_exists(tmp_path, directory):
+    """Where .ai-factory/run-settings/ or .ai-factory/scenario-settings/ exists the slug comes from the project's git identity."""
+    project = _git_project(tmp_path)
+    (project / ".ai-factory" / directory).mkdir(parents=True)
+
+    assert main_module._settings_slug(project) == "alice"
+
+
+def test_settings_slug_is_none_where_neither_directory_exists(tmp_path, monkeypatch):
+    """A project with neither settings directory derives no slug; the git identity is never read."""
     project = tmp_path / "project"
     project.mkdir()
 
     def _unexpected(*args, **kwargs):
-        pytest.fail("the git identity was read where no run-settings directory exists")
+        pytest.fail("the git identity was read where no settings directory exists")
 
     monkeypatch.setattr(main_module, "user_slug", _unexpected)
 
-    assert main_module._run_settings_slug(project) is None
+    assert main_module._settings_slug(project) is None
 
 
-def test_run_settings_slug_exits_with_the_shared_no_slug_text_where_none_derives(tmp_path, monkeypatch):
-    """Where the directory exists and no slug can be derived the run exits with the shared text."""
+@pytest.mark.parametrize("directory", ["run-settings", "scenario-settings"])
+def test_settings_slug_exits_with_the_shared_no_slug_text_where_none_derives(tmp_path, monkeypatch, directory):
+    """Where a settings directory exists and no slug can be derived the run exits with the shared text."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     project = tmp_path / "project"
     project.mkdir()
     git_in(project, "init", "-q", "-b", "main", ".")
-    (project / ".ai-factory" / "run-settings").mkdir(parents=True)
+    (project / ".ai-factory" / directory).mkdir(parents=True)
 
     with pytest.raises(SystemExit) as exc:
-        main_module._run_settings_slug(project)
+        main_module._settings_slug(project)
 
     assert str(exc.value) == user_slug_module.USER_SLUG_MISSING
     assert "roadmap" not in str(exc.value)
 
 
-def test_cli_hands_load_config_the_derived_slug(monkeypatch, tmp_path):
-    """cli derives the slug where run-settings/ exists and hands it to load_config."""
+@pytest.mark.parametrize("directory", ["run-settings", "scenario-settings"])
+def test_cli_hands_load_config_the_derived_slug(monkeypatch, tmp_path, directory):
+    """cli derives the slug where either settings directory exists and hands it to load_config."""
     project = tmp_path / "project"
     project.mkdir()
-    (project / ".ai-factory" / "run-settings").mkdir(parents=True)
+    (project / ".ai-factory" / directory).mkdir(parents=True)
     recorded = []
+    recorded_common = []
 
-    def _load_config(project_dir=None, user_slug=None):
+    def _load_config(project_dir, user_slug, hermes_instances):
         recorded.append(user_slug)
         return _cli_config()
 
+    def _load_common_settings(project_dir, user_slug):
+        recorded_common.append(user_slug)
+        return common_settings()
+
     monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
+    monkeypatch.setattr(main_module, "load_common_settings", _load_common_settings)
     monkeypatch.setattr(main_module, "load_config", _load_config)
-    monkeypatch.setattr(main_module, "run_implement", lambda project_dir, config: None)
+    monkeypatch.setattr(main_module, "run_implement", lambda project_dir, config, common: None)
     monkeypatch.setattr(main_module, "report", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["orchestrator", "implement", str(project)])
 
     main_module.cli()
 
     assert recorded == ["alice"]
+    assert recorded_common == ["alice"]
 
 
-def test_cli_hands_load_config_none_where_no_run_settings_directory_exists(monkeypatch, tmp_path):
-    """Without the directory cli hands load_config None and no slug is derived."""
+def test_cli_hands_load_config_none_where_no_settings_directory_exists(monkeypatch, tmp_path):
+    """Without either settings directory cli hands load_config None and no slug is derived."""
     project = tmp_path / "project"
     project.mkdir()
     recorded = []
+    recorded_common = []
 
-    def _load_config(project_dir=None, user_slug=None):
+    def _load_config(project_dir, user_slug, hermes_instances):
         recorded.append(user_slug)
         return _cli_config()
 
+    def _load_common_settings(project_dir, user_slug):
+        recorded_common.append(user_slug)
+        return common_settings()
+
     def _unexpected(*args, **kwargs):
-        pytest.fail("the git identity was read where no run-settings directory exists")
+        pytest.fail("the git identity was read where no settings directory exists")
 
     monkeypatch.setattr(main_module, "user_slug", _unexpected)
+    monkeypatch.setattr(main_module, "load_common_settings", _load_common_settings)
     monkeypatch.setattr(main_module, "load_config", _load_config)
-    monkeypatch.setattr(main_module, "run_implement", lambda project_dir, config: None)
+    monkeypatch.setattr(main_module, "run_implement", lambda project_dir, config, common: None)
     monkeypatch.setattr(main_module, "report", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["orchestrator", "implement", str(project)])
 
     main_module.cli()
 
     assert recorded == [None]
+    assert recorded_common == [None]
 
 
 def test_cli_exits_with_the_shared_no_slug_text_before_the_configuration_loads(monkeypatch, tmp_path):
@@ -1954,6 +1952,7 @@ def test_cli_exits_with_the_shared_no_slug_text_before_the_configuration_loads(m
     project.mkdir()
     git_in(project, "init", "-q", "-b", "main", ".")
     (project / ".ai-factory" / "run-settings").mkdir(parents=True)
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
     monkeypatch.setattr(sys, "argv", ["orchestrator", "implement", str(project)])
 
@@ -2008,7 +2007,7 @@ def test_runtime_reads_only_selected_block_and_prints_backend_mapping(tmp_path, 
     monkeypatch.setattr(main_module, "_check_usage_limits", _unexpected_runtime)
     monkeypatch.setattr(main_module, "_check_codex_usage_limits", _unexpected_runtime)
 
-    result, usage_check = main_module._make_runtime(SelectedConfig(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    result, usage_check = main_module._make_runtime(SelectedConfig(), common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert isinstance(result, RoleRoutedBackend)
     assert result.runtime_of(AgentRole.PLANNER) == selected
@@ -2050,9 +2049,9 @@ def test_make_runtime_builds_each_taken_runtime_and_composes_both_checks_in_orde
         roles={"implementer": {"runtime": "codex"}, "code_reviewer": {"runtime": "codex"}},
     )
 
-    backend, usage_check = main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
-    assert constructed == [("claude", {}), ("codex", {})]
+    assert constructed == [("claude", config.claude_agents), ("codex", config.codex_agents)]
     usage_check()
     assert checks == ["claude", ("codex", tmp_path)]
     assert capsys.readouterr().out == (
@@ -2081,7 +2080,7 @@ def test_a_roles_runtime_missing_executable_fails_at_assembly(tmp_path, monkeypa
     config = dataclasses.replace(_flow_config(), roles={"implementer": {"runtime": "codex"}})
 
     with pytest.raises(FileNotFoundError):
-        main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+        main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
     assert capsys.readouterr().out == "Agent runtime: claude\n"
 
 
@@ -2113,20 +2112,20 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
         "main": {"server": "127.0.0.1", "port": 8801, "key_file": "/stand/keys/main"},
         "second": {"server": "127.0.0.1", "port": 8802, "key_file": "/stand/keys/second"},
     }
+    common = common_settings(hermes_instances=instances)
     config = dataclasses.replace(
         _flow_config(),
-        hermes_instances=instances,
         roles={
             "planner": {"runtime": "hermes", "instance": "main"},
             "code_reviewer": {"runtime": "hermes", "instance": "second"},
         },
     )
 
-    backend, usage_check = main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend, usage_check = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert constructed == [  # one backend per distinct key, in the roles' order, each handed the tree
         ("hermes", "127.0.0.1", 8801, "/stand/keys/main", tree),
-        ("claude", {}),
+        ("claude", config.claude_agents),
         ("hermes", "127.0.0.1", 8802, "/stand/keys/second", tree),
     ]
     usage_check()
@@ -2156,7 +2155,6 @@ def test_the_implementer_s_result_follows_its_runtime_and_the_mode_s_routing(tmp
 
     config = dataclasses.replace(
         _flow_config(),
-        hermes_instances={"main": {"server": "s", "port": 1, "key_file": "/k"}},
         roles={"implementer": {"runtime": "hermes", "instance": "main"}},
     )
     mode = IMPLEMENT_MODE._replace(artifact_subdir="john-doe")
@@ -2175,7 +2173,6 @@ def test_the_implementer_s_result_follows_its_runtime_and_the_mode_s_routing(tmp
 def _hermes_implementer_config():
     return dataclasses.replace(
         _flow_config(),
-        hermes_instances={"main": {"server": "s", "port": 1, "key_file": "/k"}},
         roles={"implementer": {"runtime": "hermes", "instance": "main"}},
     )
 
@@ -2347,7 +2344,10 @@ def test_a_loop_with_hermes_as_the_implementer_of_an_untracked_factory_exits_bef
     monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, **k: loops.append(a))
 
     with pytest.raises(SystemExit) as exc:
-        getattr(main_module, loop_name)(tmp_path, _hermes_implementer_config())
+        getattr(main_module, loop_name)(
+            tmp_path, _hermes_implementer_config(),
+            common_settings(hermes_instances={"main": {"server": "s", "port": 1, "key_file": "/k"}}),
+        )
 
     assert "the repository .ai-factory lies in tracks none of it" in str(exc.value)
     assert "'implementer'" in str(exc.value)
@@ -2360,13 +2360,11 @@ def test_a_loop_with_hermes_as_the_implementer_of_an_untracked_factory_exits_bef
 def test_mode_assembly_binds_merged_config(tmp_path, monkeypatch, loop_name, selected):
     _write_loop_roadmaps(tmp_path)
     base_path = tmp_path / "base.json"
-    base_path.write_text(json.dumps({"telegram_chat_id": "chat"}))
-    _write_run_settings(tmp_path, "alice", {
-        "runtime": selected, "usage_threshold_5h": 61, "usage_threshold_weekly": 72,
-    })
+    base_path.write_text(json.dumps({"telegram_chat_id": "chat", "usage_threshold_5h": 61, "usage_threshold_weekly": 72}))
+    _write_run_settings(tmp_path, "alice", {"runtime": selected})
     monkeypatch.setenv("ORCHESTRATOR_CONFIG", str(base_path))
-    config = load_config(tmp_path, "alice")
-    config.roadmap_path = None
+    common = load_common_settings(tmp_path, "alice")
+    config = load_config(tmp_path, "alice", common.hermes_instances)
     calls = []
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", (lambda agents=None: FakeAgentBackend()) if selected == "claude" else _unexpected_runtime)
     monkeypatch.setattr(main_module, "CodexAgentBackend", (lambda agents=None: FakeAgentBackend()) if selected == "codex" else _unexpected_runtime)
@@ -2374,13 +2372,13 @@ def test_mode_assembly_binds_merged_config(tmp_path, monkeypatch, loop_name, sel
     monkeypatch.setattr(main_module, "_check_codex_usage_limits", (lambda c, p: calls.append((c, p))) if selected == "codex" else _unexpected_runtime)
     monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, usage_check, **k: usage_check())
 
-    getattr(main_module, loop_name)(tmp_path, config)
+    getattr(main_module, loop_name)(tmp_path, config, common)
 
-    assert calls == [(config, tmp_path if selected == "codex" else None)]
-    assert calls[0][0] is config
+    assert calls == [(common, tmp_path if selected == "codex" else None)]
+    assert calls[0][0] is common
     assert config.runtime == selected
-    assert (config.usage_threshold_5h, config.usage_threshold_weekly) == (61, 72)
-    assert config.telegram_chat_id == "chat"
+    assert (common.usage_threshold_5h, common.usage_threshold_weekly) == (61, 72)
+    assert common.telegram_chat_id == "chat"
 
 
 @pytest.mark.parametrize("loop_name", ["_implement_loop", "_test_loop"])
@@ -2419,7 +2417,7 @@ def test_real_loop_dispatches_selected_policy_before_each_task(tmp_path, monkeyp
     monkeypatch.setattr(usage_module, "_read_rate_limits", acquire if selected == "codex" else _unexpected_runtime)
     monkeypatch.setattr(usage_module, "_run_usage_probe", acquire if selected == "claude" else _unexpected_runtime)
 
-    def process(project_dir, task, index, effective_config, mode, *, phase_session_id, backend, implementer_result, tree):
+    def process(project_dir, task, index, effective_config, mode, *, phase_session_id, backend, implementer_result, tree, alerts):
         assert isinstance(backend, RoleRoutedBackend)
         assert backend.runtime_of(AgentRole.IMPLEMENTER) == selected
         assert backend.role_settings == sentinel.role_settings
@@ -2432,10 +2430,10 @@ def test_real_loop_dispatches_selected_policy_before_each_task(tmp_path, monkeyp
     monkeypatch.setattr(main_module, "process_task", process)
     if queue == "halt":
         with pytest.raises(HaltError):
-            getattr(main_module, loop_name)(tmp_path, config)
+            getattr(main_module, loop_name)(tmp_path, config, common_settings())
         assert events == ["constructor", "quota", "process", "quota"]
     else:
-        getattr(main_module, loop_name)(tmp_path, config)
+        getattr(main_module, loop_name)(tmp_path, config, common_settings())
         assert events == (["constructor"] if queue in ("empty", "completed") else ["constructor", "quota", "process", "quota", "process"])
     output = capsys.readouterr().out
     if queue == "unavailable":
@@ -2475,7 +2473,7 @@ def test_process_task_exhausted_resume_halts_without_effects(tmp_path, monkeypat
     backend = FakeAgentBackend()
 
     with pytest.raises(HaltError):
-        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert backend.calls == []
     assert sidecar.read_bytes() == before_bytes
@@ -2491,7 +2489,7 @@ def test_process_task_inferred_over_budget_halts_without_creating_sidecar(tmp_pa
     backend = FakeAgentBackend()
 
     with pytest.raises(HaltError):
-        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert backend.calls == []
     assert not plan_path.with_suffix(".json").exists()
@@ -2521,7 +2519,7 @@ def test_process_task_planned_at_bound_runs_plan_review_at_that_attempt(tmp_path
     plan_path.with_suffix(".json").write_text(json.dumps({"step": "planned:3"}))
     backend = _passing_backend()
 
-    process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     first = backend.calls[0]
     assert first.role is AgentRole.PLAN_REVIEWER
@@ -2536,7 +2534,7 @@ def test_process_task_plan_review_failed_in_budget_revises_then_reviews_next_att
     _failing_plan_reviews(prd, (1, 2))
     backend = _passing_backend()
 
-    process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     revision, review = backend.calls[0], backend.calls[1]
     assert revision.role is AgentRole.PLANNER
@@ -2551,7 +2549,7 @@ def test_process_task_live_plan_review_exhaustion_is_a_work_failure(tmp_path, mo
     backend = _passing_backend(plan_review_passes=False)
 
     with pytest.raises(PipelineStopError):
-        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert [c.role for c in backend.calls] == [
         AgentRole.PLANNER, AgentRole.PLAN_REVIEWER,
@@ -2569,7 +2567,7 @@ def test_process_task_live_code_review_exhaustion_is_a_work_failure(tmp_path, mo
     backend = _passing_backend(code_review_passes=False)
 
     with pytest.raises(PipelineStopError):
-        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert _read_sessions(plan_path)["step"] == "review_failed:3"
     implementer_calls = [c for c in backend.calls if c.role is AgentRole.IMPLEMENTER]
@@ -2585,7 +2583,7 @@ def test_process_task_live_test_run_exhaustion_is_a_work_failure(tmp_path, monke
     backend = _passing_backend()
 
     with pytest.raises(PipelineStopError):
-        process_task(tmp_path, _TaskStub(), 1, _flow_config(), TEST_MODE, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, _flow_config(), TEST_MODE, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     plan_path = _artifact_dir(tmp_path, TEST_MODE, "plans") / f"{DMS_SEQ}-{DMS_SLUG}.md"
     assert _read_sessions(plan_path)["step"] == "test_run_failed:3"
@@ -2604,7 +2602,7 @@ def test_process_task_budget_zero_goes_from_planner_to_implementer_without_plan_
     config = _flow_config()
     config.plan_review_iterations = 0
 
-    process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert [c.role for c in backend.calls] == [
         AgentRole.PLANNER, AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER,
@@ -2623,7 +2621,7 @@ def test_process_task_planned_1_at_budget_zero_resumes_into_implementer_without_
     config = _flow_config()
     config.plan_review_iterations = 0
 
-    process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert backend.calls[0].role is AgentRole.IMPLEMENTER
     assert AgentRole.PLAN_REVIEWER not in [c.role for c in backend.calls]
@@ -2640,7 +2638,7 @@ def test_process_task_budget_above_max_iterations_runs_that_many_reviews_before_
     config.plan_review_iterations = 5
 
     with pytest.raises(PipelineStopError):
-        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     reviews = [c for c in backend.calls if c.role is AgentRole.PLAN_REVIEWER]
     assert len(reviews) == 5
@@ -2654,10 +2652,7 @@ def test_process_task_budget_above_max_iterations_runs_that_many_reviews_before_
     ("plan_review_failed:1", 1, "plan", 2, "plan_review_iterations", 1),
     ("plan_review_failed:2", 2, "plan", 3, "plan_review_iterations", 2),
     ("implemented:5", 2, "implemented:5", 5, "max_iterations", 3),
-    ("planning:4", None, "planning:4", 4, "max_iterations", 3),
-    ("planned:4", None, "planned:4", 4, "max_iterations", 3),
-    ("plan_review_failed:3", None, "plan", 4, "max_iterations", 3),
-    ("implemented:5", None, "implemented:5", 5, "max_iterations", 3),
+    ("implemented:5", 3, "implemented:5", 5, "max_iterations", 3),
 ])
 def test_detect_halt_names_the_setting_that_gives_the_bound(tmp_path, raw, setting, label, attempt, named_setting, value):
     """The halt names the plan-review setting for the plan family and the iteration limit for the rest."""
@@ -2690,7 +2685,7 @@ def test_process_task_resume_plan_review_failed_above_max_iterations_revises_wit
     config.max_iterations = 3
     config.plan_review_iterations = 6
 
-    process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     revision, review = backend.calls[0], backend.calls[1]
     assert revision.role is AgentRole.PLANNER
@@ -2713,7 +2708,7 @@ def test_process_task_resume_plan_review_failed_past_budget_halts_naming_the_bud
     config.plan_review_iterations = 2
 
     with pytest.raises(HaltError) as exc:
-        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert str(exc.value) == (
         "Resume exceeds the attempt budget\n"
@@ -2735,7 +2730,7 @@ def test_process_task_failing_reviews_keep_the_implement_cycle_at_max_iterations
     config.plan_review_iterations = plan_review_iterations
 
     with pytest.raises(PipelineStopError):
-        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, config, backend=backend, alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert [c.role for c in backend.calls].count(AgentRole.IMPLEMENTER) == config.max_iterations
 
@@ -2803,7 +2798,7 @@ def test_detect_tagged_pending_is_authoritative(tmp_path, pending, has_plan):
         plan.write_text("# Plausible plan")
     plan.with_suffix(".json").write_text(json.dumps({"runtime": "codex", "step": pending}))
     (prd / f"{DMS_SEQ}-{DMS_SLUG}-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
-    result = _detect_step("02", DMS_SLUG, plan, prd, rv, REVIEW_VERIFY, max_iterations=3, runtimes=role_runtimes("codex"))
+    result = _detect_step("02", DMS_SLUG, plan, prd, rv, REVIEW_VERIFY, max_iterations=3, runtimes=role_runtimes("codex"), plan_review_iterations=3)
     assert result == ("plan", int(pending.split(":")[1]), plan)
 
 
@@ -2843,7 +2838,7 @@ def test_detect_json_only_terminal_is_runtime_independent(tmp_path, runtime, ste
     prd, rv, plan = _dms_dirs(tmp_path)
     plan.with_suffix(".json").write_text(json.dumps({"runtime": "claude", "step": step}))
     fresh = plan.with_name(f"02-{DMS_SLUG}.md")
-    result = _detect_step("02", DMS_SLUG, fresh, prd, rv, REVIEW_VERIFY, max_iterations=3, runtimes=role_runtimes(runtime))
+    result = _detect_step("02", DMS_SLUG, fresh, prd, rv, REVIEW_VERIFY, max_iterations=3, runtimes=role_runtimes(runtime), plan_review_iterations=3)
     assert result == (("plan", 1, fresh) if step == "done" else ("escalated", 0, plan))
 
 
@@ -2890,7 +2885,7 @@ def _quota_window(percentage, duration):
 def _check_snapshot(snapshot, tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(usage_module, "_read_rate_limits", lambda cwd: calls.append(cwd) or snapshot)
-    usage_module._check_codex_usage_limits(_flow_config(), tmp_path)
+    usage_module._check_codex_usage_limits(common_settings(), tmp_path)
     assert calls == [str(tmp_path)]
 
 
@@ -3002,11 +2997,11 @@ def test_codex_acquisition_fallback_preserves_interrupts(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(usage_module, "_read_rate_limits", fail)
     if isinstance(error, Exception):
-        usage_module._check_codex_usage_limits(_flow_config(), tmp_path)
+        usage_module._check_codex_usage_limits(common_settings(), tmp_path)
         assert capsys.readouterr().out == CODEX_UNAVAILABLE + "\n"
     else:
         with pytest.raises(type(error)):
-            usage_module._check_codex_usage_limits(_flow_config(), tmp_path)
+            usage_module._check_codex_usage_limits(common_settings(), tmp_path)
         assert capsys.readouterr().out == ""
 
 
@@ -3036,9 +3031,9 @@ def test_claude_independent_unrounded_thresholds(monkeypatch, capsys, output, ha
     monkeypatch.setattr(usage_module, "_run_usage_probe", lambda: output)
     if halt:
         with pytest.raises(HaltError):
-            _check_usage_limits(_flow_config())
+            _check_usage_limits(common_settings())
     else:
-        _check_usage_limits(_flow_config())
+        _check_usage_limits(common_settings())
     log = capsys.readouterr().out
     assert expected in log
     assert "could not parse" not in log
@@ -3052,7 +3047,7 @@ def test_claude_unavailable_fallback_is_unchanged(monkeypatch, capsys, raises):
         return "unrecognized"
 
     monkeypatch.setattr(usage_module, "_run_usage_probe", probe)
-    _check_usage_limits(_flow_config())
+    _check_usage_limits(common_settings())
     assert capsys.readouterr().out == "  [usage check: could not parse output, continuing]\n"
 
 
@@ -3074,8 +3069,8 @@ def completion_env(tmp_path, monkeypatch):
     events, reports = [], []
     env = SimpleNamespace(
         project=project, proof=tmp_path / "completion.json", events=events,
-        reports=reports, config=dataclasses.replace(_flow_config(), roadmap_path=None),
-        process=None,
+        reports=reports, config=dataclasses.replace(_flow_config(), roadmap_path="ROADMAP.md"),
+        process=None, scenario_settings=scenario_settings(),
     )
     for name, value in (
         ("queue_exhausted", False), ("stop_requested", False), ("run_started", None),
@@ -3101,7 +3096,12 @@ def completion_env(tmp_path, monkeypatch):
         mark_done(project_dir / ".ai-factory" / mode.roadmap_relpath, task)
 
     monkeypatch.setattr(main_module, "_with_caffeinate", without_sleep_prevention)
-    monkeypatch.setattr(main_module, "load_config", lambda project_dir=None, user_slug=None: env.config)
+    monkeypatch.setattr(main_module, "load_common_settings", lambda project_dir, user_slug: common_settings())
+    monkeypatch.setattr(main_module, "load_config", lambda project_dir, user_slug, hermes_instances: env.config)
+    monkeypatch.setattr(
+        main_module, "load_scenario_settings",
+        lambda project_dir, user_slug, hermes_instances: env.scenario_settings,
+    )
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", constructor)
     monkeypatch.setattr(main_module, "CodexAgentBackend", constructor)
     monkeypatch.setattr(main_module, "_check_usage_limits", lambda *a: events.append("quota"))
@@ -3121,7 +3121,7 @@ def completion_env(tmp_path, monkeypatch):
 
 def _completion_roadmap(env, mode="implement", named=False, content=""):
     relpath = "roadmaps/developer.md" if named else "ROADMAP.md"
-    env.config = dataclasses.replace(env.config, roadmap_path=relpath if named else None)
+    env.config = dataclasses.replace(env.config, roadmap_path=relpath)
     if mode == "test":
         relpath = _tests_sibling(relpath)
     path = env.project / ".ai-factory" / relpath
@@ -3202,11 +3202,11 @@ def test_direct_runs_clear_previous_exhaustion(completion_env, mode):
     env = completion_env
     roadmap = _completion_roadmap(env, mode)
     run = getattr(main_module, "run_" + mode)
-    run(env.project, env.config)
+    run(env.project, env.config, common_settings())
     assert main_module.state.queue_exhausted is True
     roadmap.write_text("- [ ] **Pending** — leave pending\n")
     main_module.state.stop_requested = True
-    run(env.project, env.config)
+    run(env.project, env.config, common_settings())
     assert main_module.state.queue_exhausted is False
     assert not env.proof.exists()
 
@@ -3234,7 +3234,7 @@ def test_cli_resets_exhaustion_before_startup_failure(completion_env, monkeypatc
     if failure == "config":
         error = SystemExit(9)
 
-        def fail_config(project_dir=None, user_slug=None):
+        def fail_config(project_dir, user_slug, hermes_instances):
             assert main_module.state.queue_exhausted is False
             raise error
 
@@ -3293,6 +3293,7 @@ def test_completion_path_rejects_resolved_target_worktree(completion_env, monkey
         target_file.write_text("existing evidence")
         candidate = root.parent / "file-alias.json"
         candidate.symlink_to(target_file)
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
     env.project = subdir
     with pytest.raises(SystemExit) as caught:
@@ -3317,6 +3318,7 @@ def test_completion_path_requires_available_git_target(completion_env, monkeypat
     env.project = env.project.parent / "not-git"
     if not missing:
         env.project.mkdir()
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
     with pytest.raises(SystemExit) as caught:
         _completion_cli(env, monkeypatch)
@@ -3360,6 +3362,7 @@ def test_external_evidence_check_converts_boundary_faults_to_value_error(tmp_pat
 @pytest.mark.parametrize("mode", ["implement", "test"])
 def test_completion_arguments_reject_unpaired_or_noncanonical_identity(completion_env, monkeypatch, options, mode):
     env = completion_env
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
     monkeypatch.setattr(main_module, "_external_evidence_path", _unexpected_runtime)
     monkeypatch.setattr(sys, "argv", ["orchestrator", mode, str(env.project), *options])
@@ -3386,6 +3389,7 @@ def test_completion_options_absent_preserve_explicit_runs(completion_env, monkey
 def test_cli_without_a_command_refuses_naming_the_commands(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["orchestrator"])
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
     monkeypatch.setattr(main_module, "run_implement", _unexpected_runtime)
     monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
@@ -3408,6 +3412,7 @@ def test_cli_without_a_command_refuses_naming_the_commands(monkeypatch, capsys, 
 def test_cli_without_the_project_path_refuses_naming_it(monkeypatch, capsys, tmp_path, argv):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
     monkeypatch.setattr(main_module, "run_implement", _unexpected_runtime)
     monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
@@ -3668,7 +3673,7 @@ def test_the_answer_command_must_exist_before_any_head_is_asked(tmp_path, monkey
     config = dataclasses.replace(_flow_config(), roles=dict(_HEAD_ROLES))
 
     with pytest.raises(HeadNotReachedError) as caught:
-        main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+        main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     lines = str(caught.value).splitlines()
     assert lines[0] == "A head could not be reached"
@@ -3686,7 +3691,7 @@ def test_an_answer_command_that_is_not_executable_halts_the_same(tmp_path, monke
     config = dataclasses.replace(_flow_config(), roles=dict(_HEAD_ROLES))
 
     with pytest.raises(HeadNotReachedError) as caught:
-        main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+        main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert str(caught.value).splitlines()[1] == (
         f"The answer command {command} does not exist or is not executable"
@@ -3699,7 +3704,7 @@ def test_a_run_with_no_head_role_makes_no_such_check(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
     config = dataclasses.replace(_flow_config())
 
-    backend, usage_check = main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert backend.run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")[0] != ""
     assert not command.exists()
@@ -3716,7 +3721,7 @@ def test_a_head_whose_address_cannot_be_read_halts_the_assembly_before_any_backe
     config = dataclasses.replace(_flow_config(), roles=dict(_HEAD_ROLES))
 
     with pytest.raises(HeadNotReachedError) as caught:
-        main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+        main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     lines = str(caught.value).splitlines()
     assert lines[0] == "A head could not be reached"
@@ -3740,7 +3745,7 @@ def test_a_head_role_prints_its_line_and_takes_no_usage_check(tmp_path, monkeypa
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
     monkeypatch.setattr(main_module, "_check_usage_limits", lambda c: checks.append("claude"))
 
-    backend, usage_check = main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     usage_check()
     assert checks == ["claude"]  # a head's role starts no usage check of its own
@@ -3819,11 +3824,11 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
             "implementer": hermes_entry,
             "code_reviewer": head_entry,
         },
-        hermes_instances={"main": {"server": "https://hermes.invalid", "port": 443,
-                                   "key_file": str(tmp_path / "k.pem")}},
     )
+    common = common_settings(hermes_instances={"main": {"server": "https://hermes.invalid", "port": 443,
+                                                       "key_file": str(tmp_path / "k.pem")}})
 
-    backend, _usage_check = main_module._make_runtime(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend, _usage_check = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert sorted(built) == ["claude", "codex", "hermes"]  # the head's backend needs no constructor here
     for role, kind in ((AgentRole.PLANNER, "claude"), (AgentRole.PLAN_REVIEWER, "codex"),
@@ -3861,6 +3866,14 @@ def _write_scenario(env, name, text):
     return path
 
 
+def _head_roles(env):
+    """The scenario settings' roles with the builder and the razor played by heads."""
+    return scenario_settings({
+        word: {"runtime": "head", "head": {"repository": str(env.project), "owner": "o", "folder": word}}
+        for word in ("builder", "razor")
+    })
+
+
 def test_run_scenario_stop_in_first_walk_starts_no_second_walk(completion_env, monkeypatch, capsys):
     env = completion_env
     _write_scenario(env, "two", "steps:\n  - walk: implement\n  - walk: implement\n")
@@ -3894,6 +3907,7 @@ def test_run_scenario_refusal_starts_nothing(completion_env, monkeypatch, capsys
     env = completion_env
     _completion_roadmap(env)
     loaded = []
+    monkeypatch.setattr(main_module, "load_common_settings", lambda *a, **kw: loaded.append(1))
     monkeypatch.setattr(main_module, "load_config", lambda *a, **kw: loaded.append(1))
     if refusal == "invalid-key":
         path = _write_scenario(env, "bad", "steps:\n  - walk: deploy\n")
@@ -3923,10 +3937,7 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
     named_roadmap = "ROADMAP_TESTS.md" if mode == "test" else "ROADMAP.md"
     roadmap = _completion_roadmap(env, mode, content="- [ ] **First** — one\n- [ ] **Second** — two\n")
     if mode == "implement":
-        env.config = dataclasses.replace(env.config, heads={
-            word: {"repository": str(env.project), "owner": "o", "folder": word}
-            for word in ("builder", "razor")
-        })
+        env.scenario_settings = _head_roles(env)
         monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
 
     def finish(project, task, effective_mode):
@@ -4012,10 +4023,7 @@ def test_run_scenario_test_walk_walks_roadmap_tests_as_named(completion_env, mon
 
 def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(completion_env, monkeypatch):
     env = completion_env
-    env.config = dataclasses.replace(env.config, heads={
-        word: {"repository": str(env.project), "owner": "o", "folder": word}
-        for word in ("builder", "razor")
-    })
+    env.scenario_settings = _head_roles(env)
     monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
     _write_scenario(env, "closing", "steps:\n  - walk: implement\n  - close: builder\n    peer: razor\n")
     _write_named_roadmap(env.project, "alice")
@@ -4052,6 +4060,7 @@ def test_run_scenario_roadmap_value_outside_the_set_is_refused_naming_it_before_
     env = completion_env
     _write_scenario(env, "one", "steps:\n  - walk: implement\n")
     loaded = []
+    monkeypatch.setattr(main_module, "load_common_settings", lambda *a, **kw: loaded.append(1))
     monkeypatch.setattr(main_module, "load_config", lambda *a, **kw: loaded.append(1))
     with pytest.raises(SystemExit) as caught:
         _scenario_cli(env, monkeypatch, "one", roadmap=value)
@@ -4069,7 +4078,7 @@ def test_run_scenario_roadmap_value_outside_the_set_is_refused_naming_it_before_
 def test_run_without_roadmap_refuses_naming_it(tmp_path, monkeypatch, capsys, with_project):
     project = tmp_path / "target"
     project.mkdir()
-    for name in ("load_config", "run_implement", "_write_completion_proof"):
+    for name in ("load_common_settings", "load_config", "run_implement", "_write_completion_proof"):
         monkeypatch.setattr(main_module, name, _unexpected_runtime)
     argv = ["orchestrator", "run", "implement"] + ([str(project)] if with_project else [])
     monkeypatch.setattr(sys, "argv", argv)
@@ -4086,10 +4095,7 @@ def test_run_without_roadmap_refuses_naming_it(tmp_path, monkeypatch, capsys, wi
 
 def test_run_close_step_with_unresolvable_roadmap_reports_halted(completion_env, monkeypatch, capsys):
     env = completion_env
-    env.config = dataclasses.replace(env.config, heads={
-        word: {"repository": str(env.project), "owner": "o", "folder": word}
-        for word in ("builder", "razor")
-    })
+    env.scenario_settings = _head_roles(env)
     monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
     with pytest.raises(SystemExit) as caught:
         _scenario_cli(env, monkeypatch, "implement", roadmap="roadmaps/missing.md")
@@ -4097,6 +4103,70 @@ def test_run_close_step_with_unresolvable_roadmap_reports_halted(completion_env,
     assert env.reports == [Outcome.HALTED]
     assert "HALTED" in capsys.readouterr().out
     _assert_completion(env, "FAIL")
+
+
+def _refused_close_run(env, monkeypatch, capsys):
+    """Run a close scenario whose roles are refused; return the one stderr line."""
+    path = _write_scenario(env, "closing", "steps:\n  - close: builder\n    peer: razor\n")
+
+    def _no_runtime(*args, **kwargs):
+        pytest.fail("a runtime was built for a refused scenario")
+
+    monkeypatch.setattr(main_module, "HeadAgentBackend", _no_runtime)
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "closing")
+    assert caught.value.code == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert env.events == []
+    return path, lines[0]
+
+
+def test_run_close_step_role_not_held_by_roles_is_refused_naming_role_step_and_file(
+    completion_env, monkeypatch, capsys,
+):
+    env = completion_env
+    env.scenario_settings = scenario_settings({
+        "builder": {"runtime": "head", "head": {"repository": str(env.project), "owner": "o", "folder": "builder"}},
+    })
+    path, line = _refused_close_run(env, monkeypatch, capsys)
+    settings_file = env.project / ".ai-factory" / "scenario-settings" / "<slug>.json"
+    assert line == (
+        f"The scenario file is refused: {path}: steps[0].peer: role 'razor' is not held by 'roles' in {settings_file}"
+    )
+
+
+def test_run_close_step_role_not_played_by_a_head_is_refused_naming_role_step_and_file(
+    completion_env, monkeypatch, capsys,
+):
+    env = completion_env
+    env.scenario_settings = scenario_settings({
+        "builder": {"runtime": "codex", "model": "m", "effort": "e"},
+        "razor": {"runtime": "head", "head": {"repository": str(env.project), "owner": "o", "folder": "razor"}},
+    })
+    path, line = _refused_close_run(env, monkeypatch, capsys)
+    settings_file = env.project / ".ai-factory" / "scenario-settings" / "<slug>.json"
+    assert line == (
+        f"The scenario file is refused: {path}: steps[0].close: role 'builder' is played by 'codex', "
+        f"and a close step needs a head ({settings_file})"
+    )
+
+
+def test_run_close_step_refusal_names_the_settings_file_of_the_derived_slug(
+    completion_env, monkeypatch, capsys,
+):
+    env = completion_env
+    settings_dir = env.project / ".ai-factory" / "scenario-settings"
+    settings_dir.mkdir(parents=True)
+    (settings_dir / "alice.json").write_text(json.dumps({"roles": {
+        "builder": {"runtime": "head", "head": {"repository": str(env.project), "owner": "o", "folder": "builder"}},
+    }}))
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
+    monkeypatch.setattr(
+        main_module, "load_scenario_settings", real_load_scenario_settings,
+    )
+    path, line = _refused_close_run(env, monkeypatch, capsys)
+    assert line.endswith(f"role 'razor' is not held by 'roles' in {settings_dir / 'alice.json'}")
 
 
 # The walk's closure check: where a phase owes a closure the walk ends
@@ -4123,7 +4193,7 @@ def closure_walk(tmp_path, monkeypatch):
         roadmap_path.write_text(roadmap, encoding="utf-8")
         return pipeline_module._run_dynamic_loop(
             project, roadmap_path, _flow_config(), process_fn, IMPLEMENT_MODE,
-            usage_check=lambda: None, closure_owed=closure_owed,
+            usage_check=lambda: None, closure_owed=closure_owed, alerts=common_settings(),
         )
 
     return SimpleNamespace(walk=walk, roadmap_path=roadmap_path, reported=reported, state=state)

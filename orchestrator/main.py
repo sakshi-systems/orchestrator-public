@@ -26,6 +26,7 @@ from .artifact_layout import (
 from .claude_cli import ClaudeAgentBackend
 from .codex_cli import CodexAgentBackend
 from .closure import DONE, CloseStep
+from .common_settings import CommonSettings, load_common_settings, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
 from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, UsageRefusal
 from .exchange import answer_command
@@ -38,7 +39,6 @@ from .role_backend import RoleRoutedBackend, backend_key
 from .layout import (
     _artifact_subdir,
     _external_evidence_path,
-    _resolve_roadmap_relpath,
     _resolve_run_roadmap_relpath,
     _tests_sibling,
 )
@@ -46,12 +46,12 @@ from .notify import Outcome, report
 from .pipeline import CLOSURE_OWED, IMPLEMENT_MODE, NO_TASK, TEST_MODE, Mode, _artifact_dir, _run_dynamic_loop, process_task
 from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, Repository, StepKindProtocol
 from .repositories import find_run_tree
-from .resume import plan_review_budget
 from .roadmap import validate_roadmap_path
 from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_scenario, refusal
 from .scenario_lookup import check_arguments, check_template, resolve_scenario, resolve_template
 from .scenario_run import run_scenario
+from .scenario_settings import load_scenario_settings
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
 from .usage import _check_codex_usage_limits, _check_usage_limits
 from .user_slug import USER_SLUG_MISSING, user_slug
@@ -120,7 +120,7 @@ def _print_run_choices(config: OrchestratorConfig) -> None:
     """Print the stages the run runs after the agent lines: planning, and the plan-review budget when planning is on."""
     print(f"Planning: {'on' if config.planning else 'off'}")
     if config.planning:
-        print(f"Plan review iterations: {plan_review_budget(config.max_iterations, config.plan_review_iterations)}")
+        print(f"Plan review iterations: {config.plan_review_iterations}")
 
 
 def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> None:
@@ -143,7 +143,7 @@ def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> None:
             ) from None
 
 
-def _make_runtime(config: OrchestratorConfig, project_dir: Path, roles: tuple[AgentRole, ...], tree: tuple[Repository, ...]) -> tuple[AgentBackendProtocol, Callable[[], None]]:
+def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_dir: Path, roles: tuple[AgentRole, ...], tree: tuple[Repository, ...]) -> tuple[AgentBackendProtocol, Callable[[], None]]:
     """Construct one backend per runtime a role of the run takes and bind the pre-task usage policy.
 
     The run's tree is handed to the Hermes backend, whose call checks and names
@@ -170,7 +170,7 @@ def _make_runtime(config: OrchestratorConfig, project_dir: Path, roles: tuple[Ag
         elif runtime == "codex":
             backends[key] = CodexAgentBackend(config.codex_agents)
         elif runtime == "hermes":
-            settings = config.hermes_instances[entry["instance"]]
+            settings = common.hermes_instances[entry["instance"]]
             backends[key] = HermesAgentBackend(settings["server"], settings["port"], settings["key_file"], tree)
         else:
             backends[key] = HeadAgentBackend(heads[key])
@@ -187,9 +187,9 @@ def _make_runtime(config: OrchestratorConfig, project_dir: Path, roles: tuple[Ag
             print(f"  {role.value}: {entry['runtime']} {settings.model} ({settings.effort})")
     checks: list[Callable[[], None]] = []
     if "claude" in taken:
-        checks.append(partial(_check_usage_limits, config))
+        checks.append(partial(_check_usage_limits, common))
     if "codex" in taken:
-        checks.append(partial(_check_codex_usage_limits, config, project_dir))
+        checks.append(partial(_check_codex_usage_limits, common, project_dir))
 
     def usage_check() -> None:
         for check in checks:
@@ -198,13 +198,13 @@ def _make_runtime(config: OrchestratorConfig, project_dir: Path, roles: tuple[Ag
     return backend, usage_check
 
 
-def _test_loop(project_dir: Path, config: OrchestratorConfig, roadmap_relpath: str | None = None) -> str | None:
+def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSettings, roadmap_relpath: str | None = None) -> str | None:
     """Write tests for all pending tasks of the test roadmap.
 
     A given `roadmap_relpath` is the test roadmap and is walked as it is; with none,
     the test roadmap is the sibling of the script engine's `roadmap_path`."""
     if roadmap_relpath is None:
-        relpath = _tests_sibling(_resolve_roadmap_relpath(config, project_dir))
+        relpath = _tests_sibling(config.roadmap_path)
     else:
         relpath = roadmap_relpath
     roadmap_path = project_dir / ".ai-factory" / relpath
@@ -217,23 +217,24 @@ def _test_loop(project_dir: Path, config: OrchestratorConfig, roadmap_relpath: s
         # on the stage it runs.
         config = dataclasses.replace(config, planning=True)
     tree = find_run_tree(project_dir)
-    backend, usage_check = _make_runtime(config, project_dir, mode.roles, tree)
+    backend, usage_check = _make_runtime(config, common, project_dir, mode.roles, tree)
     implementer_result = _implementer_result(config, project_dir, mode, tree)
     _print_run_choices(config)
     return _run_dynamic_loop(
         project_dir, roadmap_path, config,
-        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree),
+        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree, alerts=common),
         mode=mode,
         usage_check=usage_check,
+        alerts=common,
     )
 
 
 def _implement_loop(
-    project_dir: Path, config: OrchestratorConfig, planner_prompt_name: str = "planner", roadmap_relpath: str | None = None,
+    project_dir: Path, config: OrchestratorConfig, common: CommonSettings, planner_prompt_name: str = "planner", roadmap_relpath: str | None = None,
     *, stop_for_closure: bool = False,
 ) -> str | None:
     """Plan + implement all pending tasks. No review."""
-    relpath = roadmap_relpath or _resolve_roadmap_relpath(config, project_dir)
+    relpath = roadmap_relpath or config.roadmap_path
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.exists():
         print(f"ERROR: No roadmap found at {roadmap_path}")
@@ -250,16 +251,17 @@ def _implement_loop(
         )
         config = dataclasses.replace(config, plan_review_iterations=0)
     tree = find_run_tree(project_dir)
-    backend, usage_check = _make_runtime(config, project_dir, mode.roles, tree)
+    backend, usage_check = _make_runtime(config, common, project_dir, mode.roles, tree)
     implementer_result = _implementer_result(config, project_dir, mode, tree)
     _print_run_choices(config)
     closure_owed = (lambda: owed_phase(project_dir, relpath) is not None) if stop_for_closure else None
     return _run_dynamic_loop(
         project_dir, roadmap_path, config,
-        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree),
+        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree, alerts=common),
         mode=mode,
         usage_check=usage_check,
         closure_owed=closure_owed,
+        alerts=common,
     )
 
 
@@ -298,6 +300,7 @@ class _KindInputs(NamedTuple):
 
     project_dir: Path
     config: OrchestratorConfig
+    common: CommonSettings
     relpath: str  # the run's roadmap, resolved once inside the run
     template: Path | None
     heads: Mapping[str, tuple[HeadIdentity, HeadAgentBackend]]
@@ -313,7 +316,7 @@ class _ScenarioKind(NamedTuple):
     build: Callable[[_KindInputs], StepKindProtocol]
 
 
-def _walk(project_dir: Path, config: OrchestratorConfig, relpath: str, value: str, options: Mapping[str, str]) -> str:
+def _walk(project_dir: Path, config: OrchestratorConfig, common: CommonSettings, relpath: str, value: str, options: Mapping[str, str]) -> str:
     """One walk step: run the loop of the mode the step's value names over the
     roadmap and return the outcome it ended in, ``no-task`` or
     ``closure-owed``. The loop works on the roadmap the run resolved.
@@ -325,10 +328,10 @@ def _walk(project_dir: Path, config: OrchestratorConfig, relpath: str, value: st
     loop = globals()[record.loop_name]
     if record.closure_check:
         outcome = loop(
-            project_dir, config, roadmap_relpath=relpath, stop_for_closure=_walk_stops_for_closure(value, options),
+            project_dir, config, common, roadmap_relpath=relpath, stop_for_closure=_walk_stops_for_closure(value, options),
         )
     else:
-        outcome = loop(project_dir, config, roadmap_relpath=relpath)
+        outcome = loop(project_dir, config, common, roadmap_relpath=relpath)
     if state.stop_requested:
         raise RunStoppedError("the person stopped the run")
     assert outcome is not None  # a loop ends without an outcome only at a person's stop
@@ -336,7 +339,7 @@ def _walk(project_dir: Path, config: OrchestratorConfig, relpath: str, value: st
 
 
 def _build_walk(inputs: _KindInputs) -> StepKindProtocol:
-    return partial(_walk, inputs.project_dir, inputs.config, inputs.relpath)
+    return partial(_walk, inputs.project_dir, inputs.config, inputs.common, inputs.relpath)
 
 
 def _build_close(inputs: _KindInputs) -> StepKindProtocol:
@@ -430,41 +433,54 @@ def _held_kinds(scenario: Scenario) -> set[str]:
     return kinds
 
 
-def _check_close_words(path: Path, words: Sequence[tuple[str, str]], heads: Mapping[str, Mapping[str, str]]) -> None:
-    """Refuse the first head word `heads` does not map."""
+def _check_close_words(
+    path: Path,
+    words: Sequence[tuple[str, str]],
+    roles: Mapping[str, Mapping[str, object]],
+    settings_file: Path,
+) -> None:
+    """Refuse the first head word `roles` does not hold, or holds for a player
+    that is not a head; the refusal names the role, the step and the settings file."""
     for where, word in words:
-        if word not in heads:
-            raise refusal(path, f"{where}: {word!r} is not mapped by 'heads'")
+        if word not in roles:
+            raise refusal(path, f"{where}: role {word!r} is not held by 'roles' in {settings_file}")
+        runtime = roles[word].get("runtime")
+        if runtime != "head":
+            raise refusal(
+                path,
+                f"{where}: role {word!r} is played by {runtime!r}, and a close step needs a head ({settings_file})",
+            )
 
 
 def _head_identity(address: Mapping[str, str]) -> HeadIdentity:
-    """The identity of the head a `heads` entry addresses."""
+    """The identity of the head a role entry's `head` field addresses."""
     return HeadIdentity(Path(address["repository"]), address["owner"], address["folder"])
 
 
 def _run_lifecycle(
     project_dir: Path,
     config: OrchestratorConfig,
-    loop: Callable[[Path, OrchestratorConfig], None],
+    common: CommonSettings,
+    loop: Callable[[Path, OrchestratorConfig, CommonSettings], None],
     banner: str,
 ) -> None:
     """The run's lifecycle: reset the run's state, install the interrupt
     handler, run the loop under the keep-awake wrapper and print the closing
     banner with the elapsed time."""
     state.queue_exhausted = False
-    state.config = config
+    state.config = common
     state.project_dir = project_dir
     state.run_started = time.monotonic()
     state.tasks_done = 0
     signal.signal(signal.SIGINT, _handle_sigint)
-    time_str = _with_caffeinate(loop, project_dir, config)
+    time_str = _with_caffeinate(loop, project_dir, config, common)
     print(f"\n{'='*60}")
     print(f"{banner} DONE — {time_str}")
     print(f"{'='*60}")
 
 
 def _run_outcome_chain(
-    config: OrchestratorConfig,
+    common: CommonSettings,
     project_dir: Path,
     run: Callable[[], None],
 ) -> bool:
@@ -484,26 +500,26 @@ def _run_outcome_chain(
         print(f"STOPPED — {e}")
         print(f"{'='*60}")
         msg = str(e).splitlines()[0]
-        report(config, Outcome.UNCONVERGED, project_dir.name, msg, _run_summary())
+        report(common, Outcome.UNCONVERGED, project_dir.name, msg, _run_summary())
         sys.exit(0)
     except HaltError as e:
         print(f"\n{'='*60}")
         print(f"HALTED — {e}")
         print(f"{'='*60}")
         msg = str(e).splitlines()[0]
-        report(config, Outcome.HALTED, project_dir.name, msg, _run_summary())
+        report(common, Outcome.HALTED, project_dir.name, msg, _run_summary())
         sys.exit(0)
     except EscalationError as e:
         print(f"\n{'='*60}")
         print(f"ESCALATED — {e}")
         print(f"{'='*60}")
-        report(config, Outcome.ESCALATED, project_dir.name, None, _run_summary())
+        report(common, Outcome.ESCALATED, project_dir.name, None, _run_summary())
         sys.exit(0)
     except RunStoppedError:
         sys.exit(0)
     except Exception as e:
         report(
-            config,
+            common,
             Outcome.ERRORED,
             project_dir.name,
             f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}",
@@ -512,14 +528,14 @@ def _run_outcome_chain(
         raise
 
 
-def run_implement(project_dir: Path, config: OrchestratorConfig) -> None:
+def run_implement(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
     """Implement only — plan + implement tasks, no review pass."""
-    _run_lifecycle(project_dir, config, _implement_loop, "IMPLEMENT")
+    _run_lifecycle(project_dir, config, common, _implement_loop, "IMPLEMENT")
 
 
-def run_test(project_dir: Path, config: OrchestratorConfig) -> None:
+def run_test(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
     """Test mode — plan + implement tests, gate on real test runner output."""
-    _run_lifecycle(project_dir, config, _test_loop, "TEST")
+    _run_lifecycle(project_dir, config, common, _test_loop, "TEST")
 
 
 def _write_completion_proof(completion_path: Path, invocation_id: str, succeeded: bool) -> None:
@@ -532,18 +548,19 @@ def _write_completion_proof(completion_path: Path, invocation_id: str, succeeded
     os.replace(temporary, completion_path)
 
 
-def _run_settings_slug(project_dir: Path) -> str | None:
-    """The slug that names the person's run settings file, derived where the
-    project holds a run-settings directory.
+def _settings_slug(project_dir: Path) -> str | None:
+    """The slug that names the person's settings files, derived where the
+    project holds a run-settings or a scenario-settings directory.
 
-    Where `.ai-factory/run-settings/` exists the person's file is looked for
-    under the slug the git identity gives; a project that holds no such
-    directory derives no slug and the run reads no person's file. Where the
-    directory exists and no slug can be derived the run exits at its start
-    with the shared no-slug text — a startup error, raised before the
-    configuration loads, so no config exists to report a halt through.
+    Where `.ai-factory/run-settings/` or `.ai-factory/scenario-settings/` exists
+    the person's file is looked for under the slug the git identity gives; a
+    project that holds neither directory derives no slug and the run reads no
+    person's file. Where a directory exists and no slug can be derived the run
+    exits at its start with the shared no-slug text — a startup error, raised
+    before the configuration loads, so no config exists to report a halt through.
     """
-    if not (project_dir / ".ai-factory" / "run-settings").is_dir():
+    factory = project_dir / ".ai-factory"
+    if not (factory / "run-settings").is_dir() and not (factory / "scenario-settings").is_dir():
         return None
     slug = user_slug(project_dir)
     if slug is None:
@@ -700,23 +717,34 @@ def cli() -> None:
                 refuse(e)
             if resolved.shadows:
                 print(f"Scenario {args.scenario!r}: the project's {resolved.path} runs in place of the shipped one")
-        config = load_config(project_dir=project_dir, user_slug=_run_settings_slug(project_dir))
+        slug = _settings_slug(project_dir)
+        common = load_common_settings(project_dir, slug)
+        config = load_config(project_dir, slug, common.hermes_instances)
 
         if args.command == "run":
+            # The scenario engine's own settings load on every run, so a
+            # malformed file is a startup exit whether or not the scenario
+            # names a role.
+            scenario_settings = load_scenario_settings(project_dir, slug, common.hermes_instances)
             heads: dict[str, tuple[HeadIdentity, HeadAgentBackend]] = {}
             if close_words:
-                # The one scenario refusal that follows the configuration: the
-                # heads a close step names are the person's, and it comes
-                # before any runtime is built.
+                # The one scenario refusal that follows the settings: the
+                # heads a close step names come from the scenario engine's
+                # settings, and it comes before any runtime is built.
                 try:
-                    _check_close_words(resolved.path, close_words, config.heads)
+                    _check_close_words(
+                        resolved.path,
+                        close_words,
+                        scenario_settings.roles,
+                        scenario_settings_file(project_dir, slug),
+                    )
                 except ScenarioRefusal as e:
                     refuse(e)
                 for word in sorted({word for _, word in close_words}):
-                    identity = _head_identity(config.heads[word])
+                    identity = _head_identity(scenario_settings.roles[word]["head"])
                     heads[word] = (identity, HeadAgentBackend(identity))
 
-            def scenario_loop(p: Path, c: OrchestratorConfig) -> None:
+            def scenario_loop(p: Path, c: OrchestratorConfig, cm: CommonSettings) -> None:
                 # The heads a close step names are reached before any step runs.
                 _check_heads_reachable([identity for identity, _ in heads.values()])
                 # The run resolves its roadmap once, here inside the run, so a
@@ -730,18 +758,18 @@ def cli() -> None:
                 # A start with new values gets new deposits; a scenario that
                 # declares no arguments keeps today's place.
                 instance = "/".join(["instances", args.scenario, *arguments.values()]) if arguments else ""
-                inputs = _KindInputs(project_dir, config, relpath, template, heads, arguments, instance)
+                inputs = _KindInputs(project_dir, config, common, relpath, template, heads, arguments, instance)
                 kinds: dict[str, StepKindProtocol] = {
                     kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
                 }
                 run_scenario(scenario, kinds)
 
-            run = lambda: _run_lifecycle(project_dir, config, scenario_loop, "SCENARIO")
+            run = lambda: _run_lifecycle(project_dir, config, common, scenario_loop, "SCENARIO")
         elif args.command == "test":
-            run = lambda: run_test(project_dir, config)
+            run = lambda: run_test(project_dir, config, common)
         elif args.command == "implement":
-            run = lambda: run_implement(project_dir, config)
-        completed_normally = _run_outcome_chain(config, project_dir, run)
+            run = lambda: run_implement(project_dir, config, common)
+        completed_normally = _run_outcome_chain(common, project_dir, run)
     finally:
         if completion_path is not None:
             try:

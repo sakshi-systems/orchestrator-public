@@ -13,7 +13,6 @@ from orchestrator import git_runner
 from orchestrator import layout as layout_module
 from orchestrator import pipeline as pipeline_module
 from orchestrator import user_slug as user_slug_module
-from orchestrator.config import OrchestratorConfig
 from orchestrator.errors import HaltError, IterationCommitNotMadeError, IterationRefNotPushedError, PipelineStopError
 from orchestrator.iteration_ref import (
     make_iteration_commit,
@@ -25,7 +24,7 @@ from orchestrator.pipeline import IMPLEMENT_MODE
 from orchestrator.ports import Repository
 from orchestrator.repositories import find_run_tree
 from tests.conftest import git_in
-from tests.fakes import FakeAgentBackend
+from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 from orchestrator.implementer_result import WorkingTreeResult, ref_name_of
 
 
@@ -227,7 +226,7 @@ def _flow_at_implemented(tmp_path, monkeypatch):
     (project / ".ai-factory" / "plan-reviews").mkdir()
     (project / ".ai-factory" / "plan-reviews" / "01-slug-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
     (project / ".ai-factory" / "reviews").mkdir()
-    config = OrchestratorConfig(max_iterations=3, usage_threshold_5h=90, usage_threshold_weekly=95, enable_phase_sessions=False)
+    config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
     return project, plan, config, base
 
 
@@ -242,7 +241,7 @@ def test_a_halt_of_the_commit_leaves_implemented_recorded_and_calls_no_verify(tm
     with pytest.raises(IterationCommitNotMadeError):
         pipeline_module.process_task(
             project, _TaskStub(), 1, config, mode,
-            backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=_tree(project),
+            backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=_tree(project),
         )
 
     assert json.loads(plan.with_suffix(".json").read_text())["step"] == "implemented:1"
@@ -256,7 +255,7 @@ def test_a_resume_at_implemented_makes_the_commit_and_passes_the_state_to_verify
 
     pipeline_module.process_task(
         project, _TaskStub(), 1, config, mode,
-        backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=_tree(project),
+        backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=_tree(project),
     )
 
     (kind, *call) = verifier.calls[-1]
@@ -347,7 +346,7 @@ def test_a_push_halting_in_the_flow_leaves_implemented_recorded_and_runs_no_veri
     with pytest.raises(IterationRefNotPushedError):
         pipeline_module.process_task(
             project, _TaskStub(), 1, config, mode,
-            backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=_tree(project),
+            backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=_tree(project),
         )
 
     assert json.loads(plan.with_suffix(".json").read_text())["step"] == "implemented:1"
@@ -584,12 +583,12 @@ def test_a_task_that_stops_before_it_ends_leaves_its_refs(tmp_path, monkeypatch)
     mode = IMPLEMENT_MODE._replace(
         verify=IMPLEMENT_MODE.verify._replace(make_verifier=lambda reviewer, project_dir: _FailingVerifier()),
     )
-    config = OrchestratorConfig(max_iterations=1, usage_threshold_5h=90, usage_threshold_weekly=95, enable_phase_sessions=False)
+    config = orchestrator_config(max_iterations=1, plan_review_iterations=1, enable_phase_sessions=False)
 
     with pytest.raises(PipelineStopError):
         pipeline_module.process_task(
             project, _TaskStub(), 1, config, mode,
-            backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=_tree(project),
+            backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=_tree(project),
         )
 
     listed = git_in(project, "for-each-ref", "--format=%(refname)", "refs/orchestrator-iteration/")
@@ -853,11 +852,11 @@ def test_the_flow_makes_and_removes_the_iteration_s_state_in_each_repository(tmp
     mode = IMPLEMENT_MODE._replace(
         verify=IMPLEMENT_MODE.verify._replace(make_verifier=lambda reviewer, project_dir: verifier),
     )
-    config = OrchestratorConfig(max_iterations=3, usage_threshold_5h=90, usage_threshold_weekly=95, enable_phase_sessions=False)
+    config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
 
     pipeline_module.process_task(
         project, _TaskStub(), 1, config, mode,
-        backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=find_run_tree(project),
+        backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=find_run_tree(project),
     )
 
     states = verifier.states[-1]
@@ -893,7 +892,7 @@ def test_a_flow_with_git_index_file_outside_holds_the_implementer_s_file_in_the_
         mp.setenv("GIT_INDEX_FILE", str(outside))
         pipeline_module.process_task(
             project, _TaskStub(), 1, config, mode,
-            backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=_tree(project),
+            backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=_tree(project),
         )
 
     (state,) = verifier.calls[-1][-1]
@@ -1056,8 +1055,8 @@ def test_the_flow_halts_where_the_tree_grew_beyond_the_recorded_bases(tmp_path, 
     with pytest.raises(HaltError) as caught:
         pipeline_module.process_task(
             project, _TaskStub(), 1,
-            OrchestratorConfig(max_iterations=3, usage_threshold_5h=90, usage_threshold_weekly=95, enable_phase_sessions=False),
-            IMPLEMENT_MODE, backend=FakeAgentBackend(), implementer_result=WorkingTreeResult(), tree=tree,
+            orchestrator_config(max_iterations=3, enable_phase_sessions=False),
+            IMPLEMENT_MODE, backend=FakeAgentBackend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=tree,
         )
 
     lines = str(caught.value).splitlines()

@@ -36,7 +36,7 @@ from orchestrator.protocol import (
     _write_sessions,
 )
 from orchestrator.ports import AgentRole, IterationState, Repository, RoleSetting
-from tests.fakes import FakeAgentBackend
+from tests.fakes import FakeAgentBackend, shipped_agents
 
 _ITERATION = IterationState(repository=Repository(directory=Path("project"), folder=None), base="0" * 40, commit="1" * 40, ref="refs/orchestrator-iteration/01-slug")
 _ITERATIONS = (_ITERATION,)
@@ -1613,7 +1613,7 @@ _EXPECTED_POLICY = {
 
 @pytest.mark.parametrize("role", list(AgentRole))
 def test_claude_backend_policy_and_instruction_delivery(monkeypatch, role):
-    """Default settings and tools follow the role; only fresh sessions receive instructions."""
+    """Shipped settings and tools follow the role; only fresh sessions receive instructions."""
     seen: list[dict] = []
 
     def _recorder(**kwargs):
@@ -1624,8 +1624,8 @@ def test_claude_backend_policy_and_instruction_delivery(monkeypatch, role):
     monkeypatch.setattr(claude_cli, "_run_claude", _recorder)
     model, effort, tools = _EXPECTED_POLICY[role]
 
-    assert ClaudeAgentBackend().run(role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
-    assert ClaudeAgentBackend().run(role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
+    assert ClaudeAgentBackend(shipped_agents("claude")).run(role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
+    assert ClaudeAgentBackend(shipped_agents("claude")).run(role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
 
     fresh, resumed = seen
     assert fresh == dict(prompt="p", cwd="c", system_prompt="FULL", session_id=None,
@@ -1652,7 +1652,9 @@ def test_claude_backend_overrides_preserve_tools_and_instruction_delivery(monkey
 
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
     monkeypatch.setattr(claude_cli, "_run_claude", _recorder)
-    backend = ClaudeAgentBackend({role.value: override})
+    agents = shipped_agents("claude")
+    agents[role.value] = {**agents[role.value], **override}
+    backend = ClaudeAgentBackend(agents)
     model, effort, tools = _EXPECTED_POLICY[role]
     model = override.get("model", model)
     effort = override.get("effort", effort)
@@ -1675,23 +1677,32 @@ def test_claude_backend_overrides_preserve_tools_and_instruction_delivery(monkey
     assert fresh["allowed_tools"] is not resumed["allowed_tools"]
 
 
-@pytest.mark.parametrize("agents", [None, {}])
-def test_claude_backend_exposes_original_defaults(monkeypatch, agents):
+def test_claude_backend_exposes_the_shipped_block(monkeypatch):
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
     expected = {
         role: RoleSetting(model, effort)
         for role, (model, effort, _) in _EXPECTED_POLICY.items()
     }
 
-    assert ClaudeAgentBackend().role_settings == expected
-    assert ClaudeAgentBackend(agents).role_settings == expected
+    assert ClaudeAgentBackend(shipped_agents("claude")).role_settings == expected
+
+
+@pytest.mark.parametrize("role", list(AgentRole))
+def test_claude_backend_refuses_a_block_missing_a_role(monkeypatch, role):
+    monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
+    agents = shipped_agents("claude")
+    del agents[role.value]
+
+    with pytest.raises(KeyError):
+        ClaudeAgentBackend(agents)
 
 
 def test_claude_backend_settings_are_read_only_and_detached_from_input(monkeypatch):
     seen: list[dict] = []
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
     monkeypatch.setattr(claude_cli, "_run_claude", lambda **kw: seen.append(kw) or ("out", "sid"))
-    agents = {"implementer": {"model": "custom", "effort": "custom-effort"}}
+    agents = shipped_agents("claude")
+    agents["implementer"] = {"model": "custom", "effort": "custom-effort"}
     backend = ClaudeAgentBackend(agents)
     expected = {
         role: RoleSetting(model, effort)
@@ -1708,7 +1719,7 @@ def test_claude_backend_settings_are_read_only_and_detached_from_input(monkeypat
 
     agents["implementer"]["model"] = "later"
     agents["implementer"]["effort"] = "later-effort"
-    agents["planner"] = {"model": "later-planner"}
+    agents["planner"]["model"] = "later-planner"
     assert backend.role_settings == expected
     for role in AgentRole:
         backend.run(role=role, prompt="p", cwd="c", instructions="FULL")
@@ -1723,8 +1734,8 @@ def test_claude_backend_policy_does_not_depend_on_instruction_text(monkeypatch):
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
     monkeypatch.setattr(claude_cli, "_run_claude", lambda **kw: seen.append(kw) or ("out", "sid"))
 
-    ClaudeAgentBackend().run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="SAME")
-    ClaudeAgentBackend().run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="SAME")
+    ClaudeAgentBackend(shipped_agents("claude")).run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="SAME")
+    ClaudeAgentBackend(shipped_agents("claude")).run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="SAME")
 
     assert seen[0]["model"] != seen[1]["model"]
     assert seen[0]["allowed_tools"] != seen[1]["allowed_tools"]
@@ -1738,7 +1749,7 @@ def test_claude_backend_propagates_invocation_faults(monkeypatch):
     monkeypatch.setattr(claude_cli, "_run_claude", _boom)
 
     with pytest.raises(RateLimitError):
-        ClaudeAgentBackend().run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="I")
+        ClaudeAgentBackend(shipped_agents("claude")).run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="I")
 
 
 def test_claude_backend_preflight_resolves_only_when_unset(monkeypatch):
@@ -1752,11 +1763,11 @@ def test_claude_backend_preflight_resolves_only_when_unset(monkeypatch):
     resolves: list[int] = []
     monkeypatch.setattr(claude_cli, "_resolve_claude", lambda: resolves.append(1) or "/marker/bin/claude")
 
-    ClaudeAgentBackend()
+    ClaudeAgentBackend(shipped_agents("claude"))
     assert claude_cli._CLAUDE_BIN == "/marker/bin/claude"
     assert resolves == [1]
 
-    ClaudeAgentBackend()
+    ClaudeAgentBackend(shipped_agents("claude"))
     assert resolves == [1]
 
     def _missing():
@@ -1765,7 +1776,7 @@ def test_claude_backend_preflight_resolves_only_when_unset(monkeypatch):
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", None)
     monkeypatch.setattr(claude_cli, "_resolve_claude", _missing)
     with pytest.raises(FileNotFoundError):
-        ClaudeAgentBackend()
+        ClaudeAgentBackend(shipped_agents("claude"))
 
 
 def test_each_role_passes_the_exchange_its_artifact_gives(tmp_path):

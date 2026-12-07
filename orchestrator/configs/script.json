@@ -1,0 +1,21 @@
+{
+  "roadmap_path": "ROADMAP.md",
+  "runtime": "claude",
+  "roles": {},
+  "max_iterations": 3,
+  "plan_review_iterations": 3,
+  "planning": true,
+  "enable_phase_sessions": false,
+  "claude_agents": {
+    "planner": {"model": "opus", "effort": "high"},
+    "plan_reviewer": {"model": "opus", "effort": "high"},
+    "implementer": {"model": "sonnet", "effort": "high"},
+    "code_reviewer": {"model": "opus", "effort": "high"}
+  },
+  "codex_agents": {
+    "planner": {"model": "gpt-6.1-sol", "effort": "high"},
+    "plan_reviewer": {"model": "gpt-6.1-sol", "effort": "high"},
+    "implementer": {"model": "gpt-6.1-sol", "effort": "high"},
+    "code_reviewer": {"model": "gpt-6.1-sol", "effort": "high"}
+  }
+}

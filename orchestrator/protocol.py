@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifact_layout import sidecar_path
-from .config import AGENT_RUNTIMES
+from .common_settings import AGENT_RUNTIMES
 from .errors import EmptyAnswerError, HaltError
 from .ports import AgentRole
 

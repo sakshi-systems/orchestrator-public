@@ -1,0 +1,8 @@
+{
+  "roles": {
+    "planner": {"runtime": "claude", "model": "opus", "effort": "high"},
+    "plan-reviewer": {"runtime": "claude", "model": "opus", "effort": "high"},
+    "implementer": {"runtime": "claude", "model": "sonnet", "effort": "high"},
+    "code-reviewer": {"runtime": "claude", "model": "opus", "effort": "high"}
+  }
+}

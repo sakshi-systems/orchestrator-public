@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .claude_cli import _run_usage_probe
 from .codex_cli import _read_rate_limits
-from .config import OrchestratorConfig
+from .common_settings import CommonSettings
 from .errors import HaltError
 
 SESSION_PATTERN = r"Current session:\s+(\d+(?:\.\d+)?)%"
@@ -20,7 +20,7 @@ def _is_quota_number(value: object) -> bool:
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
-def _check_codex_usage_limits(config: OrchestratorConfig, project_dir: Path) -> None:
+def _check_codex_usage_limits(common: CommonSettings, project_dir: Path) -> None:
     """Check each supported observed Codex account window before a task."""
     unavailable = "  [usage check: Codex quota precheck unavailable; continuing without quota protection]"
     try:
@@ -50,9 +50,9 @@ def _check_codex_usage_limits(config: OrchestratorConfig, project_dir: Path) -> 
             if not _is_quota_number(duration):
                 continue
             if duration == 300:
-                observations.append(("five-hour", percentage, config.usage_threshold_5h))
+                observations.append(("five-hour", percentage, common.usage_threshold_5h))
             elif duration == 10080:
-                observations.append(("weekly", percentage, config.usage_threshold_weekly))
+                observations.append(("weekly", percentage, common.usage_threshold_weekly))
 
     if not observations:
         print(unavailable)
@@ -74,7 +74,7 @@ def _parse_pct(text: str, pattern: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def _check_usage_limits(config: OrchestratorConfig) -> None:
+def _check_usage_limits(common: CommonSettings) -> None:
     """Run `claude /usage`, log current usage, and stop if either threshold is breached."""
     try:
         output = _run_usage_probe()
@@ -96,8 +96,8 @@ def _check_usage_limits(config: OrchestratorConfig) -> None:
         print("  [usage check: could not parse output, continuing]")
         return
 
-    session_threshold = config.usage_threshold_5h
-    weekly_threshold = config.usage_threshold_weekly
+    session_threshold = common.usage_threshold_5h
+    weekly_threshold = common.usage_threshold_weekly
 
     if session_pct is not None and session_pct >= session_threshold:
         raise HaltError(

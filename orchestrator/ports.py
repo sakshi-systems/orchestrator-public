@@ -24,21 +24,12 @@ class RoleSetting(NamedTuple):
     effort: str
 
 
-def resolve_role_settings(
-    agents: Mapping[str, Mapping[str, str]] | None,
-    defaults: Mapping[AgentRole, RoleSetting],
-) -> dict[AgentRole, RoleSetting]:
-    """Resolve an already validated block field by field, in role order."""
-    block = agents if agents is not None else {}
-    resolved = {}
-    for role in AgentRole:
-        settings = block.get(role.value, {})
-        default = defaults[role]
-        resolved[role] = RoleSetting(
-            model=settings.get("model", default.model),
-            effort=settings.get("effort", default.effort),
-        )
-    return resolved
+def resolve_role_settings(agents: Mapping[str, Mapping[str, str]]) -> dict[AgentRole, RoleSetting]:
+    """Resolve a complete, already validated block, in role order."""
+    return {
+        role: RoleSetting(model=agents[role.value]["model"], effort=agents[role.value]["effort"])
+        for role in AgentRole
+    }
 
 
 class AgentBackendProtocol(Protocol):

@@ -35,14 +35,6 @@ RETRY_DELAY = 30  # seconds
 _CALLER_IDENTITY_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID")
 
 
-_ROLE_DEFAULTS: dict[AgentRole, RoleSetting] = {
-    AgentRole.PLANNER: RoleSetting("gpt-6.1-sol", "high"),
-    AgentRole.PLAN_REVIEWER: RoleSetting("gpt-6.1-sol", "high"),
-    AgentRole.IMPLEMENTER: RoleSetting("gpt-6.1-sol", "high"),
-    AgentRole.CODE_REVIEWER: RoleSetting("gpt-6.1-sol", "high"),
-}
-
-
 def _resolve_codex() -> str:
     """Return the path to the codex CLI, or raise if it is not on PATH."""
     path = shutil.which("codex")
@@ -521,9 +513,9 @@ class CodexAgentBackend:
     invoking a model.
     """
 
-    def __init__(self, agents: Mapping[str, Mapping[str, str]] | None = None) -> None:
+    def __init__(self, agents: Mapping[str, Mapping[str, str]]) -> None:
         self._bin = _resolve_codex()
-        self._role_settings = MappingProxyType(resolve_role_settings(agents, _ROLE_DEFAULTS))
+        self._role_settings = MappingProxyType(resolve_role_settings(agents))
 
     @property
     def role_settings(self) -> Mapping[AgentRole, RoleSetting]:

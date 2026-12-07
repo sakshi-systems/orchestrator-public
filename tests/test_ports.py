@@ -1,4 +1,4 @@
-"""Field-level role settings resolution without native runtime dependencies."""
+"""Role settings resolution from a complete block, without native runtime dependencies."""
 
 from copy import deepcopy
 
@@ -8,74 +8,49 @@ from orchestrator.ports import AgentRole, RoleSetting, resolve_role_settings
 
 
 @pytest.fixture
-def defaults():
+def block():
     return {
-        AgentRole.PLANNER: RoleSetting("plan-model", "plan-effort"),
-        AgentRole.PLAN_REVIEWER: RoleSetting("review-model", "review-effort"),
-        AgentRole.IMPLEMENTER: RoleSetting("implement-model", "implement-effort"),
-        AgentRole.CODE_REVIEWER: RoleSetting("code-model", "code-effort"),
+        "plan_reviewer": {"model": "review-model", "effort": "review-effort"},
+        "implementer": {"model": "implement-model", "effort": "implement-effort"},
+        "planner": {"model": " plan-model ", "effort": " plan-effort "},
+        "code_reviewer": {"model": "code-model", "effort": "code-effort"},
     }
 
 
-@pytest.mark.parametrize("agents", [None, {}, {"plan_reviewer": {}}])
-def test_resolve_role_settings_keeps_defaults_for_absent_fields(defaults, agents):
-    assert resolve_role_settings(agents, defaults) == defaults
+_RESOLVED = {
+    AgentRole.PLANNER: RoleSetting(" plan-model ", " plan-effort "),
+    AgentRole.PLAN_REVIEWER: RoleSetting("review-model", "review-effort"),
+    AgentRole.IMPLEMENTER: RoleSetting("implement-model", "implement-effort"),
+    AgentRole.CODE_REVIEWER: RoleSetting("code-model", "code-effort"),
+}
 
 
-@pytest.mark.parametrize("role", list(AgentRole))
-@pytest.mark.parametrize(
-    "override",
-    [
-        {"model": " custom-model "},
-        {"effort": " custom-effort "},
-        {"model": " custom-model ", "effort": " custom-effort "},
-    ],
-)
-def test_resolve_role_settings_overrides_fields_independently(defaults, role, override):
-    expected = dict(defaults)
-    expected[role] = RoleSetting(
-        override.get("model", defaults[role].model),
-        override.get("effort", defaults[role].effort),
-    )
-
-    assert resolve_role_settings({role.value: override}, defaults) == expected
-
-
-def test_resolve_role_settings_returns_enum_order_independent_of_inputs(defaults):
-    agents = {
-        "plan_reviewer": {"model": "custom-review"},
-        "implementer": {"effort": "custom-implement"},
-        "planner": {"model": "custom-plan", "effort": "custom-plan-effort"},
-        "code_reviewer": {"model": "custom-code"},
-    }
-
-    resolved = resolve_role_settings(agents, defaults)
+def test_resolve_role_settings_returns_enum_order_independent_of_inputs(block):
+    resolved = resolve_role_settings(block)
 
     assert list(resolved) == list(AgentRole)
-    assert resolved == {
-        AgentRole.PLANNER: RoleSetting("custom-plan", "custom-plan-effort"),
-        AgentRole.PLAN_REVIEWER: RoleSetting("custom-review", "review-effort"),
-        AgentRole.IMPLEMENTER: RoleSetting("implement-model", "custom-implement"),
-        AgentRole.CODE_REVIEWER: RoleSetting("custom-code", "code-effort"),
-    }
+    assert resolved == _RESOLVED
 
 
-def test_resolve_role_settings_preserves_inputs_and_returns_independent_results(defaults):
-    agents = {"implementer": {"model": "custom"}, "plan_reviewer": {}}
-    original_agents = deepcopy(agents)
-    original_defaults = dict(defaults)
-    expected = {**defaults, AgentRole.IMPLEMENTER: RoleSetting("custom", "implement-effort")}
+def test_resolve_role_settings_preserves_inputs_and_returns_independent_results(block):
+    original = deepcopy(block)
 
-    first = resolve_role_settings(agents, defaults)
-    second = resolve_role_settings(agents, defaults)
+    first = resolve_role_settings(block)
+    second = resolve_role_settings(block)
 
-    assert agents == original_agents
-    assert defaults == original_defaults
-    assert first == second == expected
+    assert block == original
+    assert first == second == _RESOLVED
     assert first is not second
 
     first[AgentRole.IMPLEMENTER] = RoleSetting("other", "other")
-    assert second == expected
-    agents["implementer"]["model"] = "later"
-    defaults[AgentRole.PLAN_REVIEWER] = RoleSetting("later", "later")
-    assert second == expected
+    assert second == _RESOLVED
+    block["implementer"]["model"] = "later"
+    assert second == _RESOLVED
+
+
+@pytest.mark.parametrize("role", list(AgentRole))
+def test_resolve_role_settings_refuses_a_block_missing_a_role(block, role):
+    del block[role.value]
+
+    with pytest.raises(KeyError):
+        resolve_role_settings(block)

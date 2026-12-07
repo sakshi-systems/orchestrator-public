@@ -1,11 +1,38 @@
-"""Test doubles for the agent-runtime port: no LLM and no native CLI ever runs."""
+"""Test doubles for the agent-runtime port, where no LLM and no native CLI ever runs, and the settings tests start from."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable
 
+from orchestrator.common_settings import CommonSettings, shipped_config
+from orchestrator.config import OrchestratorConfig
 from orchestrator.ports import AgentRole, RoleSetting
+from orchestrator.scenario_settings import ScenarioSettings
+
+
+def common_settings(**overrides) -> CommonSettings:
+    """The common settings of a machine with no base, with the fields the test names replaced."""
+    values = shipped_config("common")
+    for key in ("usage_threshold_5h", "usage_threshold_weekly"):
+        values[key] = float(values[key])
+    values.update(overrides)
+    return CommonSettings(**values)
+
+
+def orchestrator_config(**overrides) -> OrchestratorConfig:
+    """The script engine's settings of a person with no file, with the fields the test names replaced."""
+    return OrchestratorConfig(**{**shipped_config("script"), **overrides})
+
+
+def scenario_settings(roles: dict | None = None) -> ScenarioSettings:
+    """The scenario engine's settings of a person with no file, with the roles the test names replaced by name."""
+    return ScenarioSettings(roles={**shipped_config("scenario")["roles"], **(roles or {})})
+
+
+def shipped_agents(runtime: str) -> dict:
+    """The shipped model and effort block of one runtime, `claude` or `codex`, a fresh copy on every call."""
+    return shipped_config("script")[f"{runtime}_agents"]
 
 
 @dataclass

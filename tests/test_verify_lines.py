@@ -12,7 +12,7 @@ from orchestrator.errors import PipelineStopError
 from orchestrator.implementer_result import WorkingTreeResult
 from orchestrator.pipeline import IMPLEMENT_MODE, TEST_MODE, process_task
 from orchestrator.ports import AgentRole, Repository
-from tests.fakes import FakeAgentBackend
+from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 
 SLUG = "slug"
 PLAN_NAME = f"01-{SLUG}.md"
@@ -66,8 +66,7 @@ def _neutralize(monkeypatch, *, commit) -> None:
 
 
 def _config() -> OrchestratorConfig:
-    return OrchestratorConfig(max_iterations=3, usage_threshold_5h=90, usage_threshold_weekly=95,
-                              enable_phase_sessions=False)
+    return orchestrator_config(max_iterations=3, enable_phase_sessions=False)
 
 
 def _run_backend(*, review_text: str = "REVIEW_PASS", test_command: str = "true",
@@ -99,7 +98,7 @@ def test_review_pass_line_names_the_review_file(tmp_path, monkeypatch, capsys):
     project, _outside = _project(tmp_path)
 
     process_task(project, _TaskStub(), 1, _config(), IMPLEMENT_MODE,
-                 backend=_run_backend(implement=project / "implemented.txt"), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
+                 backend=_run_backend(implement=project / "implemented.txt"), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
     lines = capsys.readouterr().out.splitlines()
 
     review = project / ".ai-factory" / "reviews" / "01-slug-review-1.md"
@@ -112,7 +111,7 @@ def test_test_run_pass_line_names_the_test_output_file(tmp_path, monkeypatch, ca
     project, outside = _project(tmp_path)
     (outside / "ROADMAP_TESTS.md").write_text("# Work\n\n- [ ] **Some task** — Some description\n")
 
-    process_task(project, _TaskStub(), 1, _config(), TEST_MODE, backend=_run_backend(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
+    process_task(project, _TaskStub(), 1, _config(), TEST_MODE, backend=_run_backend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
     lines = capsys.readouterr().out.splitlines()
 
     test_output = project / ".ai-factory" / "test-runs" / "01-slug-test-1.txt"
@@ -127,7 +126,7 @@ def test_review_fail_line_names_the_review_file(tmp_path, monkeypatch, capsys):
     with pytest.raises(PipelineStopError):
         process_task(project, _TaskStub(), 1, _config(), IMPLEMENT_MODE,
                      backend=_run_backend(review_text="Actual findings.", implement=project / "implemented.txt"),
-                     implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
+                     alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
     lines = capsys.readouterr().out.splitlines()
 
     review = project / ".ai-factory" / "reviews" / "01-slug-review-1.md"
@@ -142,7 +141,7 @@ def test_test_run_fail_line_names_the_test_output_file(tmp_path, monkeypatch, ca
 
     with pytest.raises(PipelineStopError):
         process_task(project, _TaskStub(), 1, _config(), TEST_MODE,
-                     backend=_run_backend(test_command="exit 1"), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
+                     backend=_run_backend(test_command="exit 1"), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
     lines = capsys.readouterr().out.splitlines()
 
     test_output = project / ".ai-factory" / "test-runs" / "01-slug-test-1.txt"

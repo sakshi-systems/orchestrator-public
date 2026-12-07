@@ -355,13 +355,6 @@ def _run_claude(
     raise RuntimeError("All retry attempts exhausted")
 
 
-_ROLE_DEFAULTS: dict[AgentRole, RoleSetting] = {
-    AgentRole.PLANNER: RoleSetting("opus", "high"),
-    AgentRole.PLAN_REVIEWER: RoleSetting("opus", "high"),
-    AgentRole.IMPLEMENTER: RoleSetting("sonnet", "high"),
-    AgentRole.CODE_REVIEWER: RoleSetting("opus", "high"),
-}
-
 _ROLE_TOOLS: dict[AgentRole, tuple[str, ...]] = {
     AgentRole.PLANNER: ("Read", "Write", "Glob", "Grep", "Bash"),
     AgentRole.PLAN_REVIEWER: ("Read", "Write", "Glob", "Grep", "Bash"),
@@ -379,11 +372,11 @@ class ClaudeAgentBackend:
     is available, without invoking it.
     """
 
-    def __init__(self, agents: Mapping[str, Mapping[str, str]] | None = None) -> None:
+    def __init__(self, agents: Mapping[str, Mapping[str, str]]) -> None:
         global _CLAUDE_BIN
         if _CLAUDE_BIN is None:
             _CLAUDE_BIN = _resolve_claude()
-        self._role_settings = MappingProxyType(resolve_role_settings(agents, _ROLE_DEFAULTS))
+        self._role_settings = MappingProxyType(resolve_role_settings(agents))
 
     @property
     def role_settings(self) -> Mapping[AgentRole, RoleSetting]:

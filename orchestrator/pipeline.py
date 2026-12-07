@@ -28,10 +28,10 @@ from .exchange import remove_task
 from .git_runner import run_git_sync
 from .implementer_result import ref_name_of
 from .iteration_ref import make_iteration_commit, push_iteration_ref, remove_iteration_refs
-from .notify import Outcome, report
+from .notify import NotificationSettingsProtocol, Outcome, report
 from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, IterationState, PlannerProtocol, Repository, VerifyKind
 from .protocol import _read_artifact, _read_sessions, _write_session, _write_sessions
-from .resume import _attempt_budget, _check_attempt, _detect_step, _interpret_step, _validate_sidecar_step, plan_review_budget
+from .resume import _attempt_budget, _check_attempt, _detect_step, _interpret_step, _validate_sidecar_step
 from .roadmap import mark_done, parse_roadmap
 from .runtime import _run_summary
 from . import state
@@ -160,7 +160,7 @@ def _record_planning(plan_path: Path, runtimes: dict[str, dict[str, str]], attem
     _write_sessions(plan_path, updates)
 
 
-def process_task(project_dir: Path, task, task_index: int, config: OrchestratorConfig, mode: Mode = IMPLEMENT_MODE, phase_session_id: str | None = None, *, backend: AgentBackendProtocol, implementer_result: ImplementerResultProtocol, tree: tuple[Repository, ...]) -> str | None:
+def process_task(project_dir: Path, task, task_index: int, config: OrchestratorConfig, mode: Mode = IMPLEMENT_MODE, phase_session_id: str | None = None, *, backend: AgentBackendProtocol, implementer_result: ImplementerResultProtocol, tree: tuple[Repository, ...], alerts: NotificationSettingsProtocol) -> str | None:
     """Plan → implement → verify loop for a single task (verify = review, or a real test run in test mode)."""
     max_iterations = config.max_iterations
     runtimes = role_runtimes(config.runtime, config.roles, mode.roles)
@@ -268,7 +268,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
 
     # Step 1.5: Iterative plan review
     if step in ("plan", "plan_review"):
-        budget = plan_review_budget(max_iterations, config.plan_review_iterations)
+        budget = config.plan_review_iterations
         for attempt in range(counter, budget + 1):
             print(f"\n>>> REVIEWING PLAN (attempt {attempt})...")
             plan_reviewer = PlanReviewer(project_dir, backend)
@@ -352,7 +352,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     _git_commit(tree, task.title)
     remove_iteration_refs(project_dir, tree, plan_path)
     remove_task(project_dir, plan_path)  # a sweep of the files of a call that never got its answer
-    report(config, Outcome.TASK_DONE, project_dir.name, task.title, _run_summary())
+    report(alerts, Outcome.TASK_DONE, project_dir.name, task.title, _run_summary())
 
     mins, secs = divmod(elapsed, 60)
     print(f">>> Task done [{mins}m {secs}s]")
@@ -362,6 +362,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
 def _run_dynamic_loop(
     project_dir: Path, roadmap_path: Path, config: OrchestratorConfig, process_fn, mode: Mode, *,
     usage_check: Callable[[], None], closure_owed: Callable[[], bool] | None = None,
+    alerts: NotificationSettingsProtocol,
 ) -> str | None:
     """Dynamically re-scan the roadmap before each task, always running the first unchecked one.
 
@@ -384,7 +385,7 @@ def _run_dynamic_loop(
         if not state.stop_requested:
             state.queue_exhausted = True
             if closure_owed is not None:
-                report(config, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
+                report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
         print("All tasks are done!")
         return NO_TASK
     if result.breakpoint_hit:
@@ -405,7 +406,7 @@ def _run_dynamic_loop(
         if not pending:
             if not state.stop_requested:
                 state.queue_exhausted = True
-            report(config, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
+            report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
             return NO_TASK
 
         task = pending[0]
@@ -430,5 +431,5 @@ def _run_dynamic_loop(
 
     if state.stop_requested:
         print("\n>>> Stop requested — halting.")
-        report(config, Outcome.MANUAL_STOP, project_dir.name, None, _run_summary())
+        report(alerts, Outcome.MANUAL_STOP, project_dir.name, None, _run_summary())
     return None
