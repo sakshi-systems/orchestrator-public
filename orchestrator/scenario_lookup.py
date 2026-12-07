@@ -3,11 +3,10 @@
 A name is looked up in the project's `.ai-factory/scenarios/` first and then
 among the scenarios the orchestrator ships; the result says whether the
 project's file shadows a shipped one. A name that is not a single path
-component, or that matches no file, is refused through ScenarioRefusal, as is
-a `--roadmap` value that is not a single path component. The `--arg` values
-are checked the same way, each against the names the scenario declares. The
-behaviour is docs/features/scenario-engine.md; the values live in
-docs/reference/scenario-engine.md.
+component, or that matches no file, is refused through ScenarioRefusal. The
+`--arg` values are checked the same way, each against the names the scenario
+declares. The behaviour is docs/features/scenario-engine.md; the values live
+in docs/reference/scenario-engine.md.
 
 The closure template is found the same way, the project's own copy in
 `.ai-factory/scenarios/templates/` before the shipped one, and filled over the
@@ -63,18 +62,6 @@ def _is_single_component(name: str) -> bool:
     if os.altsep:
         separators.add(os.altsep)
     return not any(sep in name for sep in separators)
-
-
-def check_roadmap_value(value: str) -> None:
-    """Refuse a `--roadmap` value that is not one path component.
-
-    The empty string is refused too. Whether the value names a roadmap that
-    exists is the run's own halt, not this refusal.
-    """
-    if not _is_single_component(value):
-        raise ScenarioRefusal(
-            f"The roadmap value is refused: {value!r}: not a single path component"
-        )
 
 
 def check_arguments(

@@ -27,7 +27,7 @@ from .claude_cli import ClaudeAgentBackend
 from .codex_cli import CodexAgentBackend
 from .closure import DONE, CloseStep
 from .config import OrchestratorConfig, load_config, role_runtimes
-from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal
+from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, UsageRefusal
 from .exchange import answer_command
 from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
@@ -47,9 +47,10 @@ from .pipeline import CLOSURE_OWED, IMPLEMENT_MODE, NO_TASK, TEST_MODE, Mode, _a
 from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, Repository, StepKindProtocol
 from .repositories import find_run_tree
 from .resume import plan_review_budget
+from .roadmap import validate_roadmap_path
 from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_scenario, refusal
-from .scenario_lookup import check_arguments, check_roadmap_value, check_template, resolve_scenario, resolve_template
+from .scenario_lookup import check_arguments, check_template, resolve_scenario, resolve_template
 from .scenario_run import run_scenario
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
 from .usage import _check_codex_usage_limits, _check_usage_limits
@@ -198,11 +199,14 @@ def _make_runtime(config: OrchestratorConfig, project_dir: Path, roles: tuple[Ag
 
 
 def _test_loop(project_dir: Path, config: OrchestratorConfig, roadmap_relpath: str | None = None) -> str | None:
-    """Write tests for all pending tasks from the roadmap's test sibling.
+    """Write tests for all pending tasks of the test roadmap.
 
-    `roadmap_relpath` is the main roadmap's path; the test roadmap is its sibling."""
-    main_relpath = roadmap_relpath or _resolve_roadmap_relpath(config, project_dir)
-    relpath = _tests_sibling(main_relpath)
+    A given `roadmap_relpath` is the test roadmap and is walked as it is; with none,
+    the test roadmap is the sibling of the script engine's `roadmap_path`."""
+    if roadmap_relpath is None:
+        relpath = _tests_sibling(_resolve_roadmap_relpath(config, project_dir))
+    else:
+        relpath = roadmap_relpath
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.exists():
         print(f"ERROR: No roadmap found at {roadmap_path}")
@@ -548,10 +552,10 @@ def _run_settings_slug(project_dir: Path) -> str | None:
 
 
 def _refuse_usage(message: str) -> NoReturn:
-    """Answer a malformed invocation of a command over a run's data the way
-    the command refuses: one line on standard error, status 1 — never
-    argparse's usage block."""
-    raise RunDataRefusal(message)
+    """Answer a usage error raised by any command's parser the way the
+    commands refuse: one line on standard error, status 1 — never argparse's
+    usage block."""
+    raise UsageRefusal(message)
 
 
 def cli() -> None:
@@ -565,12 +569,13 @@ def cli() -> None:
         ("run", "Run a declared scenario of steps"),
     ]:
         p = subparsers.add_parser(cmd, help=help_text)
+        p.error = _refuse_usage
         if cmd == "run":
             p.add_argument("scenario", help="The scenario's name")
             p.add_argument(
                 "--roadmap",
-                help="The roadmap the run takes: my, or a slug for roadmaps/<slug>.md; "
-                "the run settings' roadmap_path when absent",
+                required=True,
+                help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md",
             )
             p.add_argument(
                 "--arg",
@@ -579,49 +584,51 @@ def cli() -> None:
                 metavar="NAME=VALUE",
                 help="The value of an argument the scenario declares; given once for each declared name",
             )
-        p.add_argument("project_dir", nargs="?", default=".", help="Path to the project directory")
+        p.add_argument("project_dir", help="Path to the project directory")
         p.add_argument("--completion-file", help="External path for terminal completion proof")
         p.add_argument("--invocation-id", help="Canonical UUID correlated with completion proof")
 
-    # A malformed invocation of a command over a run's data is refused like
-    # any other refusal: one line, status 1 — the run's own commands keep
-    # argparse's usage error.
+    # A usage error a subcommand's own parser raises — a missing or
+    # malformed argument — is refused like any other refusal: one line,
+    # status 1. Leftover arguments are answered after parsing, below.
     show_parser = subparsers.add_parser("show", help="Show what the orchestrator holds for a task or a phase, as JSON")
     show_parser.error = _refuse_usage
-    show_parser.add_argument("--project-dir", help="Path to the project directory")
-    show_parser.add_argument("--roadmap", required=True, help="my, or the roadmap's path relative to .ai-factory")
+    show_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
+    show_parser.add_argument("--roadmap", required=True, help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md")
     show_parser.add_argument("task", nargs="?", help=_TASK_HELP)
     show_parser.add_argument("--phase", help="The phase's number")
 
     rollback_parser = subparsers.add_parser("rollback", help="Take a task back to a position show listed for it")
     rollback_parser.error = _refuse_usage
-    rollback_parser.add_argument("--project-dir", help="Path to the project directory")
-    rollback_parser.add_argument("--roadmap", required=True, help="my, or the roadmap's path relative to .ai-factory")
+    rollback_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
+    rollback_parser.add_argument("--roadmap", required=True, help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md")
     rollback_parser.add_argument("task", help=_TASK_HELP)
     rollback_parser.add_argument("position", help="The position show lists for the task")
 
     sweep_parser = subparsers.add_parser("sweep", help="Remove the run's artifacts of a phase whose every task is done")
     sweep_parser.error = _refuse_usage
-    sweep_parser.add_argument("--project-dir", help="Path to the project directory")
-    sweep_parser.add_argument("--roadmap", required=True, help="my, or the roadmap's path relative to .ai-factory")
+    sweep_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
+    sweep_parser.add_argument("--roadmap", required=True, help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md")
     sweep_parser.add_argument("--phase", help="The phase's number")
 
     dispose_parser = subparsers.add_parser("dispose", help="Record the dispositions of a closure's deposit read from standard input")
     dispose_parser.error = _refuse_usage
-    dispose_parser.add_argument("--project-dir", help="Path to the project directory")
+    dispose_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
 
     try:
         args, extras = parser.parse_known_args()
-    except RunDataRefusal as e:
+    except UsageRefusal as e:
         refuse(e)
     if extras:
         # What parse_args says here for the run's own commands, kept as it
         # was; a command over a run's data refuses the same leftovers as
         # one line with status 1.
         if args.command in ("show", "rollback", "sweep", "dispose"):
-            refuse(RunDataRefusal(f"unrecognized arguments: {' '.join(extras)}"))
+            refuse(UsageRefusal(f"unrecognized arguments: {' '.join(extras)}"))
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
-    project_dir = Path(args.project_dir).resolve() if hasattr(args, "project_dir") and args.project_dir else Path(".").resolve()
+    if args.command is None:
+        refuse(UsageRefusal("A command is required: " + ", ".join(subparsers.choices)))
+    project_dir = Path(args.project_dir).resolve()
 
     completion_file = getattr(args, "completion_file", None)
     invocation_id = getattr(args, "invocation_id", None)
@@ -685,8 +692,10 @@ def cli() -> None:
                 if close_words:
                     template = resolve_template(project_dir)
                     check_template(template, scenario.arguments)
-                if args.roadmap is not None:
-                    check_roadmap_value(args.roadmap)
+                try:
+                    roadmap = validate_roadmap_path(args.roadmap, None)
+                except SystemExit as e:
+                    refuse(e)
             except ScenarioRefusal as e:
                 refuse(e)
             if resolved.shadows:
@@ -712,9 +721,9 @@ def cli() -> None:
                 _check_heads_reachable([identity for identity, _ in heads.values()])
                 # The run resolves its roadmap once, here inside the run, so a
                 # halt it raises ends like any other halt of the run; the walk
-                # steps and the close step all work on this one value. The
-                # --roadmap option chooses it, and roadmap_path where absent.
-                relpath = _resolve_run_roadmap_relpath(config, project_dir, args.roadmap)
+                # steps and the close step all work on this one value, the
+                # path --roadmap names.
+                relpath = _resolve_run_roadmap_relpath(project_dir, roadmap)
                 # One callable per kind the scenario holds, built from the
                 # kinds' records: a scenario with no close step builds no close
                 # callable.
@@ -730,7 +739,7 @@ def cli() -> None:
             run = lambda: _run_lifecycle(project_dir, config, scenario_loop, "SCENARIO")
         elif args.command == "test":
             run = lambda: run_test(project_dir, config)
-        else:
+        elif args.command == "implement":
             run = lambda: run_implement(project_dir, config)
         completed_normally = _run_outcome_chain(config, project_dir, run)
     finally:

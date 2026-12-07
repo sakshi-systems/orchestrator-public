@@ -127,7 +127,9 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     return project
 
 
-def _rollback(root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md") -> subprocess.CompletedProcess[bytes]:
+def _rollback(
+    root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md", cwd: Path = REPO,
+) -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, with the machine's base the tree
     carries and git's configuration files silenced, so the command reads no
     config of the machine it runs on. The required `--roadmap` is given as
@@ -138,7 +140,7 @@ def _rollback(root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md") -
     environment["ORCHESTRATOR_CONFIG"] = str(root / "base.json")
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.main", "rollback", *arguments],
-        cwd=REPO, env=environment, capture_output=True,
+        cwd=cwd, env=environment, capture_output=True,
     )
 
 
@@ -283,7 +285,7 @@ def test_plan_review_leaves_the_plan_and_the_tree_and_rewrites_the_record(tmp_pa
     project = _project(tmp_path)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "plan-review")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 2,\n  "position": "plan-review"\n}\n'
+    assert result.stdout == b'{\n  "version": 3,\n  "position": "plan-review"\n}\n'
     record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
     assert record == {
         "runtime": RECORD_ON["runtime"],
@@ -306,7 +308,7 @@ def test_verify_keeps_the_plan_reviews_and_the_implementer_s_session(tmp_path):
     project = _project(tmp_path)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "verify")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 2,\n  "position": "verify"\n}\n'
+    assert result.stdout == b'{\n  "version": 3,\n  "position": "verify"\n}\n'
     record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
     # The full record: the implementer's session stays, the code reviewer's —
     # its reviews discarded — and the escalation go.
@@ -331,7 +333,7 @@ def test_implement_returns_the_planning_off_record_to_planning(tmp_path):
     project = _project(tmp_path, record=RECORD_OFF)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "implement")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 2,\n  "position": "implement"\n}\n'
+    assert result.stdout == b'{\n  "version": 3,\n  "position": "implement"\n}\n'
     record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
     assert record == {
         "runtime": RECORD_OFF["runtime"],
@@ -362,7 +364,7 @@ def test_start_leaves_a_tracked_change_an_untracked_file_and_an_ignored_file_as_
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 2,\n  "position": "start"\n}\n'
+    assert result.stdout == b'{\n  "version": 3,\n  "position": "start"\n}\n'
     # A tracked change, an untracked file and an ignored file stand as they
     # were, byte for byte — the staged addition and the attempt's work in a
     # new directory no less.
@@ -403,7 +405,7 @@ def test_a_ref_removal_warning_never_reaches_the_command_s_standard_output(tmp_p
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 2,\n  "position": "start"\n}\n'
+    assert result.stdout == b'{\n  "version": 3,\n  "position": "start"\n}\n'
     assert "could not be removed, continuing anyway" in result.stderr.decode("utf-8")
     # The rollback finished: the group is gone however the remote answered.
     assert _factory_files(project) == {"ROADMAP.md"}
@@ -556,4 +558,28 @@ def test_a_missing_roadmap_option_refuses_and_changes_nothing(tmp_path):
     stderr = result.stderr.decode("utf-8")
     assert len(stderr.splitlines()) == 1
     assert "--roadmap" in stderr
+    assert _state_of(project) == before
+
+
+def test_the_my_roadmap_value_refuses_and_changes_nothing(tmp_path):
+    project = _project(tmp_path)
+    before = _state_of(project)
+    result = _rollback(project.parent, "--project-dir", str(project), "1.1", "start", roadmap="my")
+    assert result.returncode == 1
+    assert result.stdout == b""
+    assert result.stderr == (
+        "Invalid '--roadmap' value: 'my' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)\n"
+    ).encode("utf-8")
+    assert _state_of(project) == before
+
+
+def test_a_missing_project_dir_option_refuses_and_changes_nothing(tmp_path):
+    project = _project(tmp_path)
+    before = _state_of(project)
+    result = _rollback(project.parent, "1.1", "start", cwd=project)
+    assert result.returncode == 1
+    assert result.stdout == b""
+    stderr = result.stderr.decode("utf-8")
+    assert len(stderr.splitlines()) == 1
+    assert "--project-dir" in stderr
     assert _state_of(project) == before

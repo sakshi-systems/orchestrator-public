@@ -176,14 +176,53 @@ def test_load_config_roadmap_path_passes_through(tmp_path, monkeypatch):
     assert config.roadmap_path == "roadmaps/alice.md"
 
 
-def test_load_config_roadmap_path_my_passes_through(tmp_path, monkeypatch):
-    """Should pass the literal 'my' value through verbatim (resolution happens elsewhere)."""
+def test_load_config_roadmap_path_my_is_refused(tmp_path, monkeypatch):
+    """Should refuse the literal 'my', which is no roadmap of the set."""
     _write_config(tmp_path, monkeypatch)
     project_dir = tmp_path / "project"
     project_dir.mkdir()
-    _write_run_settings(project_dir, "alice", {"roadmap_path": "my"})
+    settings_path = _write_run_settings(project_dir, "alice", {"roadmap_path": "my"})
+    with pytest.raises(SystemExit) as exc:
+        load_config(project_dir, "alice")
+    assert str(exc.value) == (
+        f"Invalid 'roadmap_path' in {settings_path}: 'my' (must be ROADMAP.md or roadmaps/<name>.md)"
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "ROADMAP_TESTS.md",
+        "./ROADMAP_TESTS.md",
+        "roadmaps/alice-tests.md",
+        "roadmaps/a/b.md",
+        "alice.md",
+        False,
+        5,
+    ],
+)
+def test_load_config_roadmap_path_outside_the_set_is_refused(tmp_path, monkeypatch, value):
+    """Should refuse a value that is no main roadmap of the set, naming it as written."""
+    _write_config(tmp_path, monkeypatch)
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    settings_path = _write_run_settings(project_dir, "alice", {"roadmap_path": value})
+    with pytest.raises(SystemExit) as exc:
+        load_config(project_dir, "alice")
+    assert str(exc.value) == (
+        f"Invalid 'roadmap_path' in {settings_path}: {value!r} (must be ROADMAP.md or roadmaps/<name>.md)"
+    )
+
+
+def test_load_config_roadmap_path_is_kept_normalized(tmp_path, monkeypatch):
+    """Should accept './ROADMAP.md' and load it as 'ROADMAP.md'."""
+    _write_config(tmp_path, monkeypatch)
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    _write_run_settings(project_dir, "alice", {"roadmap_path": "./ROADMAP.md"})
     config = load_config(project_dir, "alice")
-    assert config.roadmap_path == "my"
+    assert config.roadmap_path == "ROADMAP.md"
 
 
 def test_load_config_roadmap_path_absolute_raises_system_exit(tmp_path, monkeypatch):

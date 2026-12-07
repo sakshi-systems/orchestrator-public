@@ -18,7 +18,7 @@ from tests.run_tree import build
 REPO = Path(__file__).resolve().parents[1]
 
 ALPHA = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -125,7 +125,7 @@ ALPHA = r"""{
 """
 
 BETA = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -233,7 +233,7 @@ BETA = r"""{
 """
 
 GAMMA = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -281,7 +281,7 @@ GAMMA = r"""{
 """
 
 DELTA = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -297,7 +297,7 @@ DELTA = r"""{
 """
 
 ZETA = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -313,7 +313,7 @@ ZETA = r"""{
 """
 
 PHASE_ONE = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "phase",
   "roadmap": "ROADMAP.md",
   "phase": 1,
@@ -459,7 +459,7 @@ PHASE_ONE = r"""{
 """
 
 PHASE_TWO = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "phase",
   "roadmap": "ROADMAP.md",
   "phase": 2,
@@ -483,7 +483,7 @@ PHASE_TWO = r"""{
 """
 
 COVER = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP_TESTS.md",
   "task": {
@@ -544,7 +544,7 @@ COVER = r"""{
 """
 
 ETA = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "roadmaps/named.md",
   "task": {
@@ -605,7 +605,7 @@ ETA = r"""{
 """
 
 MIGRATION = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP_TESTS.md",
   "task": {
@@ -622,7 +622,7 @@ MIGRATION = r"""{
 
 
 GAMMA_AGAIN = r"""{
-  "version": 2,
+  "version": 3,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -651,7 +651,9 @@ GAMMA_AGAIN = r"""{
 """
 
 
-def _show(root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md") -> subprocess.CompletedProcess[bytes]:
+def _show(
+    root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md", cwd: Path = REPO,
+) -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, against the tree built under
     `root`, with the machine's base the tree carries and git's
     configuration files silenced, so the command reads no config of the
@@ -663,7 +665,7 @@ def _show(root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md") -> su
     environment["ORCHESTRATOR_CONFIG"] = str(root / "base.json")
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.main", "show", *arguments],
-        cwd=REPO, env=environment, capture_output=True,
+        cwd=cwd, env=environment, capture_output=True,
     )
 
 
@@ -841,7 +843,7 @@ def test_a_doubled_selector_refuses(tmp_path):
 def test_an_absolute_roadmap_value_refuses(tmp_path):
     project = _project(tmp_path)
     _refuses(
-        project, "Invalid '--roadmap' value: '/etc/passwd' (must be a relative path with no '..' segments)",
+        project, "Invalid '--roadmap' value: '/etc/passwd' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
         "--project-dir", str(project), "--roadmap", "/etc/passwd", "1.1",
     )
 
@@ -849,8 +851,16 @@ def test_an_absolute_roadmap_value_refuses(tmp_path):
 def test_a_roadmap_value_with_a_dotdot_segment_refuses(tmp_path):
     project = _project(tmp_path)
     _refuses(
-        project, "Invalid '--roadmap' value: '../ROADMAP.md' (must be a relative path with no '..' segments)",
+        project, "Invalid '--roadmap' value: '../ROADMAP.md' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
         "--project-dir", str(project), "--roadmap", "../ROADMAP.md", "1.1",
+    )
+
+
+def test_the_my_roadmap_value_refuses(tmp_path):
+    project = _project(tmp_path)
+    _refuses(
+        project, "Invalid '--roadmap' value: 'my' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
+        "--project-dir", str(project), "--roadmap", "my", "1.1",
     )
 
 
@@ -913,6 +923,16 @@ def test_a_missing_roadmap_option_refuses_as_one_line(tmp_path):
     stderr = result.stderr.decode("utf-8")
     assert len(stderr.splitlines()) == 1
     assert "--roadmap" in stderr
+
+
+def test_a_missing_project_dir_option_refuses_as_one_line(tmp_path):
+    project = _project(tmp_path)
+    result = _show(project.parent, "1.1", cwd=project)
+    assert result.returncode == 1
+    assert result.stdout == b""
+    stderr = result.stderr.decode("utf-8")
+    assert len(stderr.splitlines()) == 1
+    assert "--project-dir" in stderr
 
 
 def test_an_escalation_without_its_heading_gives_the_whole_answer(tmp_path):

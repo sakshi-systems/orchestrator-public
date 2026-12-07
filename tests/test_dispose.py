@@ -35,7 +35,9 @@ BETA_LEGACY = ("unknown", "An old note whose marker no live vocabulary names.")
 ETA_OBSERVATION = ("Phase 2", "the doorway's width belongs to a later phase's plan.")
 
 
-def _command(root: Path, command: str, payload: bytes | None, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+def _command(
+    root: Path, command: str, payload: bytes | None, *arguments: str, cwd: Path = REPO,
+) -> subprocess.CompletedProcess[bytes]:
     """Run a command over a run's data as a client runs it, against the tree
     built under `root`, with the machine's base the tree carries, git's
     configuration files silenced so the command reads no config of the
@@ -45,7 +47,7 @@ def _command(root: Path, command: str, payload: bytes | None, *arguments: str) -
     environment["ORCHESTRATOR_CONFIG"] = str(root / "base.json")
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.main", command, *arguments],
-        cwd=REPO, env=environment, capture_output=True, input=payload,
+        cwd=cwd, env=environment, capture_output=True, input=payload,
     )
 
 
@@ -55,8 +57,8 @@ def _show(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     return _command(root, "show", None, *arguments)
 
 
-def _dispose(root: Path, payload: bytes, *arguments: str) -> subprocess.CompletedProcess[bytes]:
-    return _command(root, "dispose", payload, *arguments)
+def _dispose(root: Path, payload: bytes, *arguments: str, cwd: Path = REPO) -> subprocess.CompletedProcess[bytes]:
+    return _command(root, "dispose", payload, *arguments, cwd=cwd)
 
 
 def _project(tmp_path: Path) -> Path:
@@ -86,7 +88,7 @@ def _disposition_of(root: Path, affects: str, text: str, *show_arguments: str) -
 
 
 def _deposit(*items: dict) -> bytes:
-    return json.dumps({"version": 2, "dispositions": list(items)}).encode("utf-8")
+    return json.dumps({"version": 3, "dispositions": list(items)}).encode("utf-8")
 
 
 def _item(entry: str, kind: str, target: object = None) -> dict:
@@ -116,7 +118,7 @@ def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes)
     result = _dispose(project.parent, payload, "--project-dir", str(project))
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert result.stdout.decode("utf-8") == json.dumps(
-        {"version": 2, "disposed": expected_entries}, ensure_ascii=False, indent=2,
+        {"version": 3, "disposed": expected_entries}, ensure_ascii=False, indent=2,
     ) + "\n"
 
 
@@ -354,7 +356,7 @@ def test_a_deposit_that_is_not_the_object_of_version_and_dispositions_refuses(tm
     _assert_refused(project, "The deposit is not an object of version and dispositions", b"[1]")
     _assert_refused(project, "The deposit is not an object of version and dispositions", b"{}")
     _assert_refused(project, "The deposit is not an object of version and dispositions",
-                    b'{"version": 2}')
+                    b'{"version": 3}')
     _assert_refused(project, "The deposit is not an object of version and dispositions",
                     b'{"dispositions": []}')
     assert _records(project) == before
@@ -369,6 +371,8 @@ def test_a_version_the_command_does_not_support_refuses(tmp_path):
                     b'{"version": "1", "dispositions": []}')
     _assert_refused(project, "The deposit's version is not supported: True",
                     b'{"version": true, "dispositions": []}')
+    _assert_refused(project, "The deposit's version is not supported: 2",
+                    b'{"version": 2, "dispositions": []}')
     assert _records(project) == before
 
 
@@ -376,7 +380,7 @@ def test_dispositions_that_are_not_a_list_refuse(tmp_path):
     project = _project(tmp_path)
     before = _records(project)
     _assert_refused(project, "The deposit's dispositions are not a list",
-                    b'{"version": 2, "dispositions": {}}')
+                    b'{"version": 3, "dispositions": {}}')
     assert _records(project) == before
 
 
@@ -384,11 +388,11 @@ def test_an_item_that_is_not_an_object_of_entry_and_disposition_refuses(tmp_path
     project = _project(tmp_path)
     before = _records(project)
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 2, "dispositions": ["x"]}')
+                    b'{"version": 3, "dispositions": ["x"]}')
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 2, "dispositions": [{"entry": "x"}]}')
+                    b'{"version": 3, "dispositions": [{"entry": "x"}]}')
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 2, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
+                    b'{"version": 3, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
     assert _records(project) == before
 
 
@@ -413,7 +417,7 @@ def test_an_entry_no_task_holds_refuses(tmp_path):
                     _deposit(_item("0" * 64, "fixed")))
     # An entry that is no name at all is an entry no task holds.
     _assert_refused(project, "The deposit names an entry no task holds: ['not a name']",
-                    b'{"version": 2, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
+                    b'{"version": 3, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
     assert _records(project) == before
 
 
@@ -562,3 +566,25 @@ def test_an_unknown_option_refuses_as_one_line(tmp_path):
     assert result.returncode == 1
     assert result.stdout == b""
     assert result.stderr == b"unrecognized arguments: --bogus\n"
+
+
+def test_a_missing_project_dir_option_refuses_and_writes_nothing(tmp_path):
+    project = _project(tmp_path)
+    factory = project / ".ai-factory"
+    before = {
+        path.relative_to(factory).as_posix(): path.read_bytes()
+        for path in sorted(factory.rglob("*"))
+        if path.is_file()
+    }
+    result = _dispose(project.parent, _deposit(), cwd=project)
+    assert result.returncode == 1
+    assert result.stdout == b""
+    stderr = result.stderr.decode("utf-8")
+    assert len(stderr.splitlines()) == 1
+    assert "--project-dir" in stderr
+    after = {
+        path.relative_to(factory).as_posix(): path.read_bytes()
+        for path in sorted(factory.rglob("*"))
+        if path.is_file()
+    }
+    assert after == before

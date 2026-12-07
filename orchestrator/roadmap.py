@@ -19,6 +19,52 @@ PHASE_HEADING_RE = re.compile(r"^Phase (\d+)\b")
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+){1,2})(?=\s+[—–-]\s)")
 
 
+def roadmap_path_refusal(source: Path, value: object) -> SystemExit:
+    """The refusal of a person's file whose ``roadmap_path`` is not a main
+    roadmap of the set, naming the file and the value as given. The one place
+    its line is spelled."""
+    return SystemExit(
+        f"Invalid 'roadmap_path' in {source}: {value!r} (must be ROADMAP.md or roadmaps/<name>.md)"
+    )
+
+
+def validate_roadmap_path(value: object, source: Path | None) -> str | None:
+    """The one guard every roadmap name passes, wherever it was read from.
+
+    A roadmap is named by its path relative to `.ai-factory`, one of
+    ``ROADMAP.md``, ``ROADMAP_TESTS.md`` and ``roadmaps/<name>.md`` with
+    `<name>` one non-empty path component. The value is normalized with
+    ``str(Path(value))`` — the one place a roadmap value is normalized — and
+    the normalized form is returned, so ``./ROADMAP.md`` comes back as
+    ``ROADMAP.md``; ``None`` returns ``None``. Any other value, a non-string
+    included, is a SystemExit naming the value as given: for a None `source`,
+    the ``--roadmap`` option's line, otherwise the person's file's line, which
+    `roadmap_path_refusal` holds.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        normalized = str(Path(value))
+        if normalized in ("ROADMAP.md", "ROADMAP_TESTS.md"):
+            return normalized
+        parts = Path(normalized).parts
+        if len(parts) == 2 and parts[0] == "roadmaps" and parts[1].endswith(".md") and len(parts[1]) > len(".md"):
+            return normalized
+    if source is None:
+        raise SystemExit(
+            f"Invalid '--roadmap' value: {value!r} "
+            "(must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)"
+        )
+    raise roadmap_path_refusal(source, value)
+
+
+def is_tests_roadmap(relpath: str) -> bool:
+    """Whether a roadmap is a test roadmap: ``ROADMAP_TESTS.md`` or a path
+    whose stem ends in ``-tests``. It reads the guard's normalized return and
+    normalizes nothing."""
+    return relpath == "ROADMAP_TESTS.md" or Path(relpath).stem.endswith("-tests")
+
+
 @dataclass
 class Task:
     title: str

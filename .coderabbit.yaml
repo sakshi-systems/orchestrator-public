@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  path_instructions:
+    - path: "docs/**"
+      instructions: >-
+        The docs are the governing spec: they state the behaviour the system
+        must have, and they run ahead of the code. A doc describing behaviour
+        the code does not have yet is intended; do not ask to change a doc to
+        match the code because the code lags. A doc that contradicts itself or
+        another doc is a defect: flag it.
+    - path: "orchestrator/**"
+      instructions: >-
+        The docs under docs/ are the governing spec. Where the code differs
+        from them, the code is what changes; never suggest rewriting a doc to
+        match the code.

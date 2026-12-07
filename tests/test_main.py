@@ -48,7 +48,7 @@ from orchestrator.usage import _check_usage_limits, _parse_pct
 from orchestrator.agents import _load_prompt
 from orchestrator.ports import AgentRole, Repository, RoleSetting
 from tests.conftest import git_in
-from orchestrator.roadmap import mark_done
+from orchestrator.roadmap import mark_done, validate_roadmap_path
 from tests.fakes import FakeAgentBackend
 from tests.test_config import _write_config, _write_run_settings
 
@@ -1035,7 +1035,7 @@ def test_process_task_resume_past_max_iterations_raises_halt_error(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# _resolve_roadmap_relpath: three-state resolution + owner-line gate
+# _resolve_roadmap_relpath: the script engine's reading of roadmap_path
 # ---------------------------------------------------------------------------
 
 
@@ -1049,147 +1049,37 @@ def _config_with_roadmap_path(roadmap_path):
     )
 
 
-def _patch_git_identity(monkeypatch, email=None, name=None):
-    """Patch the git config reads behind the user-slug derivation with one
-    run_git_sync stand-in answering `user.email` and `user.name` as git would
-    (exit 1 for a key that is not set)."""
-    def _config(arguments, *, cwd, timeout=None):
-        key = arguments[-1]
-        value = email if key == "user.email" else name if key == "user.name" else None
-        if value is None:
-            return subprocess.CompletedProcess(["git", *arguments], 1, "", "")
-        return subprocess.CompletedProcess(["git", *arguments], 0, value, "")
-
-    monkeypatch.setattr(user_slug_module, "run_git_sync", _config)
-
-
 def test_resolve_roadmap_relpath_absent_returns_default(tmp_path):
     """Should return 'ROADMAP.md' when roadmap_path is absent (byte-stable default)."""
     config = _config_with_roadmap_path(None)
     assert _resolve_roadmap_relpath(config, tmp_path) == "ROADMAP.md"
 
 
-def test_resolve_roadmap_relpath_my_present_matching_owner(tmp_path, monkeypatch):
-    """Should return the named relpath when the file exists and its owner line matches."""
-    roadmaps_dir = tmp_path / ".ai-factory" / "roadmaps"
-    roadmaps_dir.mkdir(parents=True)
-    (roadmaps_dir / "john-doe.md").write_text("> Owner: john.doe@example.com\n\n- [ ] Task\n")
-    _patch_git_identity(monkeypatch, email="john.doe@example.com")
-
-    config = _config_with_roadmap_path("my")
-    assert _resolve_roadmap_relpath(config, tmp_path) == "roadmaps/john-doe.md"
-
-
-def test_resolve_roadmap_relpath_my_name_derived_owner_matches(tmp_path, monkeypatch):
-    """Should match the owner line against `name` when git email is unset (name-fallback derivation)."""
-    roadmaps_dir = tmp_path / ".ai-factory" / "roadmaps"
-    roadmaps_dir.mkdir(parents=True)
-    (roadmaps_dir / "alice.md").write_text("> Owner: Alice\n\n- [ ] Task\n")
-    _patch_git_identity(monkeypatch, email=None, name="Alice")
-
-    config = _config_with_roadmap_path("my")
-    assert _resolve_roadmap_relpath(config, tmp_path) == "roadmaps/alice.md"
-
-
-def test_resolve_roadmap_relpath_my_missing_file_raises_halt(tmp_path, monkeypatch):
-    """Should raise HaltError with a fixed first line and the expected path on a later line
-    when the personal roadmap file is missing."""
-    _patch_git_identity(monkeypatch, email="john.doe@example.com")
-
-    config = _config_with_roadmap_path("my")
-    with pytest.raises(HaltError) as exc:
-        _resolve_roadmap_relpath(config, tmp_path)
-
-    assert str(exc.value).splitlines()[0] == "Named roadmap not found"
-    assert "roadmaps/john-doe.md" in str(exc.value).split("\n", 1)[1]
-
-
-def test_resolve_roadmap_relpath_my_owner_mismatch_raises_halt(tmp_path, monkeypatch):
-    """Should raise HaltError when the owner line names a different identity."""
-    roadmaps_dir = tmp_path / ".ai-factory" / "roadmaps"
-    roadmaps_dir.mkdir(parents=True)
-    (roadmaps_dir / "john-doe.md").write_text("> Owner: someone.else@example.org\n\n- [ ] Task\n")
-    _patch_git_identity(monkeypatch, email="john.doe@example.com")
-
-    config = _config_with_roadmap_path("my")
-    with pytest.raises(HaltError):
-        _resolve_roadmap_relpath(config, tmp_path)
-
-
-def test_resolve_roadmap_relpath_my_owner_mismatch_halt_has_fixed_first_line(tmp_path, monkeypatch):
-    """HaltError's message opens with the fixed clause alone; the path and both quoted
-    identities move to a later line rather than sharing the first."""
-    roadmaps_dir = tmp_path / ".ai-factory" / "roadmaps"
-    roadmaps_dir.mkdir(parents=True)
-    (roadmaps_dir / "john-doe.md").write_text("> Owner: someone.else@example.org\n\n- [ ] Task\n")
-    _patch_git_identity(monkeypatch, email="john.doe@example.com")
-
-    config = _config_with_roadmap_path("my")
-    with pytest.raises(HaltError) as exc:
-        _resolve_roadmap_relpath(config, tmp_path)
-
-    lines = str(exc.value).splitlines()
-    assert lines[0] == "Named roadmap owner line does not match the current git identity"
-    remainder = str(exc.value).split("\n", 1)[1]
-    assert "roadmaps/john-doe.md" in remainder
-    assert "someone.else@example.org" in remainder
-    assert "john.doe@example.com" in remainder
-
-
-def test_resolve_roadmap_relpath_my_malformed_first_line_raises_halt(tmp_path, monkeypatch):
-    """Should raise HaltError when the file's first line isn't a well-formed owner line."""
-    roadmaps_dir = tmp_path / ".ai-factory" / "roadmaps"
-    roadmaps_dir.mkdir(parents=True)
-    (roadmaps_dir / "john-doe.md").write_text("# Not an owner line\n\n- [ ] Task\n")
-    _patch_git_identity(monkeypatch, email="john.doe@example.com")
-
-    config = _config_with_roadmap_path("my")
-    with pytest.raises(HaltError):
-        _resolve_roadmap_relpath(config, tmp_path)
-
-
-def test_resolve_roadmap_relpath_my_no_derivable_slug_raises_identity_halt(tmp_path, monkeypatch):
-    """Should raise the identity HaltError when neither git setting yields a slug:
-    the shared no-slug text, then this caller's own line naming the explicit path."""
-    _patch_git_identity(monkeypatch, email=None, name=None)
-
-    config = _config_with_roadmap_path("my")
-    with pytest.raises(HaltError) as exc:
-        _resolve_roadmap_relpath(config, tmp_path)
-
-    lines = str(exc.value).splitlines()
-    assert lines[:2] == user_slug_module.USER_SLUG_MISSING.splitlines()
-    assert lines[2] == "or set roadmap_path to an explicit path."
-
-
 def test_resolve_roadmap_relpath_explicit_already_normal_returned_unchanged(tmp_path):
-    """Should return an explicit path already normal unchanged, with no owner check."""
+    """Should return an explicit path already normal unchanged."""
     config = _config_with_roadmap_path("roadmaps/alice.md")
     assert _resolve_roadmap_relpath(config, tmp_path) == "roadmaps/alice.md"
 
 
-def test_resolve_roadmap_relpath_dotted_default_alias_selects_the_flat_namespace(tmp_path):
+def test_guard_normalizes_the_dotted_default_alias_to_the_flat_namespace():
     """Should normalize './ROADMAP.md' to 'ROADMAP.md', so the dotted alias and
     the plain spelling select the same roadmap, flat artifact namespace and
     test sibling."""
-    config = _config_with_roadmap_path("./ROADMAP.md")
-    relpath = _resolve_roadmap_relpath(config, tmp_path)
+    relpath = validate_roadmap_path("./ROADMAP.md", None)
     assert relpath == "ROADMAP.md"
     assert _artifact_subdir(relpath) is None
     assert _tests_sibling(relpath) == "ROADMAP_TESTS.md"
 
 
-def test_resolve_roadmap_relpath_dotted_tests_alias_selects_the_flat_namespace(tmp_path):
-    """Should normalize the test pair's dotted alias the same way — the roadmap
-    argument's leg, over a config that reads the default."""
-    config = _config_with_roadmap_path(None)
-    relpath = _resolve_roadmap_relpath(config, tmp_path, "./ROADMAP_TESTS.md")
+def test_guard_normalizes_the_dotted_tests_alias_to_the_flat_namespace():
+    """Should normalize the test pair's dotted alias the same way."""
+    relpath = validate_roadmap_path("./ROADMAP_TESTS.md", None)
     assert relpath == "ROADMAP_TESTS.md"
     assert _artifact_subdir(relpath) is None
 
 
 # ---------------------------------------------------------------------------
-# _resolve_run_roadmap_relpath: absent, 'my' and a slug
+# _resolve_run_roadmap_relpath: the named file's existence
 # ---------------------------------------------------------------------------
 
 
@@ -1200,53 +1090,16 @@ def _write_named_roadmap(project, slug, first_line="> Owner: alice@example.com")
     return path
 
 
-def test_resolve_run_roadmap_relpath_absent_value_and_path_returns_default(tmp_path):
-    config = _config_with_roadmap_path(None)
-    assert _resolve_run_roadmap_relpath(config, tmp_path, None) == "ROADMAP.md"
-
-
-def test_resolve_run_roadmap_relpath_absent_value_falls_back_to_the_configured_path(tmp_path):
-    config = _config_with_roadmap_path("roadmaps/bob.md")
-    assert _resolve_run_roadmap_relpath(config, tmp_path, None) == "roadmaps/bob.md"
-
-
-def test_resolve_run_roadmap_relpath_my_with_matching_owner(tmp_path, monkeypatch):
+def test_resolve_run_roadmap_relpath_returns_an_existing_roadmap_unchanged(tmp_path):
     _write_named_roadmap(tmp_path, "alice")
-    _patch_git_identity(monkeypatch, email="alice@example.com")
-    config = _config_with_roadmap_path(None)
-    assert _resolve_run_roadmap_relpath(config, tmp_path, "my") == "roadmaps/alice.md"
+    assert _resolve_run_roadmap_relpath(tmp_path, "roadmaps/alice.md") == "roadmaps/alice.md"
 
 
-def test_resolve_run_roadmap_relpath_slug_returns_the_named_roadmap(tmp_path):
-    _write_named_roadmap(tmp_path, "alice")
-    config = _config_with_roadmap_path(None)
-    assert _resolve_run_roadmap_relpath(config, tmp_path, "alice") == "roadmaps/alice.md"
-
-
-@pytest.mark.parametrize("roadmap_path", ["my", "roadmaps/bob.md"])
-def test_resolve_run_roadmap_relpath_slug_wins_over_the_configured_path(tmp_path, monkeypatch, roadmap_path):
-    _write_named_roadmap(tmp_path, "alice")
-    _patch_git_identity(monkeypatch, email="someone.else@example.com")
-    config = _config_with_roadmap_path(roadmap_path)
-    assert _resolve_run_roadmap_relpath(config, tmp_path, "alice") == "roadmaps/alice.md"
-
-
-def test_resolve_run_roadmap_relpath_slug_with_missing_file_halts(tmp_path):
-    config = _config_with_roadmap_path(None)
+def test_resolve_run_roadmap_relpath_with_missing_file_halts_naming_it(tmp_path):
     with pytest.raises(HaltError) as exc:
-        _resolve_run_roadmap_relpath(config, tmp_path, "alice")
-    assert "Named roadmap not found" in str(exc.value)
+        _resolve_run_roadmap_relpath(tmp_path, "roadmaps/alice.md")
+    assert str(exc.value).startswith("The roadmap does not exist")
     assert ".ai-factory/roadmaps/alice.md" in str(exc.value)
-
-
-def test_resolve_run_roadmap_relpath_owner_line_gates_my_alone(tmp_path, monkeypatch):
-    _write_named_roadmap(tmp_path, "alice", first_line="> Owner: someone.else@example.org")
-    _patch_git_identity(monkeypatch, email="alice@example.com")
-    config = _config_with_roadmap_path(None)
-    with pytest.raises(HaltError) as exc:
-        _resolve_run_roadmap_relpath(config, tmp_path, "my")
-    assert "owner line does not match" in str(exc.value)
-    assert _resolve_run_roadmap_relpath(config, tmp_path, "alice") == "roadmaps/alice.md"
 
 
 # ---------------------------------------------------------------------------
@@ -3517,18 +3370,53 @@ def test_completion_arguments_reject_unpaired_or_noncanonical_identity(completio
     assert env.events == []
 
 
-@pytest.mark.parametrize("command", [None, "implement", "test"])
-def test_completion_options_absent_preserve_default_and_explicit_runs(completion_env, monkeypatch, command):
+@pytest.mark.parametrize("command", ["implement", "test"])
+def test_completion_options_absent_preserve_explicit_runs(completion_env, monkeypatch, command):
     env = completion_env
-    _completion_roadmap(env, command or "implement")
-    monkeypatch.chdir(env.project)
-    monkeypatch.setattr(sys, "argv", ["orchestrator"] + ([command] if command else []))
+    _completion_roadmap(env, command)
+    monkeypatch.setattr(sys, "argv", ["orchestrator", command, str(env.project)])
     monkeypatch.setattr(main_module, "_external_evidence_path", _unexpected_runtime)
     monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
     assert main_module.cli() is None
     assert main_module.state.queue_exhausted is True
     assert env.events == ["constructor"]
     assert not env.proof.exists()
+
+
+def test_cli_without_a_command_refuses_naming_the_commands(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["orchestrator"])
+    monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "run_implement", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
+    with pytest.raises(SystemExit) as caught:
+        main_module.cli()
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    first_line = captured.err.splitlines()[0]
+    assert first_line == "A command is required: " + ", ".join(
+        ["implement", "test", "run", "show", "rollback", "sweep", "dispose"]
+    )
+
+
+@pytest.mark.parametrize("argv", [
+    ["orchestrator", "implement"],
+    ["orchestrator", "test"],
+    ["orchestrator", "run", "implement"],
+])
+def test_cli_without_the_project_path_refuses_naming_it(monkeypatch, capsys, tmp_path, argv):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "run_implement", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
+    with pytest.raises(SystemExit) as caught:
+        main_module.cli()
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "project_dir" in captured.err.splitlines()[0]
 
 
 @pytest.mark.parametrize("mode", ["implement", "test"])
@@ -3955,7 +3843,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def _scenario_cli(env, monkeypatch, name, proof=None, roadmap=None):
+def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP.md"):
     argv = [
         "orchestrator", "run", name, str(env.project),
         "--completion-file", str(proof or env.proof), "--invocation-id", COMPLETION_ID,
@@ -4032,6 +3920,7 @@ def test_run_scenario_refusal_starts_nothing(completion_env, monkeypatch, capsys
 @pytest.mark.parametrize("stopped", [False, True])
 def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch, capsys, mode, stopped):
     env = completion_env
+    named_roadmap = "ROADMAP_TESTS.md" if mode == "test" else "ROADMAP.md"
     roadmap = _completion_roadmap(env, mode, content="- [ ] **First** — one\n- [ ] **Second** — two\n")
     if mode == "implement":
         env.config = dataclasses.replace(env.config, heads={
@@ -4048,13 +3937,13 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
     env.process = finish
     if stopped:
         with pytest.raises(SystemExit) as caught:
-            _scenario_cli(env, monkeypatch, mode)
+            _scenario_cli(env, monkeypatch, mode, roadmap=named_roadmap)
         assert caught.value.code == 0
         assert env.reports == [Outcome.MANUAL_STOP]
         _assert_completion(env, "FAIL")
         assert "SCENARIO DONE" not in capsys.readouterr().out
     else:
-        assert _scenario_cli(env, monkeypatch, mode) is None
+        assert _scenario_cli(env, monkeypatch, mode, roadmap=named_roadmap) is None
         assert env.reports == [Outcome.RUN_DONE]
         _assert_completion(env, "SUCCESS")
         assert "SCENARIO DONE" in capsys.readouterr().out
@@ -4064,6 +3953,7 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
 def test_run_proof_follows_the_scenarios_end_not_a_walks_exhaustion(completion_env, monkeypatch, ending):
     env = completion_env
     _write_scenario(env, "plain", "steps:\n  - walk: implement\n")
+    _completion_roadmap(env)
 
     def scenario_ends(scenario, kinds):
         if ending == "stopped":
@@ -4095,20 +3985,29 @@ def test_run_scenario_roadmap_option_names_the_walks_roadmap(completion_env, mon
     _write_named_roadmap(env.project, "alice")
     captured = []
     _recording_process(env, captured)
-    assert _scenario_cli(env, monkeypatch, "one", roadmap="alice") is None
+    assert _scenario_cli(env, monkeypatch, "one", roadmap="roadmaps/alice.md") is None
     assert captured == ["roadmaps/alice.md"]
     _assert_completion(env, "SUCCESS")
 
 
-def test_run_scenario_roadmap_option_takes_the_tests_sibling_in_a_test_walk(completion_env, monkeypatch):
+def test_run_scenario_test_walk_walks_the_named_test_roadmap(completion_env, monkeypatch):
     env = completion_env
     _write_scenario(env, "tests", "steps:\n  - walk: test\n")
-    _write_named_roadmap(env.project, "alice")
     _write_named_roadmap(env.project, "alice-tests")
     captured = []
     _recording_process(env, captured)
-    assert _scenario_cli(env, monkeypatch, "tests", roadmap="alice") is None
+    assert _scenario_cli(env, monkeypatch, "tests", roadmap="roadmaps/alice-tests.md") is None
     assert captured == ["roadmaps/alice-tests.md"]
+
+
+def test_run_scenario_test_walk_walks_roadmap_tests_as_named(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "tests", "steps:\n  - walk: test\n")
+    (env.project / ".ai-factory" / "ROADMAP_TESTS.md").write_text("- [ ] **Task** — one\n")
+    captured = []
+    _recording_process(env, captured)
+    assert _scenario_cli(env, monkeypatch, "tests", roadmap="ROADMAP_TESTS.md") is None
+    assert captured == ["ROADMAP_TESTS.md"]
 
 
 def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(completion_env, monkeypatch):
@@ -4131,13 +4030,23 @@ def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(c
             return "done"
 
     monkeypatch.setattr(main_module, "CloseStep", RecordingClose)
-    assert _scenario_cli(env, monkeypatch, "closing", roadmap="alice") is None
+    assert _scenario_cli(env, monkeypatch, "closing", roadmap="roadmaps/alice.md") is None
     assert captured == ["roadmaps/alice.md"]
     assert closed == captured
 
 
-@pytest.mark.parametrize("value", ["", "..", "a/b"])
-def test_run_scenario_roadmap_value_that_is_no_slug_is_refused_before_the_configuration(
+def test_run_scenario_walks_the_roadmap_the_guard_returns(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "one", "steps:\n  - walk: implement\n")
+    _completion_roadmap(env, content="- [ ] **Task** — one\n")
+    captured = []
+    _recording_process(env, captured)
+    assert _scenario_cli(env, monkeypatch, "one", roadmap="./ROADMAP.md") is None
+    assert captured == ["ROADMAP.md"]
+
+
+@pytest.mark.parametrize("value", ["my", "alice", "", "..", "a/b"])
+def test_run_scenario_roadmap_value_outside_the_set_is_refused_naming_it_before_the_configuration(
     completion_env, monkeypatch, capsys, value,
 ):
     env = completion_env
@@ -4151,20 +4060,39 @@ def test_run_scenario_roadmap_value_that_is_no_slug_is_refused_before_the_config
     assert captured.out == ""
     lines = captured.err.splitlines()
     assert len(lines) == 1
-    assert "roadmap value is refused" in lines[0] and repr(value) in lines[0]
+    assert "Invalid '--roadmap' value" in lines[0] and repr(value) in lines[0]
     assert loaded == []
     assert env.events == []
 
 
+@pytest.mark.parametrize("with_project", [True, False])
+def test_run_without_roadmap_refuses_naming_it(tmp_path, monkeypatch, capsys, with_project):
+    project = tmp_path / "target"
+    project.mkdir()
+    for name in ("load_config", "run_implement", "_write_completion_proof"):
+        monkeypatch.setattr(main_module, name, _unexpected_runtime)
+    argv = ["orchestrator", "run", "implement"] + ([str(project)] if with_project else [])
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as caught:
+        main_module.cli()
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    first_line = captured.err.splitlines()[0]
+    assert "--roadmap" in first_line
+    if not with_project:
+        assert "project_dir" in first_line
+
+
 def test_run_close_step_with_unresolvable_roadmap_reports_halted(completion_env, monkeypatch, capsys):
     env = completion_env
-    env.config = dataclasses.replace(env.config, roadmap_path="my", heads={
+    env.config = dataclasses.replace(env.config, heads={
         word: {"repository": str(env.project), "owner": "o", "folder": word}
         for word in ("builder", "razor")
     })
     monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
     with pytest.raises(SystemExit) as caught:
-        _scenario_cli(env, monkeypatch, "implement")
+        _scenario_cli(env, monkeypatch, "implement", roadmap="roadmaps/missing.md")
     assert caught.value.code == 0
     assert env.reports == [Outcome.HALTED]
     assert "HALTED" in capsys.readouterr().out

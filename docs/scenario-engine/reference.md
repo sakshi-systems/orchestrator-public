@@ -92,7 +92,7 @@ A placeholder is a lowercase word in braces. The set is closed: the engine's own
 |---|---|
 | `{project}` | The project's absolute path |
 | `{roadmap}` | The value `--roadmap` passed, the roadmap the run walks, relative to `.ai-factory`, as `orchestrator show --roadmap` takes it |
-| A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
+| A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed, in the scenario or in its caller at the call: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
 | `{team}` | The addresses of the heads the settings' team names for the call |
 
 Every value but `{team}`'s is filled quoted for a POSIX shell, so a path with a space reaches a command of the message as one argument.
@@ -111,7 +111,7 @@ A scenario is refused at load, before any step, naming the file and the key, for
 
 A run is refused at its start, before any step, for:
 - a scenario name that is not one path component, or that resolves to no file;
-- a `project_dir` that is absent, the refusal naming the argument;
+- a `project_dir` that is absent, the refusal naming the argument ([The command line](../command-line.md#how-a-malformed-call-is-refused));
 - a `--roadmap` that is absent, the refusal naming the option, or a `--roadmap` value outside that set, the refusal naming the value, or an `--arg` value outside its form;
 - an undeclared argument, an argument given twice, or a declared one not given;
 - a task that the script engine holds, naming that engine ([Who holds the task](../shared-services/resume.md#who-holds-the-task));

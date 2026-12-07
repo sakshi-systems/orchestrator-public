@@ -89,6 +89,18 @@ class RunDataRefusal(Exception):
     """
 
 
+class UsageRefusal(Exception):
+    """Raised when a call of the command line is malformed.
+
+    A deliberate sibling of the halt, never a HaltError subclass: a halt ends
+    a run, a refusal answers a command. Its first line is printed on standard
+    error, the exit status is 1, and nothing goes to standard output. It is
+    raised before any configuration loads, so nothing is run. The behaviour is
+    docs/scenario-engine/reference.md, in its sections "The command" and
+    "Refusals".
+    """
+
+
 class ScenarioRefusal(Exception):
     """Raised when a scenario name cannot be resolved or its file is refused at load.
 

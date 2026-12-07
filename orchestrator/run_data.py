@@ -34,23 +34,22 @@ from .artifact_layout import (
     sidecar_path,
     test_run_pattern,
 )
-from .config import validate_roadmap_path
 from .dispositions import merge_items, read_record, record_path
 from .errors import RunDataRefusal
 from .exchange import remove_task
 from .iteration_ref import remove_iteration_refs
-from .layout import _artifact_subdir, resolve_my_roadmap
+from .layout import _artifact_subdir
 from .observations import collect_entries
 from .ports import Repository
 from .protocol import _has_escalation, _read_artifact, _read_sessions, _replace_sessions
 from .repositories import find_run_tree
 from .resume import select_task_group
-from .roadmap import Task, find_task, parse_roadmap
+from .roadmap import Task, find_task, is_tests_roadmap, parse_roadmap, validate_roadmap_path
 
 # The version of the JSON the commands print: a field added keeps it, and any
 # change to or removal of a command, a field, a token or a refusal takes the
 # next.
-RUN_DATA_VERSION = 2
+RUN_DATA_VERSION = 3
 
 # The positions a task can be taken back to, in the order `show` lists them.
 _START = "start"
@@ -138,14 +137,12 @@ def refuse(exception: BaseException) -> NoReturn:
 
 def _command_roadmap(project_dir: Path, roadmap: str) -> tuple[str, Path]:
     """The roadmap a command over a run's data addresses, from its required
-    ``--roadmap`` value alone — no settings are read: ``my`` is the current
-    developer's named roadmap, any other value a path relative to
-    `.ai-factory`, so a bare slug is a path and is refused as one that does not
-    exist. An absolute value or one with a ``..`` segment is refused by the
-    path check with a SystemExit. Returns the roadmap's path under
-    `.ai-factory` and its file."""
-    validate_roadmap_path(roadmap, None)
-    relpath = resolve_my_roadmap(project_dir) if roadmap == "my" else str(Path(roadmap))
+    ``--roadmap`` value alone — no settings are read: the value is one of
+    ``ROADMAP.md``, ``ROADMAP_TESTS.md`` or ``roadmaps/<name>.md``, relative to
+    `.ai-factory`, and any other value is refused by the guard with a
+    SystemExit naming it. Returns the roadmap's path under `.ai-factory`, as
+    the guard returns it, and its file."""
+    relpath = validate_roadmap_path(roadmap, None)
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.is_file():
         raise RunDataRefusal(f"The roadmap does not exist: .ai-factory/{relpath}")
@@ -157,12 +154,12 @@ def show(project_dir: Path, *, roadmap: str, task: str | None = None, phase: str
     task or phase as one JSON object, UTF-8 through the standard output, its
     `version` first and its keys in the order the reference gives them.
 
-    `roadmap` is the required ``--roadmap`` value, ``my`` or a path relative to
-    `.ai-factory`; `task` is the task's ``N.M``
+    `roadmap` is the required ``--roadmap`` value, a path of the set the guard
+    names, relative to `.ai-factory`; `task` is the task's ``N.M``
     or split child's ``N.M.k``, or a flat task's title, and `phase` a
     phase's number as written — exactly one of the two. Refuses through
     RunDataRefusal, HaltError or the SystemExit of the roadmap path's check
-    (an absolute value or one with a ``..`` segment), which the dispatch
+    (a value outside the set), which the dispatch
     prints as its first line on standard error with status 1.
     """
     if task is not None:
@@ -229,12 +226,12 @@ def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, positi
     """The `rollback` command: take the addressed task back to the position
     `show` listed for it and print `version` and `position`.
 
-    `roadmap` is the required ``--roadmap`` value, ``my`` or a path relative to
-    `.ai-factory`; `task` is the task's ``N.M``
+    `roadmap` is the required ``--roadmap`` value, a path of the set the guard
+    names, relative to `.ai-factory`; `task` is the task's ``N.M``
     or split child's ``N.M.k``, or a flat task's title, and `position`
     one of the tokens `show` lists.
     Refuses through RunDataRefusal, HaltError or the SystemExit of the
-    roadmap path's check (an absolute value or one with a ``..`` segment),
+    roadmap path's check (a value outside the set),
     which the dispatch prints as its first line on standard error with
     status 1.
 
@@ -278,8 +275,8 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     """The `sweep` command: remove the run's artifacts of every task the
     roadmap lists under the addressed phase, and print `version` and `phase`.
 
-    `roadmap` is the required ``--roadmap`` value, ``my`` or a path relative to
-    `.ai-factory`; `phase` is the phase's number
+    `roadmap` is the required ``--roadmap`` value, a path of the set the guard
+    names, relative to `.ai-factory`; `phase` is the phase's number
     as written, the tasks past a ``---STOP---`` marker among them. Every task
     of the phase must be done: a task whose line is not checked is named by
     its address and nothing is removed, so the artifacts of a task in flight
@@ -288,9 +285,8 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     stays, and so does a group an earlier attempt left unfinished. The
     directories a sweep empties stay, and the roadmap's own files are never
     touched. Refuses through RunDataRefusal, HaltError or the SystemExit of
-    the roadmap path's check (an absolute value or one with a ``..``
-    segment), which the dispatch prints as its first line on standard error
-    with status 1.
+    the roadmap path's check (a value outside the set), which the dispatch
+    prints as its first line on standard error with status 1.
     """
     if phase is None:
         raise RunDataRefusal("A phase is required: sweep --phase N")
@@ -557,7 +553,7 @@ def _verify_listing(relpath: str, seq: str, slug: str) -> tuple[str, str]:
     spelling the artifact segment itself derives from: a sweep of one roadmap
     never removes the verify artifacts of the other kind its segment may
     hold."""
-    if relpath == "ROADMAP_TESTS.md" or Path(relpath).stem.endswith("-tests"):
+    if is_tests_roadmap(relpath):
         return (TEST_RUNS_DIRNAME, test_run_pattern(seq, slug))
     return (REVIEWS_DIRNAME, review_pattern(seq, slug))
 

@@ -111,7 +111,7 @@ def cli() -> None:
     scenario_run = commands.add_parser("run")
     scenario_run.add_argument("scenario")
     scenario_run.add_argument("target")
-    scenario_run.add_argument("--roadmap", default=None)
+    scenario_run.add_argument("--roadmap", required=True)
     scenario_run.add_argument("--arg", action="append", default=[], metavar="NAME=VALUE")
     scenario_run.add_argument("--evidence-root", default=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -121,8 +121,7 @@ def cli() -> None:
         if args.thread is not None:
             parser.error("run takes no --thread")
         command = ["run", args.scenario]
-        if args.roadmap is not None:
-            options += ["--roadmap", args.roadmap]
+        options += ["--roadmap", args.roadmap]
         for item in args.arg:
             options += ["--arg", item]
     else:
