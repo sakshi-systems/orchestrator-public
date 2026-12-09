@@ -26,6 +26,8 @@ A call is one self-contained message, so that no player depends on reaching a pa
 - **the roadmap line,** where the role reads one. It is named by its path relative to the project's root, `.ai-factory/roadmaps/<slug>.md (line N)`, which holds in the tree, in a clone off the machine and wherever the project lies. No message carries an absolute path of the run's tree, except to a player that works in that tree;
 - **the grammar its answer takes,** ending with its token: `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION` ([Completion signals](signals.md#completion-signals)).
 
+Every call also carries its name: the artifact its answer becomes, as a path under `.ai-factory` without its extension, so that one round of one role is one call. A head's exchange is named by it ([Head exchange reference — The files](reference/head-exchange.md#the-files)), and a player that needs no name takes it and leaves it unused.
+
 A role returns its result as its answer. The run writes the answer as the role's artifact, and no role writes an artifact itself. An empty answer is no result: it halts the run, and the resumed run repeats the call ([Fault handling](../concepts/fault-handling.md#the-known-faults)).
 
 Every player of a model receives the same shared execution instructions. A role works with the tools it has: it reads, searches, edits and runs commands. It finishes what it starts within its own turn, and promises nothing for later. A tool that returns a running operation has not completed it, so the role waits on it until it ends and reads its exit status before claiming completion. The implementer writes into the project's architecture document only what its task names.

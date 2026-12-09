@@ -50,7 +50,7 @@ class AgentBackendProtocol(Protocol):
         cwd: str,
         instructions: str,
         session_id: str | None = None,
-        exchange: str | None = None,
+        exchange: str,
         bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]: ...
 

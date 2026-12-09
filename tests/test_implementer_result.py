@@ -687,7 +687,7 @@ class FakeRecorder:
         self.on_call = on_call
         self.calls = []
 
-    def run(self, *, role, prompt, cwd, instructions, session_id=None, bases=None):
+    def run(self, *, role, prompt, cwd, instructions, session_id=None, exchange, bases=None):
         self.calls.append(SimpleNamespace(role=role, prompt=prompt, cwd=cwd, instructions=instructions, session_id=session_id, bases=bases))
         result = self.on_call(self.calls[-1]) if self.on_call is not None else None
         return (result if isinstance(result, str) else "fake output"), "his-session"

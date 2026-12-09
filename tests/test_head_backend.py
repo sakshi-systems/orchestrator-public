@@ -76,16 +76,6 @@ def _paths_of(project):
     return exchange_paths(project, "reviews/john-doe", "code_reviewer-01-slug-review-1")
 
 
-def test_a_call_without_an_exchange_raises_value_error(tmp_path):
-    project = tmp_path / "project"
-    project.mkdir()
-    backend = _backend(project, Sender())
-
-    with pytest.raises(ValueError, match="exchange"):
-        backend.run(role=AgentRole.CODE_REVIEWER, prompt=PROMPT, cwd=str(project),
-                    instructions=INSTRUCTIONS, session_id=None)
-
-
 def test_the_message_holds_the_turn_the_instructions_the_assignment_and_the_command(tmp_path):
     project = tmp_path / "project"
     project.mkdir()

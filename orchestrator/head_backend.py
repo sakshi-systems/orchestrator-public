@@ -60,11 +60,9 @@ class HeadAgentBackend:
         cwd: str,
         instructions: str,
         session_id: str | None = None,
-        exchange: str | None = None,
+        exchange: str,
         bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]:
-        if exchange is None:
-            raise ValueError("exchange")
         directory, _, last = exchange.rpartition("/")
         paths = exchange_paths(Path(cwd), directory, f"{role.value}-{last}")
         return self._exchange(paths, lambda: self._write_message(paths, role, prompt, cwd, instructions))

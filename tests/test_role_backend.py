@@ -19,7 +19,7 @@ def test_each_role_runs_on_the_backend_of_its_runtime():
     backend, claude, codex = _routed()
 
     returns = {
-        role: backend.run(role=role, prompt=f"p-{role.value}", cwd="c", instructions="i", session_id="sid-in")
+        role: backend.run(exchange="plans/01-slug", role=role, prompt=f"p-{role.value}", cwd="c", instructions="i", session_id="sid-in")
         for role in AgentRole
     }
 
@@ -80,7 +80,7 @@ def test_a_hermes_role_routes_to_its_instance_backend():
     )
 
     returns = {
-        role: backend.run(role=role, prompt="p", cwd="c", instructions="i")
+        role: backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="i")
         for role in AgentRole
     }
 

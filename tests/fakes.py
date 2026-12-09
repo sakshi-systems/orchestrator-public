@@ -42,7 +42,7 @@ class BackendCall:
     cwd: str
     instructions: str
     session_id: str | None
-    exchange: str | None = None
+    exchange: str
     bases: tuple[str, ...] | None = None
 
 
@@ -71,7 +71,7 @@ class FakeAgentBackend:
         cwd: str,
         instructions: str,
         session_id: str | None = None,
-        exchange: str | None = None,
+        exchange: str,
         bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]:
         call = BackendCall(role, prompt, cwd, instructions, session_id, exchange, bases)

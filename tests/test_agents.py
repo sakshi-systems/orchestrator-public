@@ -1624,8 +1624,8 @@ def test_claude_backend_policy_and_instruction_delivery(monkeypatch, role):
     monkeypatch.setattr(claude_cli, "_run_claude", _recorder)
     model, effort, tools = _EXPECTED_POLICY[role]
 
-    assert ClaudeAgentBackend(shipped_agents("claude")).run(role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
-    assert ClaudeAgentBackend(shipped_agents("claude")).run(role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
+    assert ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
+    assert ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
 
     fresh, resumed = seen
     assert fresh == dict(prompt="p", cwd="c", system_prompt="FULL", session_id=None,
@@ -1666,8 +1666,8 @@ def test_claude_backend_overrides_preserve_tools_and_instruction_delivery(monkey
     assert backend.role_settings == expected
     assert list(backend.role_settings) == list(AgentRole)
 
-    assert backend.run(role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
-    assert backend.run(role=role, prompt="p", cwd="c", instructions="FULL", session_id="sid-x") == ("out", "sid-x")
+    assert backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
+    assert backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL", session_id="sid-x") == ("out", "sid-x")
 
     fresh, resumed = seen
     assert fresh == dict(prompt="p", cwd="c", system_prompt="FULL", session_id=None,
@@ -1722,7 +1722,7 @@ def test_claude_backend_settings_are_read_only_and_detached_from_input(monkeypat
     agents["planner"]["model"] = "later-planner"
     assert backend.role_settings == expected
     for role in AgentRole:
-        backend.run(role=role, prompt="p", cwd="c", instructions="FULL")
+        backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL")
 
     for role, call in zip(AgentRole, seen, strict=True):
         assert (call["model"], call["effort"]) == expected[role]
@@ -1734,8 +1734,8 @@ def test_claude_backend_policy_does_not_depend_on_instruction_text(monkeypatch):
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
     monkeypatch.setattr(claude_cli, "_run_claude", lambda **kw: seen.append(kw) or ("out", "sid"))
 
-    ClaudeAgentBackend(shipped_agents("claude")).run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="SAME")
-    ClaudeAgentBackend(shipped_agents("claude")).run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="SAME")
+    ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="SAME")
+    ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="SAME")
 
     assert seen[0]["model"] != seen[1]["model"]
     assert seen[0]["allowed_tools"] != seen[1]["allowed_tools"]
@@ -1749,7 +1749,7 @@ def test_claude_backend_propagates_invocation_faults(monkeypatch):
     monkeypatch.setattr(claude_cli, "_run_claude", _boom)
 
     with pytest.raises(RateLimitError):
-        ClaudeAgentBackend(shipped_agents("claude")).run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="I")
+        ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="I")
 
 
 def test_claude_backend_preflight_resolves_only_when_unset(monkeypatch):
@@ -1813,7 +1813,7 @@ def test_each_role_passes_the_exchange_its_artifact_gives(tmp_path):
     assert backend.calls[-1].exchange == "reviews/john-doe/01-slug-review-2"
 
     Implementer(tmp_path, backend, result=WorkingTreeResult()).implement(plan_path, answer_path)
-    assert backend.calls[-1].exchange is None  # the implementer passes none
+    assert backend.calls[-1].exchange == "reviews/john-doe/01-slug-implementer-1"
 
 
 def test_each_role_passes_the_task_s_recorded_bases(tmp_path):

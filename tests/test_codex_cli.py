@@ -264,6 +264,7 @@ def _run_kwargs(tmp_path, **overrides) -> dict:
         cwd=str(tmp_path),
         instructions="role policy",
         session_id=None,
+        exchange="plans/01-slug",
     )
     kwargs.update(overrides)
     return kwargs
@@ -451,6 +452,7 @@ class TestCodexChildLifetime:
             prompt=prompt,
             cwd=str(tmp_path),
             instructions="role policy",
+            exchange="plans/01-slug",
         )
 
         assert observed.result == (hashlib.sha256(prompt.encode()).hexdigest(), CREATED_UUID)

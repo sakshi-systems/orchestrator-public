@@ -433,6 +433,7 @@ class Implementer:
             cwd=str(self.project_dir),
             instructions=self.system_prompt,
             session_id=self.session_id,
+            exchange=_exchange_of(self.project_dir, answer_path),
             bases=_read_bases(plan_path),
         )
         _write_session(plan_path, "implementer", self.session_id)

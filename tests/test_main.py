@@ -2061,8 +2061,8 @@ def test_make_runtime_builds_each_taken_runtime_and_composes_both_checks_in_orde
         "  implementer: codex fake-implementer (fake-effort)\n"
         "  code_reviewer: codex fake-code_reviewer (fake-effort)\n"
     )
-    backend.run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")
-    backend.run(role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="i")
+    backend.run(exchange="plans/01-slug", role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")
+    backend.run(exchange="plans/01-slug", role=AgentRole.IMPLEMENTER, prompt="p", cwd="c", instructions="i")
     assert [call.role for call in claude_backend.calls] == [AgentRole.PLANNER]
     assert [call.role for call in codex_backend.calls] == [AgentRole.IMPLEMENTER]
 
@@ -2141,7 +2141,7 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
         role: local.role_settings[role]
         for role in (AgentRole.PLAN_REVIEWER, AgentRole.IMPLEMENTER)
     }
-    text, session = backend.run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")
+    text, session = backend.run(exchange="plans/01-slug", role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")
     assert session == "127.0.0.1:8801"
 
 
@@ -3706,7 +3706,7 @@ def test_a_run_with_no_head_role_makes_no_such_check(tmp_path, monkeypatch):
 
     backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
-    assert backend.run(role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")[0] != ""
+    assert backend.run(exchange="plans/01-slug", role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")[0] != ""
     assert not command.exists()
 
 
@@ -3833,7 +3833,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     assert sorted(built) == ["claude", "codex", "hermes"]  # the head's backend needs no constructor here
     for role, kind in ((AgentRole.PLANNER, "claude"), (AgentRole.PLAN_REVIEWER, "codex"),
                        (AgentRole.IMPLEMENTER, "hermes")):
-        text, _session = backend.run(role=role, prompt="p", cwd="c", instructions="i")
+        text, _session = backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="i")
         assert text.startswith(kind)
 
     text, session = backend.run(role=AgentRole.CODE_REVIEWER, prompt="p", cwd=str(repository),

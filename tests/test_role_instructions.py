@@ -174,8 +174,8 @@ def test_implementer_initial_call_and_fix_share_composition_and_continue_session
     feedback = tmp_path / "feedback.md"
     feedback.write_text("address the findings")
 
-    role.implement(plan, tmp_path / "impl-1.md")
-    role.implement(plan, tmp_path / "impl-2.md", feedback_path=feedback)
+    role.implement(plan, project_dir / ".ai-factory" / "impl-1.md")
+    role.implement(plan, project_dir / ".ai-factory" / "impl-2.md", feedback_path=feedback)
 
     first, fix = backend.calls
     for call in backend.calls:
@@ -222,7 +222,7 @@ def test_packaged_execution_home_reaches_every_role_before_its_own_fragment(proj
     planner.plan("Title", "Description", plan)
     CodeReviewer(project_dir, backend).review(plan, review, iteration_states=_ITERATIONS)
     PlanReviewer(project_dir, backend).review_plan(plan, project_dir / ".ai-factory" / "pr-1.md", 1)
-    Implementer(project_dir, backend, result=WorkingTreeResult()).implement(plan, tmp_path / "impl-1.md")
+    Implementer(project_dir, backend, result=WorkingTreeResult()).implement(plan, project_dir / ".ai-factory" / "impl-1.md")
 
     own_fragment = {
         0: "planner",
