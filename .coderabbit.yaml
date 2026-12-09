@@ -10,6 +10,11 @@ reviews:
         another doc is a defect: flag it.
     - path: "orchestrator/**"
       instructions: >-
-        The docs under docs/ are the governing spec. Where the code differs
-        from them, the code is what changes; never suggest rewriting a doc to
-        match the code.
+        The docs under docs/ are the governing spec, and they run ahead of the
+        code: the roadmap carries what is documented and not built yet. Read
+        the code from that point of view. A behaviour, a key or a field the
+        docs describe and the code does not have yet is planned work, not a
+        finding; do not ask to build it in this change. Flag a defect in what
+        the code does build: a crash, a wrong result, a value accepted that
+        the code's own validation should refuse, or built behaviour that
+        contradicts the docs. Never suggest rewriting a doc to match the code.
