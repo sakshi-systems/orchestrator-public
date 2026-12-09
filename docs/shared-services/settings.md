@@ -2,7 +2,7 @@
 
 The orchestrator has three kinds of settings: these, common to both engines, and each engine's own ([the script engine's](../script-engine/settings.md), [the scenario engine's](../scenario-engine/settings.md)). They are three data models, so they live in three places, even where a field has the same name in two of them.
 
-The common settings are the machine's: what both engines reach on this machine and what this machine's subscription allows. The installed copy of the orchestrator carries a common config, and its values are the defaults: no Hermes instance, no alert and the usage thresholds below. The machine's own values live in the machine's base, `~/.local/state/orchestrator/orchestrator.json`, in a directory only its owner reads, outside every repository and outside the installed copy, so installing the next release leaves it as it is. The base lies over the shipped config, and a key in it replaces the shipped key whole. The base is optional: a machine that reaches no Hermes instance, sends no alert and keeps the shipped thresholds has none and runs on the shipped config alone. The environment variable `ORCHESTRATOR_CONFIG` names another file. A named file that does not exist halts the run at its start, since the operator asked for it; only the default path's absence means no base.
+The common settings are the machine's: what both engines reach on this machine and what this machine's subscription allows. The installed copy of the orchestrator carries a common config, and its values are the defaults: no Hermes instance, no alert, and the usage thresholds and the watcher's interval below. The machine's own values live in the machine's base, `~/.local/state/orchestrator/orchestrator.json`, in a directory only its owner reads, outside every repository and outside the installed copy, so installing the next release leaves it as it is. The base lies over the shipped config, and a key in it replaces the shipped key whole. The base is optional: a machine that reaches no Hermes instance, sends no alert and keeps the shipped thresholds and interval has none and runs on the shipped config alone. The environment variable `ORCHESTRATOR_CONFIG` names another file. A named file that does not exist halts the run at its start, since the operator asked for it; only the default path's absence means no base.
 
 ## The keys
 
@@ -13,6 +13,7 @@ The common settings are the machine's: what both engines reach on this machine a
 | `telegram_alerts` | absent | The alert kinds that are sent ([Alerts](#alerts)). Absent or empty, nothing is sent |
 | `usage_threshold_5h` | `90` | The threshold of a five-hour usage window, a finite number, read by [the usage watcher](usage-limits.md#thresholds) |
 | `usage_threshold_weekly` | `95` | The threshold of a weekly usage window, a finite number, read by [the usage watcher](usage-limits.md#thresholds) |
+| `usage_interval_seconds` | `300` | The seconds between the usage watcher's readings, a finite number above 0 and never a boolean, read by [the usage watcher](usage-limits.md#the-watcher) |
 
 ```json
 {

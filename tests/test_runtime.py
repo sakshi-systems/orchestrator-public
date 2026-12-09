@@ -222,15 +222,43 @@ def test_with_caffeinate_survives_sigint_to_run_group():
 def test_handle_sigint_first_press_sets_stop_requested(capsys):
     """Should set state.stop_requested to True and print a warning without exiting
     on first Ctrl+C."""
-    saved_stop = state.stop_requested
+    saved_stop, saved_presses = state.stop_requested, state.sigint_presses
     try:
         state.stop_requested = False
+        state.sigint_presses = 0
         _handle_sigint(signal.SIGINT, None)
         assert state.stop_requested is True
+        assert state.sigint_presses == 1
         out = capsys.readouterr().out
         assert "Will stop after the current task finishes." in out
     finally:
-        state.stop_requested = saved_stop
+        state.stop_requested, state.sigint_presses = saved_stop, saved_presses
+
+
+def test_request_stop_leaves_the_next_press_a_first_press(monkeypatch, capsys):
+    """A stop requested outside the handler sets the flag, prints nothing and counts no press,
+    so the person's next Ctrl+C is still a first press and does not exit; the handler's press
+    prints the stop line once."""
+    saved_stop, saved_presses = state.stop_requested, state.sigint_presses
+    kill_mock = Mock()
+    monkeypatch.setattr(runtime, "kill_active_child", kill_mock)
+    try:
+        state.stop_requested = False
+        state.sigint_presses = 0
+        runtime.request_stop()
+        assert state.stop_requested is True
+        assert state.sigint_presses == 0
+        assert capsys.readouterr().out == ""
+        _handle_sigint(signal.SIGINT, None)
+        kill_mock.assert_not_called()
+        assert state.sigint_presses == 1
+        assert capsys.readouterr().out.count("Will stop after the current task finishes.") == 1
+        runtime.request_stop()
+        runtime.request_stop()
+        assert state.stop_requested is True
+        assert capsys.readouterr().out == ""
+    finally:
+        state.stop_requested, state.sigint_presses = saved_stop, saved_presses
 
 
 # ---------------------------------------------------------------------------
@@ -243,12 +271,15 @@ def test_handle_sigint_second_press_reports_when_config_and_project_dir_set(monk
     """Should call kill_active_child, send a force-quit report, and sys.exit(1) on
     second Ctrl+C when state.config and state.project_dir are both set."""
     saved_stop, saved_config, saved_dir = state.stop_requested, state.config, state.project_dir
+    saved_presses = state.sigint_presses
     kill_mock = Mock()
     report_mock = Mock()
     monkeypatch.setattr(runtime, "kill_active_child", kill_mock)
     monkeypatch.setattr(runtime, "report", report_mock)
     try:
-        state.stop_requested = True
+        state.sigint_presses = 0
+        state.stop_requested = False
+        _handle_sigint(signal.SIGINT, None)
         state.config = Mock()
         state.project_dir = Mock(name="project_dir")
         state.project_dir.name = "myproject"
@@ -265,18 +296,22 @@ def test_handle_sigint_second_press_reports_when_config_and_project_dir_set(monk
         assert call_args[0][2] == "myproject"
     finally:
         state.stop_requested, state.config, state.project_dir = saved_stop, saved_config, saved_dir
+        state.sigint_presses = saved_presses
 
 
 def test_handle_sigint_second_press_no_report_when_config_none(monkeypatch):
     """Should call kill_active_child and sys.exit(1) WITHOUT reporting when
     state.config is None."""
     saved_stop, saved_config, saved_dir = state.stop_requested, state.config, state.project_dir
+    saved_presses = state.sigint_presses
     kill_mock = Mock()
     report_mock = Mock()
     monkeypatch.setattr(runtime, "kill_active_child", kill_mock)
     monkeypatch.setattr(runtime, "report", report_mock)
     try:
-        state.stop_requested = True
+        state.sigint_presses = 0
+        state.stop_requested = False
+        _handle_sigint(signal.SIGINT, None)
         state.config = None
         state.project_dir = Mock()
 
@@ -288,18 +323,22 @@ def test_handle_sigint_second_press_no_report_when_config_none(monkeypatch):
         report_mock.assert_not_called()
     finally:
         state.stop_requested, state.config, state.project_dir = saved_stop, saved_config, saved_dir
+        state.sigint_presses = saved_presses
 
 
 def test_handle_sigint_second_press_no_report_when_project_dir_none(monkeypatch):
     """Should call kill_active_child and sys.exit(1) WITHOUT reporting when
     state.project_dir is None."""
     saved_stop, saved_config, saved_dir = state.stop_requested, state.config, state.project_dir
+    saved_presses = state.sigint_presses
     kill_mock = Mock()
     report_mock = Mock()
     monkeypatch.setattr(runtime, "kill_active_child", kill_mock)
     monkeypatch.setattr(runtime, "report", report_mock)
     try:
-        state.stop_requested = True
+        state.sigint_presses = 0
+        state.stop_requested = False
+        _handle_sigint(signal.SIGINT, None)
         state.config = Mock()
         state.project_dir = None
 
@@ -311,3 +350,4 @@ def test_handle_sigint_second_press_no_report_when_project_dir_none(monkeypatch)
         report_mock.assert_not_called()
     finally:
         state.stop_requested, state.config, state.project_dir = saved_stop, saved_config, saved_dir
+        state.sigint_presses = saved_presses

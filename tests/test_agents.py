@@ -5,6 +5,7 @@ child-process machinery they share."""
 import io
 import json
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -339,24 +340,94 @@ def test_sorted_nvm_node_dirs_empty_list_never_raises():
     assert claude_cli._sorted_nvm_node_dirs([]) == []
 
 
-def test_run_usage_probe_launches_resolved_cli(monkeypatch):
+@pytest.fixture
+def clean_usage_reads():
+    """No fake process is left in the registry for the real exit hook."""
+    yield
+    with process_control._usage_reads_lock:
+        leftover = set(process_control._usage_reads)
+        process_control._usage_reads.clear()
+    assert not leftover
+
+
+class _FakeProbe:
+    pid = 4242
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+        self.communicate_calls = []
+        self.registered_during = None
+        self.waits = 0
+        self.stdout = _FakePipe()
+        self.stderr = _FakePipe()
+
+    def communicate(self, timeout=None):
+        self.communicate_calls.append(timeout)
+        with process_control._usage_reads_lock:
+            self.registered_during = self in process_control._usage_reads
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome, ""
+
+    def wait(self):
+        self.waits += 1
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        pass
+
+
+class _FakePipe:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_run_usage_probe_launches_resolved_cli(monkeypatch, clean_usage_reads):
     """The probe must launch the same resolved binary as the agents, because a probe that launches the wrong binary fails silently."""
     monkeypatch.setattr(claude_cli, "_resolve_claude", lambda: "/marker/bin/claude")
     seen = {}
-
-    class _Result:
-        stdout = "Current session: 12%"
+    probe = _FakeProbe("Current session: 12%")
 
     def fake(*args, **kwargs):
         seen["args"] = args
         seen["kwargs"] = kwargs
-        return _Result()
+        return probe
 
-    monkeypatch.setattr(claude_cli.subprocess, "run", fake)
+    monkeypatch.setattr(claude_cli.subprocess, "Popen", fake)
 
     assert claude_cli._run_usage_probe() == "Current session: 12%"
     assert seen["args"][0] == ["/marker/bin/claude", "/usage"]
-    assert seen["kwargs"]["timeout"] == 30
+    assert seen["kwargs"]["start_new_session"] is True
+    assert seen["kwargs"]["stdout"] == subprocess.PIPE
+    assert seen["kwargs"]["stderr"] == subprocess.PIPE
+    assert probe.communicate_calls == [30]
+    assert probe.registered_during is True
+    assert process_control._usage_reads == set()
+
+
+def test_run_usage_probe_timeout_kills_group_reaps_and_unregisters(monkeypatch, clean_usage_reads):
+    """A timed-out probe's group is killed and reaped, its pipes closed, and the same timeout propagates."""
+    monkeypatch.setattr(claude_cli, "_resolve_claude", lambda: "/marker/bin/claude")
+    timeout = subprocess.TimeoutExpired(["claude", "/usage"], 30)
+    probe = _FakeProbe(timeout)
+    monkeypatch.setattr(claude_cli.subprocess, "Popen", lambda *a, **k: probe)
+    group_kills = []
+    monkeypatch.setattr(process_control.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(process_control.os, "killpg", lambda pid, sig: group_kills.append((pid, sig)))
+
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        claude_cli._run_usage_probe()
+
+    assert raised.value is timeout
+    assert group_kills == [(4242, signal.SIGKILL)]
+    assert probe.waits == 1
+    assert probe.communicate_calls == [30]
+    assert probe.stdout.closed and probe.stderr.closed
+    assert process_control._usage_reads == set()
 
 
 # ---------------------------------------------------------------------------

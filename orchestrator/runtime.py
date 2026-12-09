@@ -13,15 +13,21 @@ from .notify import Outcome, report
 from .process_control import kill_active_child
 
 
+def request_stop() -> None:
+    """The single way to request the stop: the run ends after the current task. It prints nothing."""
+    state.stop_requested = True
+
+
 def _handle_sigint(sig, frame):
-    if state.stop_requested:
+    if state.sigint_presses >= 1:
         print("\n>>> Force quit.")
         kill_active_child()
         if state.config is not None and state.project_dir is not None:
             report(state.config, Outcome.FORCE_QUIT, state.project_dir.name, None, _run_summary())
         sys.exit(1)
-    state.stop_requested = True
+    state.sigint_presses += 1
     print("\n>>> Will stop after the current task finishes. Press Ctrl+C again to force quit.")
+    request_stop()
 
 
 def _fmt_elapsed(seconds: int) -> str:

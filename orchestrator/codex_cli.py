@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 from . import state
 from .errors import NetworkError, RateLimitError
 from .ports import AgentRole, RoleSetting, resolve_role_settings
-from .process_control import kill_active_child
+from .process_control import kill_process_group, register_usage_read, unregister_usage_read
 
 
 MAX_ATTEMPTS = 3
@@ -133,129 +133,130 @@ def _read_rate_limits(cwd: str) -> dict[str, Any]:
         encoding="utf-8",
         start_new_session=True,
     )
-    state.active_proc = proc
-    events: queue.Queue[tuple[str, Any]] = queue.Queue()
-    workers: list[threading.Thread] = []
-    finished: set[str] = set()
-    cancelled = threading.Event()
-
-    def drain(pipe: Any, name: str) -> None:
-        try:
-            descriptor = pipe.fileno()
-            os.set_blocking(descriptor, False)
-            decoder = codecs.getincrementaldecoder("utf-8")()
-            pending = ""
-            while not cancelled.is_set():
-                try:
-                    data = os.read(descriptor, 65536)
-                except BlockingIOError:
-                    cancelled.wait(0.01)
-                    continue
-                text = decoder.decode(data, final=not data)
-                if name == "stdout":
-                    lines = (pending + text).split("\n")
-                    pending = lines.pop()
-                    for line in lines:
-                        events.put(("line", line))
-                if not data:
-                    if name == "stdout" and pending:
-                        events.put(("line", pending))
-                    break
-        except BaseException as exc:
-            events.put(("error", exc))
-        finally:
-            events.put(("eof", name))
-
-    def send(frame: dict[str, Any]) -> None:
-        remaining()
-        # All three fixed requests fit in the empty stdin pipe; concurrent
-        # readers prevent output backpressure from blocking this dialogue.
-        proc.stdin.write(json.dumps(frame, separators=(",", ":")) + "\n")
-        proc.stdin.flush()
-        remaining()
-
-    def receive() -> dict[str, Any] | None:
-        try:
-            kind, value = events.get(timeout=remaining())
-        except queue.Empty as exc:
-            raise TimeoutError("Codex quota query exceeded its 30-second deadline") from exc
-        # A queued response may itself have consumed the remaining budget.
-        remaining()
-        if kind == "error":
-            raise value
-        if kind == "eof":
-            finished.add(value)
-            return None
-        try:
-            frame = json.loads(value)
-        except ValueError as exc:
-            raise RuntimeError("Codex quota response is not valid JSON") from exc
-        if not isinstance(frame, dict):
-            raise RuntimeError("Codex quota response is not a JSON object")
-        if type(frame.get("id")) is int and frame["id"] in (1, 2):
-            if "error" in frame:
-                raise RuntimeError("Codex quota request returned an RPC error")
-            if not isinstance(frame.get("result"), dict):
-                raise RuntimeError("Codex quota response has no object result")
-        return frame
-
-    def reply(request_id: int) -> dict[str, Any]:
-        while "stdout" not in finished:
-            frame = receive()
-            if frame is not None and type(frame.get("id")) is int and frame["id"] == request_id:
-                return frame["result"]
-        raise RuntimeError("Codex quota output ended before the requested reply")
-
     try:
-        remaining()
-        for name in ("stdout", "stderr"):
-            worker = threading.Thread(target=drain, args=(getattr(proc, name), name))
-            workers.append(worker)
-            worker.start()
-        send({"id": 1, "method": "initialize", "params": {
-            "clientInfo": {"name": "orchestrator", "version": "0.1.0"}}})
-        reply(1)
-        send({"method": "initialized"})
-        send({"id": 2, "method": "account/rateLimits/read"})
-        result = reply(2)
-        proc.stdin.close()
-        remaining()
-        while len(finished) < 2:
-            receive()
-        for worker in workers:
-            worker.join(timeout=remaining())
-            remaining()
-            if worker.is_alive():
-                raise TimeoutError("Codex quota reader did not finish before the deadline")
-        returncode = proc.wait(timeout=remaining())
-        remaining()
-        if returncode != 0:
-            raise RuntimeError("Codex quota query exited unsuccessfully")
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            pipe.close()
-        remaining()
-        return result
-    except BaseException:
-        # Retain the local child even if shared force-quit already cleared it.
-        # Nonblocking readers stop even if an exited child's descendant still
-        # owns an output writer. Finish them before the reaper closes pipes.
-        cancelled.set()
-        for worker in workers:
-            if worker.ident is not None:
-                while worker.is_alive():
+        register_usage_read(proc)
+        events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        workers: list[threading.Thread] = []
+        finished: set[str] = set()
+        cancelled = threading.Event()
+
+        def drain(pipe: Any, name: str) -> None:
+            try:
+                descriptor = pipe.fileno()
+                os.set_blocking(descriptor, False)
+                decoder = codecs.getincrementaldecoder("utf-8")()
+                pending = ""
+                while not cancelled.is_set():
                     try:
-                        worker.join()
-                    except BaseException:
-                        pass
-        # Cleanup must not replace an original I/O error or interruption.
+                        data = os.read(descriptor, 65536)
+                    except BlockingIOError:
+                        cancelled.wait(0.01)
+                        continue
+                    text = decoder.decode(data, final=not data)
+                    if name == "stdout":
+                        lines = (pending + text).split("\n")
+                        pending = lines.pop()
+                        for line in lines:
+                            events.put(("line", line))
+                    if not data:
+                        if name == "stdout" and pending:
+                            events.put(("line", pending))
+                        break
+            except BaseException as exc:
+                events.put(("error", exc))
+            finally:
+                events.put(("eof", name))
+
+        def send(frame: dict[str, Any]) -> None:
+            remaining()
+            # All three fixed requests fit in the empty stdin pipe; concurrent
+            # readers prevent output backpressure from blocking this dialogue.
+            proc.stdin.write(json.dumps(frame, separators=(",", ":")) + "\n")
+            proc.stdin.flush()
+            remaining()
+
+        def receive() -> dict[str, Any] | None:
+            try:
+                kind, value = events.get(timeout=remaining())
+            except queue.Empty as exc:
+                raise TimeoutError("Codex quota query exceeded its 30-second deadline") from exc
+            # A queued response may itself have consumed the remaining budget.
+            remaining()
+            if kind == "error":
+                raise value
+            if kind == "eof":
+                finished.add(value)
+                return None
+            try:
+                frame = json.loads(value)
+            except ValueError as exc:
+                raise RuntimeError("Codex quota response is not valid JSON") from exc
+            if not isinstance(frame, dict):
+                raise RuntimeError("Codex quota response is not a JSON object")
+            if type(frame.get("id")) is int and frame["id"] in (1, 2):
+                if "error" in frame:
+                    raise RuntimeError("Codex quota request returned an RPC error")
+                if not isinstance(frame.get("result"), dict):
+                    raise RuntimeError("Codex quota response has no object result")
+            return frame
+
+        def reply(request_id: int) -> dict[str, Any]:
+            while "stdout" not in finished:
+                frame = receive()
+                if frame is not None and type(frame.get("id")) is int and frame["id"] == request_id:
+                    return frame["result"]
+            raise RuntimeError("Codex quota output ended before the requested reply")
+
         try:
-            _terminate_and_reap(proc)
+            remaining()
+            for name in ("stdout", "stderr"):
+                worker = threading.Thread(target=drain, args=(getattr(proc, name), name))
+                workers.append(worker)
+                worker.start()
+            send({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "orchestrator", "version": "0.1.0"}}})
+            reply(1)
+            send({"method": "initialized"})
+            send({"id": 2, "method": "account/rateLimits/read"})
+            result = reply(2)
+            proc.stdin.close()
+            remaining()
+            while len(finished) < 2:
+                receive()
+            for worker in workers:
+                worker.join(timeout=remaining())
+                remaining()
+                if worker.is_alive():
+                    raise TimeoutError("Codex quota reader did not finish before the deadline")
+            returncode = proc.wait(timeout=remaining())
+            remaining()
+            if returncode != 0:
+                raise RuntimeError("Codex quota query exited unsuccessfully")
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                pipe.close()
+            remaining()
+            return result
         except BaseException:
-            pass
-        raise
+            # The read works on its own local handle and never takes the run's
+            # active-child slot, so a force quit cannot reach it or clear it.
+            # Nonblocking readers stop even if an exited child's descendant still
+            # owns an output writer. Finish them before the reaper closes pipes.
+            cancelled.set()
+            for worker in workers:
+                if worker.ident is not None:
+                    while worker.is_alive():
+                        try:
+                            worker.join()
+                        except BaseException:
+                            pass
+            # Cleanup must not replace an original I/O error or interruption.
+            try:
+                _terminate_and_reap(proc)
+            except BaseException:
+                pass
+            raise
     finally:
-        if state.active_proc is proc:
-            state.active_proc = None
+        unregister_usage_read(proc)
 
 
 # ---------------------------------------------------------------------------
@@ -270,11 +271,10 @@ class _Completed(NamedTuple):
 
 
 def _terminate_and_reap(proc: subprocess.Popen) -> None:
-    """Kill a live child through shared cleanup, reap it and close its pipes; never raises."""
+    """Kill a live child's process group, reap it and close its pipes; never raises."""
     try:
         if proc.poll() is None:
-            state.active_proc = proc
-            kill_active_child()
+            kill_process_group(proc)
         proc.wait()
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:

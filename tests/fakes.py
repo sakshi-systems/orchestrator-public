@@ -14,7 +14,7 @@ from orchestrator.scenario_settings import ScenarioSettings
 def common_settings(**overrides) -> CommonSettings:
     """The common settings of a machine with no base, with the fields the test names replaced."""
     values = shipped_config("common")
-    for key in ("usage_threshold_5h", "usage_threshold_weekly"):
+    for key in ("usage_threshold_5h", "usage_threshold_weekly", "usage_interval_seconds"):
         values[key] = float(values[key])
     values.update(overrides)
     return CommonSettings(**values)
@@ -81,3 +81,30 @@ class FakeAgentBackend:
         result = self.on_call(call) if self.on_call is not None else None
         answer = result if isinstance(result, str) else "fake output"
         return answer, new_sid
+
+
+class FakeUsageWatcher:
+    """Stands where the run's usage watcher does: starts and stops nothing and records each registration.
+
+    A registration is appended, with `prefix` in front, to the list given — so a test
+    that keeps one events list for the whole run sees the order of its registrations
+    against everything else.
+    """
+
+    def __init__(self, registered: list[str] | None = None, prefix: str = "") -> None:
+        self.registered = [] if registered is None else registered
+        self.prefix = prefix
+
+    def register(self, runtime: str) -> None:
+        self.registered.append(f"{self.prefix}{runtime}")
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+
+def fake_usage_watcher_class(registered: list[str], prefix: str = "") -> Callable[..., FakeUsageWatcher]:
+    """A stand-in for the `UsageWatcher` class: called as the lifecycle calls it, it returns a recording fake."""
+    return lambda common, project_dir: FakeUsageWatcher(registered, prefix)

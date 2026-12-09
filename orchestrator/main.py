@@ -34,7 +34,7 @@ from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
 from .git_runner import run_git_sync
 from .implementer_result import HermesResult, WorkingTreeResult
-from .locator import HeadIdentity, LocatorFault, read_address
+from .locator import HeadAddress, HeadIdentity, LocatorFault, read_address
 from .role_backend import RoleRoutedBackend, backend_key
 from .layout import (
     _artifact_subdir,
@@ -53,7 +53,7 @@ from .scenario_lookup import check_arguments, check_template, resolve_scenario, 
 from .scenario_run import run_scenario
 from .scenario_settings import load_scenario_settings
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
-from .usage import _check_codex_usage_limits, _check_usage_limits
+from .usage import UsageWatcher
 from .user_slug import USER_SLUG_MISSING, user_slug
 from . import state
 
@@ -134,23 +134,42 @@ def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> None:
             f"The answer command {command} does not exist or is not executable"
         )
     for identity in identities:
-        try:
-            read_address(identity)  # a head's address is read fresh, before any backend is built
-        except LocatorFault as fault:
-            raise HeadNotReachedError(
-                "A head could not be reached\n"
-                f"{identity.repository} {identity.owner} {identity.folder}\n{fault}"
-            ) from None
+        _read_head_address(identity)  # a head's address is read fresh, before any backend is built
 
 
-def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_dir: Path, roles: tuple[AgentRole, ...], tree: tuple[Repository, ...]) -> tuple[AgentBackendProtocol, Callable[[], None]]:
-    """Construct one backend per runtime a role of the run takes and bind the pre-task usage policy.
+def _read_head_address(identity: HeadIdentity) -> HeadAddress:
+    """Read a head's address fresh, refusing a locator fault as `HeadNotReachedError`."""
+    try:
+        return read_address(identity)
+    except LocatorFault as fault:
+        raise HeadNotReachedError(
+            "A head could not be reached\n"
+            f"{identity.repository} {identity.owner} {identity.folder}\n{fault}"
+        ) from None
 
-    The run's tree is handed to the Hermes backend, whose call checks and names
-    each repository of it, as it is handed to the flow."""
+
+def _usage_watcher() -> UsageWatcher:
+    """The watcher of the run's lifecycle; a registration outside one is an error, never a skipped read."""
+    watcher = state.usage_watcher
+    if watcher is None:
+        raise RuntimeError("no usage watcher: a runtime is registered only inside a run's lifecycle")
+    return watcher
+
+
+def _register_head_runtime(identity: HeadIdentity) -> None:
+    """Register with the usage watcher the runtime a head's address names, read fresh."""
+    _usage_watcher().register(_read_head_address(identity).runtime)
+
+
+def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_dir: Path, roles: tuple[AgentRole, ...], tree: tuple[Repository, ...]) -> AgentBackendProtocol:
+    """Construct one backend per runtime a role of the run takes and register with the usage watcher the runtimes those roles take.
+
+    Claude and Codex register by name and a head as the runtime its address names;
+    Hermes carries no usage of its own and registers none. The run's tree is handed
+    to the Hermes backend, whose call checks and names each repository of it, as it
+    is handed to the flow."""
     print(f"Agent runtime: {config.runtime}")
     runtimes = role_runtimes(config.runtime, config.roles, roles)
-    taken = {entry["runtime"] for entry in runtimes.values()}
     heads: dict[str, HeadIdentity] = {}
     for entry in runtimes.values():
         if entry["runtime"] == "head":
@@ -185,17 +204,17 @@ def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_di
         else:
             settings = backend.role_settings[role]
             print(f"  {role.value}: {entry['runtime']} {settings.model} ({settings.effort})")
-    checks: list[Callable[[], None]] = []
-    if "claude" in taken:
-        checks.append(partial(_check_usage_limits, common))
-    if "codex" in taken:
-        checks.append(partial(_check_codex_usage_limits, common, project_dir))
-
-    def usage_check() -> None:
-        for check in checks:
-            check()
-
-    return backend, usage_check
+    registered: set[str] = set()
+    for entry in runtimes.values():
+        key = backend_key(entry)
+        if key in registered:
+            continue
+        registered.add(key)
+        if entry["runtime"] in ("claude", "codex"):
+            _usage_watcher().register(entry["runtime"])
+        elif entry["runtime"] == "head":
+            _register_head_runtime(heads[key])
+    return backend
 
 
 def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSettings, roadmap_relpath: str | None = None) -> str | None:
@@ -217,14 +236,13 @@ def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSett
         # on the stage it runs.
         config = dataclasses.replace(config, planning=True)
     tree = find_run_tree(project_dir)
-    backend, usage_check = _make_runtime(config, common, project_dir, mode.roles, tree)
+    backend = _make_runtime(config, common, project_dir, mode.roles, tree)
     implementer_result = _implementer_result(config, project_dir, mode, tree)
     _print_run_choices(config)
     return _run_dynamic_loop(
         project_dir, roadmap_path, config,
         lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree, alerts=common),
         mode=mode,
-        usage_check=usage_check,
         alerts=common,
     )
 
@@ -251,7 +269,7 @@ def _implement_loop(
         )
         config = dataclasses.replace(config, plan_review_iterations=0)
     tree = find_run_tree(project_dir)
-    backend, usage_check = _make_runtime(config, common, project_dir, mode.roles, tree)
+    backend = _make_runtime(config, common, project_dir, mode.roles, tree)
     implementer_result = _implementer_result(config, project_dir, mode, tree)
     _print_run_choices(config)
     closure_owed = (lambda: owed_phase(project_dir, relpath) is not None) if stop_for_closure else None
@@ -259,7 +277,6 @@ def _implement_loop(
         project_dir, roadmap_path, config,
         lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree, alerts=common),
         mode=mode,
-        usage_check=usage_check,
         closure_owed=closure_owed,
         alerts=common,
     )
@@ -323,7 +340,8 @@ def _walk(project_dir: Path, config: OrchestratorConfig, common: CommonSettings,
 
     The step's ``stop`` option set to ``closure-owed`` declares the stop before
     a task for a phase that owes a closure; only the implement loop takes it.
-    A person's stop still ends the scenario, raised before an outcome is read."""
+    A requested stop, a person's or the usage watcher's, still ends the scenario,
+    raised before an outcome is read."""
     record = _WALK_LOOPS[value]
     loop = globals()[record.loop_name]
     if record.closure_check:
@@ -333,8 +351,8 @@ def _walk(project_dir: Path, config: OrchestratorConfig, common: CommonSettings,
     else:
         outcome = loop(project_dir, config, common, roadmap_relpath=relpath)
     if state.stop_requested:
-        raise RunStoppedError("the person stopped the run")
-    assert outcome is not None  # a loop ends without an outcome only at a person's stop
+        raise RunStoppedError("the run's stop was requested")
+    assert outcome is not None  # a loop ends without an outcome only at a requested stop
     return outcome
 
 
@@ -465,15 +483,26 @@ def _run_lifecycle(
     banner: str,
 ) -> None:
     """The run's lifecycle: reset the run's state, install the interrupt
-    handler, run the loop under the keep-awake wrapper and print the closing
-    banner with the elapsed time."""
+    handler, start the usage watcher, run the loop under the keep-awake wrapper,
+    end the watcher and print the closing banner with the elapsed time.
+
+    The watcher is held in the run's state while the loop runs, so a runtime
+    registers with it as the run is assembled."""
     state.queue_exhausted = False
     state.config = common
     state.project_dir = project_dir
     state.run_started = time.monotonic()
     state.tasks_done = 0
+    state.sigint_presses = 0
     signal.signal(signal.SIGINT, _handle_sigint)
-    time_str = _with_caffeinate(loop, project_dir, config, common)
+    watcher = UsageWatcher(common, project_dir)
+    state.usage_watcher = watcher
+    watcher.start()
+    try:
+        time_str = _with_caffeinate(loop, project_dir, config, common)
+    finally:
+        watcher.stop()
+        state.usage_watcher = None
     print(f"\n{'='*60}")
     print(f"{banner} DONE — {time_str}")
     print(f"{'='*60}")
@@ -486,7 +515,7 @@ def _run_outcome_chain(
 ) -> bool:
     """Call `run` and map its exceptions to the run's outcomes: each of a stop,
     a halt and an escalation prints its frame, reports and exits with status 0;
-    a walk the person stopped (`RunStoppedError`) exits with status 0, prints
+    a walk a requested stop ended (`RunStoppedError`) exits with status 0, prints
     no frame and sends no report of its own: `_with_caffeinate` has printed
     `>>> Ran for … before stopping.` before it, and the loop has reported the
     stop except at its empty-queue early return;
@@ -747,6 +776,9 @@ def cli() -> None:
             def scenario_loop(p: Path, c: OrchestratorConfig, cm: CommonSettings) -> None:
                 # The heads a close step names are reached before any step runs.
                 _check_heads_reachable([identity for identity, _ in heads.values()])
+                # A head the close step names spends the login its address names.
+                for identity, _ in heads.values():
+                    _register_head_runtime(identity)
                 # The run resolves its roadmap once, here inside the run, so a
                 # halt it raises ends like any other halt of the run; the walk
                 # steps and the close step all work on this one value, the

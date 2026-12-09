@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import common_settings as common_settings_module
-from orchestrator.common_settings import CONFIGS_DIR, load_common_settings, shipped_config
+from orchestrator.common_settings import CONFIGS_DIR, USAGE_KEYS, load_common_settings, shipped_config
 from orchestrator.config import RUN_KEYS, load_config, role_runtimes
 from orchestrator.ports import AgentRole
 from tests.fakes import common_settings, orchestrator_config
@@ -98,6 +98,7 @@ def test_the_shipped_common_config_holds_the_documented_values():
         "telegram_alerts": [],
         "usage_threshold_5h": 90,
         "usage_threshold_weekly": 95,
+        "usage_interval_seconds": 300,
     }
 
 
@@ -119,6 +120,7 @@ def test_a_base_key_replaces_the_shipped_key_whole(tmp_path, monkeypatch):
         "telegram_alerts": [],
         "usage_threshold_5h": 90,
         "usage_threshold_weekly": 95,
+        "usage_interval_seconds": 300,
     }))
     monkeypatch.setattr(common_settings_module, "CONFIGS_DIR", tmp_configs)
     instances = {"base": {"server": "127.0.0.1", "port": 8002, "key_file": "/k/base"}}
@@ -550,10 +552,10 @@ def test_the_person_s_file_refuses_the_telegram_credentials(tmp_path, monkeypatc
     assert "secret" not in message
 
 
-@pytest.mark.parametrize("key", ["usage_threshold_5h", "usage_threshold_weekly"])
-def test_the_person_s_file_refuses_a_usage_threshold_naming_the_base(tmp_path, monkeypatch, key):
-    """A threshold is the machine's: the person's file holding one exits naming the file,
-    the key and the base, never printing the value."""
+@pytest.mark.parametrize("key", USAGE_KEYS)
+def test_the_person_s_file_refuses_a_usage_key_naming_the_base(tmp_path, monkeypatch, key):
+    """A usage key, a threshold or the interval, is the machine's: the person's file
+    holding one exits naming the file, the key and the base, never printing the value."""
     base_path = _write_config(tmp_path, monkeypatch)
     project_dir = tmp_path / "project"
     project_dir.mkdir()
@@ -1424,6 +1426,33 @@ def test_a_threshold_type_violation_in_the_base_raises_system_exit(tmp_path, mon
     assert str(exc.value) == f"Invalid '{key}' in {base_path}: {value!r} (must be a finite number)"
 
 
+@pytest.mark.parametrize("value", [0, -5, True, False, None, "300", "invalid", float("nan"), float("inf")])
+def test_an_interval_violation_in_the_base_raises_system_exit(tmp_path, monkeypatch, value):
+    """Should reject zero, a negative number, a boolean, null, a string and a non-finite
+    number, naming the key, the value and the base."""
+    base_path = _write_config(tmp_path, monkeypatch, {"usage_interval_seconds": value})
+
+    with pytest.raises(SystemExit) as exc:
+        load_common_settings()
+
+    assert str(exc.value) == (
+        f"Invalid 'usage_interval_seconds' in {base_path}: {value!r} (must be a finite number above 0)"
+    )
+
+
+def test_an_interval_too_large_for_a_float_is_refused_as_infinite(tmp_path, monkeypatch):
+    """JSON holds `1e400`, which reads as an infinite float and is refused."""
+    base_path = _write_config(tmp_path, monkeypatch)
+    base_path.write_text('{"usage_interval_seconds": 1e400}')
+
+    with pytest.raises(SystemExit) as exc:
+        load_common_settings()
+
+    assert str(exc.value) == (
+        f"Invalid 'usage_interval_seconds' in {base_path}: inf (must be a finite number above 0)"
+    )
+
+
 @pytest.mark.parametrize("value", ["false", "true", 0, 1, None, []])
 def test_load_config_enable_phase_sessions_type_violations_raise_system_exit(tmp_path, monkeypatch, value):
     """Should reject a string, a number, null and a list — 'false' must not read as True."""
@@ -1438,6 +1467,14 @@ def test_a_base_threshold_int_and_fractional_load_as_float(tmp_path, monkeypatch
     threshold = getattr(load_common_settings(), key)
     assert threshold == value
     assert isinstance(threshold, float)
+
+
+def test_a_base_interval_int_loads_as_float_and_replaces_the_shipped_one(tmp_path, monkeypatch):
+    """A base interval of 60 loads as 60.0 and replaces the shipped 300."""
+    _write_config(tmp_path, monkeypatch, {"usage_interval_seconds": 60})
+    interval = load_common_settings().usage_interval_seconds
+    assert interval == 60.0
+    assert isinstance(interval, float)
 
 
 @pytest.mark.parametrize("value", [True, False])

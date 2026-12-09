@@ -12,7 +12,7 @@ from pathlib import Path
 from .common_settings import (
     AGENT_RUNTIMES,
     RUN_KEYS,
-    USAGE_THRESHOLD_KEYS,
+    USAGE_KEYS,
     heads_refusal,
     run_settings_file,
     settings_file_of,
@@ -123,7 +123,7 @@ def load_config(
     block of the result is complete. A missing file, or no project or slug,
     loads the shipped config alone. The file refuses any key outside `RUN_KEYS`, naming
     itself and the key; a key of the machine's base found in it names the base
-    that holds it (a usage threshold names the base's path), and `heads` in it
+    that holds it (a usage key names the base's path), and `heads` in it
     exits naming itself and the scenario engine's file, where a head is a role.
     A legacy `<project_dir>/.ai-factory/orchestrator.json` that exists exits
     naming itself and the person's file, and is never read.
@@ -175,7 +175,7 @@ def load_config(
             )
         if key == "heads":
             raise heads_refusal(person_path, project_dir, user_slug)
-        if key in USAGE_THRESHOLD_KEYS:
+        if key in USAGE_KEYS:
             raise SystemExit(
                 f"Invalid '{key}' in {person_path} "
                 f"(it belongs in {settings_file_of(key, project_dir, user_slug)})"

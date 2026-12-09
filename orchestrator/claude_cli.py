@@ -16,7 +16,12 @@ from types import MappingProxyType
 from . import state
 from .errors import NetworkError, RateLimitError
 from .ports import AgentRole, RoleSetting, resolve_role_settings
-from .process_control import kill_active_child
+from .process_control import (
+    kill_active_child,
+    kill_process_group,
+    register_usage_read,
+    unregister_usage_read,
+)
 
 
 MAX_RETRIES = 3
@@ -407,6 +412,37 @@ class ClaudeAgentBackend:
 
 
 def _run_usage_probe() -> str:
-    """Run the resolved claude CLI's /usage command and return its stdout."""
-    result = subprocess.run([_resolve_claude(), "/usage"], capture_output=True, text=True, timeout=30)
-    return result.stdout
+    """Run the resolved claude CLI's /usage command and return its stdout.
+
+    The probe is a process this call owns, in a session of its own, registered
+    for its whole life so the run's exit ends it.
+    """
+    proc = subprocess.Popen(
+        [_resolve_claude(), "/usage"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        register_usage_read(proc)
+        stdout, _ = proc.communicate(timeout=30)
+        return stdout
+    except BaseException:
+        # Cleanup must not replace the original timeout or interruption, and
+        # never communicates again: a descendant that left the session may
+        # hold a pipe open.
+        try:
+            kill_process_group(proc)
+            proc.wait()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+        except BaseException:
+            pass
+        raise
+    finally:
+        unregister_usage_read(proc)

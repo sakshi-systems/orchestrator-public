@@ -22,7 +22,7 @@ It also needs the command-line tool of the runtime it runs on, installed and aut
 
 ## Configure
 
-There are three kinds of settings, each in its own place. The common settings are the machine's base, `~/.local/state/orchestrator/orchestrator.json`, which is optional and holds what both engines share on the machine: the Hermes instances, the Telegram credentials, the event types a run notifies on and the usage thresholds; it stays outside every repository ([the common settings](docs/shared-services/settings.md)). The script engine's settings are one file of your own in the project, `.ai-factory/run-settings/<your-slug>.json`, committed with the project: the `runtime` key selects Claude or Codex, `roadmap_path` selects which roadmap to run (`ROADMAP.md` unless you name another), and `max_iterations` bounds the review rounds of a task ([the script engine's settings](docs/script-engine/settings.md)). The scenario engine's settings are a file of its own, `.ai-factory/scenario-settings/<your-slug>.json`, whose `bounds` bound its cycles ([the scenario engine's settings](docs/scenario-engine/settings.md)). A key the files leave out takes its shipped value.
+There are three kinds of settings, each in its own place. The common settings are the machine's base, `~/.local/state/orchestrator/orchestrator.json`, which is optional and holds what both engines share on the machine: the Hermes instances, the Telegram credentials, the event types a run notifies on, the usage thresholds and the usage watcher's interval; it stays outside every repository ([the common settings](docs/shared-services/settings.md)). The script engine's settings are one file of your own in the project, `.ai-factory/run-settings/<your-slug>.json`, committed with the project: the `runtime` key selects Claude or Codex, `roadmap_path` selects which roadmap to run (`ROADMAP.md` unless you name another), and `max_iterations` bounds the review rounds of a task ([the script engine's settings](docs/script-engine/settings.md)). The scenario engine's settings are a file of its own, `.ai-factory/scenario-settings/<your-slug>.json`, whose `bounds` bound its cycles ([the scenario engine's settings](docs/scenario-engine/settings.md)). A key the files leave out takes its shipped value.
 
 ## Commands
 
@@ -53,7 +53,7 @@ Start with [Workflow](docs/workflow.md), the working pattern from filling a road
 | [Non-convergence](docs/concepts/non-convergence.md) | Reading a stalled review loop |
 | [Context model](docs/concepts/context-model.md) | What an agent is handed literally and what it reaches by links |
 | [Target project requirements](docs/shared-services/reference/target-project.md) | What a target project must provide |
-| [The common settings](docs/shared-services/settings.md) | The machine's base: Hermes instances, alerts, usage thresholds |
+| [The common settings](docs/shared-services/settings.md) | The machine's base: Hermes instances, alerts, usage thresholds and the watcher's interval |
 | [The script engine's settings](docs/script-engine/settings.md) | A person's run settings: roles, models, budget, planning |
 | [The scenario engine's settings](docs/scenario-engine/settings.md) | Roles, teams, bounds, stages and sessions of its own file |
 | [Codex runtime](docs/shared-services/reference/codex-runtime.md) | Native invocation, faults and retry limits |

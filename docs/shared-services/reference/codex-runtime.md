@@ -66,7 +66,7 @@ Slot names do not imply either duration. A malformed, missing or unknown-duratio
 
 ### Quota child lifetime
 
-One **30-second operation deadline** covers initialization, account-response reading and process finish, with no fresh budget per stage. The adapter immediately registers its own-session child as active, retains the local process handle, and drains stdout and stderr concurrently while advancing the dialogue. Read, write, protocol, launch and timeout failures clean up and locally reap any owned child and clear active ownership. Shared force-quit clearing does not remove the local reaping obligation. `KeyboardInterrupt` and `SystemExit` propagate after cleanup rather than becoming a policy warning.
+One **30-second operation deadline** covers initialization, account-response reading and process finish, with no fresh budget per stage. The read owns its child: it retains the local process handle and drains stdout and stderr concurrently while advancing the dialogue, and it takes no place in the run's active-child slot, since the watcher reads beside a role's turn and the slot holds one child. Read, write, protocol, launch and timeout failures clean up and locally reap the owned child. A force quit ends the role's child and not the read. The read ends its own process on its deadline, and the run's exit ends a read in flight as it ends every usage read, so no orphan is left. `KeyboardInterrupt` and `SystemExit` propagate after cleanup rather than becoming a policy warning.
 
 ### Quota source anchors
 

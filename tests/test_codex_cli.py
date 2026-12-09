@@ -1305,7 +1305,7 @@ class _QuotaPipe:
         child = self.child
         child.io_threads.add(threading.current_thread())
         if not child.first_io:
-            child.first_io.append((self.name, state.active_proc is child))
+            child.first_io.append((self.name, state.active_proc is child.role_child))
         if self.closed:
             raise ValueError("I/O on a closed quota pipe")
 
@@ -1399,11 +1399,28 @@ class _QuotaPipe:
             self.child.condition.notify_all()
 
 
+class _StandInRoleChild:
+    """A role's child holding the run's active-child slot while a quota read runs."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.trace = []
+        self.killed = False
+
+    def poll(self):
+        return -9 if self.killed else None
+
+    def kill(self):
+        self.killed = True
+        self.trace.append(("kill",))
+
+
 class _QuotaChild:
     """A child that only produces the next response after the right flushed request."""
 
-    def __init__(self, pid, clock, mode="success", effect=None, stages=(0, 0, 0)):
+    def __init__(self, pid, clock, mode="success", effect=None, stages=(0, 0, 0), role_child=None):
         self.pid, self.clock, self.mode = pid, clock, mode
+        self.role_child = role_child
         self.effect, self.stages = effect, stages
         self.condition = threading.Condition(threading.RLock())
         self.stdin = _QuotaPipe(self, "stdin")
@@ -1418,7 +1435,7 @@ class _QuotaChild:
         self.killed = self.reaped = self.ready_to_finish = False
         self.init_delivered = self.account_delivered = False
         self.stdin_open_at_result = self.stdin_closed_after_result = False
-        self.shared_clear_at_injection = None
+        self.role_killed_at_injection = self.killed_at_injection = None
         self.finish_advanced = False
         self.waits = []
         self.injected = False
@@ -1543,7 +1560,7 @@ class _QuotaChild:
             "pending_io": self.pending_io,
             "workers_finished": all(t is threading.current_thread() or not t.is_alive()
                                     for t in self.io_threads),
-            "ownership_clear": state.active_proc is None,
+            "slot_holds_role_child": state.active_proc is self.role_child,
         }
 
 
@@ -1554,6 +1571,9 @@ def quota_env(monkeypatch):
     registry = {}
     descriptors = {}
     real_read, real_set_blocking = os.read, os.set_blocking
+    role_child = _StandInRoleChild(6000 + len(registry))
+    registry[role_child.pid] = role_child
+    state.active_proc = role_child
 
     def set_blocking(descriptor, blocking):
         if descriptor not in descriptors:
@@ -1604,7 +1624,7 @@ def quota_env(monkeypatch):
     monkeypatch.setattr(process_control.os, "killpg", killpg)
 
     def child(**kwargs):
-        proc = _QuotaChild(6000 + len(registry), clock, **kwargs)
+        proc = _QuotaChild(6000 + len(registry), clock, role_child=role_child, **kwargs)
         registry[proc.pid] = proc
         for pipe in (proc.stdout, proc.stderr):
             descriptors[pipe.fileno()] = pipe
@@ -1612,8 +1632,11 @@ def quota_env(monkeypatch):
         return proc
 
     env = SimpleNamespace(clock=clock, queue=queue, child=child, spawned=spawned,
-                          attempts=attempts, spawn_checks=spawn_checks)
+                          attempts=attempts, spawn_checks=spawn_checks, role_child=role_child)
     yield env
+    with process_control._usage_reads_lock:
+        leftover = set(process_control._usage_reads)
+        process_control._usage_reads.clear()
     for proc in spawned:
         proc.kill()
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
@@ -1622,6 +1645,7 @@ def quota_env(monkeypatch):
         for worker in proc.io_threads:
             if worker is not threading.current_thread():
                 worker.join(timeout=1)
+    assert not leftover, "a quota read left its process in the usage-read registry"
 
 
 def _observe_quota(tmp_path):
@@ -1634,7 +1658,7 @@ def _observe_quota(tmp_path):
 
 def _assert_quota_clean(snapshot):
     assert snapshot == {"reaped": True, "closed": True, "pending_io": 0,
-                        "workers_finished": True, "ownership_clear": True}
+                        "workers_finished": True, "slot_holds_role_child": True}
 
 
 class TestCodexQuotaContract:
@@ -1696,7 +1720,7 @@ class TestCodexQuotaContract:
         assert len(quota_env.attempts) == 1
         assert quota_env.attempts[0][0] == [FAKE_BIN, "app-server", "--stdio"]
         assert quota_env.spawned == []
-        assert state.active_proc is None
+        assert state.active_proc is quota_env.role_child
 
     @pytest.mark.parametrize("fault", ["oserror", "keyboard", "force-quit"])
     def test_communication_fault_preserves_identity_and_local_cleanup(self, quota_env, tmp_path, fault):
@@ -1709,7 +1733,8 @@ class TestCodexQuotaContract:
         def inject(child):
             if fault == "force-quit":
                 process_control.kill_active_child()
-                child.shared_clear_at_injection = state.active_proc is None
+                child.role_killed_at_injection = quota_env.role_child.killed
+                child.killed_at_injection = child.killed
             raise original
 
         child = quota_env.child(effect=inject)
@@ -1723,10 +1748,19 @@ class TestCodexQuotaContract:
         assert quota_env.spawned == [child]
         assert child.injected and child.first_io[0][1] is True
         assert child.killed
-        if fault == "force-quit":
-            assert child.shared_clear_at_injection is True
         assert child.trace.index(("reap",)) > child.trace.index(("killpg",))
-        _assert_quota_clean(snapshot)
+        if fault == "force-quit":
+            # The force quit ends the role's child and clears the slot; the read's
+            # own cleanup still kills and reaps the quota child.
+            assert child.role_killed_at_injection is True
+            assert ("killpg",) in quota_env.role_child.trace
+            assert child.killed_at_injection is False
+            assert state.active_proc is None
+            assert {k: v for k, v in snapshot.items() if k != "slot_holds_role_child"} == {
+                "reaped": True, "closed": True, "pending_io": 0, "workers_finished": True}
+        else:
+            assert not quota_env.role_child.killed
+            _assert_quota_clean(snapshot)
 
     def test_later_query_observes_complete_previous_cleanup(self, quota_env, tmp_path):
         first = quota_env.child(mode="malformed-json")
@@ -1769,6 +1803,27 @@ class TestCodexQuotaContract:
         assert child.killed or child.returncode is not None
         _assert_quota_clean(snapshot)
 
+    def test_exit_hook_mid_read_kills_the_read_and_leaves_the_role_child(self, quota_env, tmp_path):
+        seen = {}
+
+        def inject(child):
+            with process_control._usage_reads_lock:
+                seen["registered"] = child in process_control._usage_reads
+            process_control._end_usage_reads()
+            seen["killed"] = child.killed
+
+        child = quota_env.child(effect=inject)
+
+        observed = _observe_quota(tmp_path)
+
+        assert seen == {"registered": True, "killed": True}
+        assert ("killpg",) in child.trace
+        assert observed.exc is not None, "a read ended by the exit hook returned as success"
+        assert observed.result is None
+        assert process_control._usage_reads == set()
+        assert state.active_proc is quota_env.role_child
+        assert not quota_env.role_child.killed
+
     def test_real_pipes_require_drainage_and_open_stdin(self, quota_executable, tmp_path):
         receipt = _supervise_quota_driver(quota_executable, tmp_path)
 
@@ -1780,7 +1835,6 @@ class TestCodexQuotaContract:
         assert receipt["reaped_before_return"] == [True]
         assert receipt["pipes_closed_before_return"] == [True]
         assert receipt["workers_finished_before_return"] is True
-        assert receipt["ownership_clear_before_return"] is True
         assert receipt["cleanup_reaped"] == [True]
 
     @pytest.mark.parametrize("quota_executable", [True], indirect=True)
@@ -1804,7 +1858,6 @@ class TestCodexQuotaContract:
         assert receipt["reaped_before_return"] == [True], receipt
         assert receipt["pipes_closed_before_return"] == [True], receipt
         assert receipt["workers_finished_before_return"] is True, receipt
-        assert receipt["ownership_clear_before_return"] is True, receipt
         assert receipt["cleanup_reaped"] == [True], receipt
 
 
@@ -1970,8 +2023,6 @@ def _quota_driver(connection, executable, cwd, pid_file, after_exit=None):
                 exited_before_fault = proc.returncode == 0
                 deadline_trigger = _REAL_MONOTONIC()
                 if after_exit != "deadline":
-                    if after_exit == "force-quit":
-                        process_control.kill_active_child()
                     raise late_exception
 
             proc.stdin.close = close
@@ -2008,7 +2059,6 @@ def _quota_driver(connection, executable, cwd, pid_file, after_exit=None):
             "pipes_closed_before_return": [all(
                 pipe is not None and pipe.closed for pipe in (p.stdin, p.stdout, p.stderr)
             ) for p in children],
-            "ownership_clear_before_return": state.active_proc is None,
             "workers_finished_before_return": all(
                 thread in baseline_threads or not thread.is_alive()
                 for thread in threading.enumerate()

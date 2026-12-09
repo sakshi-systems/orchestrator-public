@@ -37,8 +37,15 @@ RUN_KEYS = (
 # The usage thresholds, each a finite number the base holds.
 USAGE_THRESHOLD_KEYS = ("usage_threshold_5h", "usage_threshold_weekly")
 
+# The seconds between the usage watcher's readings, a finite number above 0.
+USAGE_INTERVAL_KEY = "usage_interval_seconds"
+
+# Every usage key: the thresholds and the interval, all of them the base's.
+USAGE_KEYS = (*USAGE_THRESHOLD_KEYS, USAGE_INTERVAL_KEY)
+
 # What the machine's base holds, and all it holds: the instances a role may
-# name, the notification credentials, the event types and the usage thresholds.
+# name, the notification credentials, the event types, the usage thresholds
+# and the interval between the watcher's readings.
 # Every other key found in it is refused: `heads` and the run keys naming the
 # file or files they belong in, and any other key as unknown.
 COMMON_KEYS = (
@@ -46,13 +53,13 @@ COMMON_KEYS = (
     "telegram_bot_token",
     "telegram_chat_id",
     "telegram_alerts",
-    *USAGE_THRESHOLD_KEYS,
+    *USAGE_KEYS,
 )
 
 
 @dataclass
 class CommonSettings:
-    """The machine's base: the Hermes instances a role may name, the notification settings and the usage thresholds."""
+    """The machine's base: the Hermes instances a role may name, the notification settings, the usage thresholds and the interval between the usage watcher's readings."""
 
     hermes_instances: dict[str, dict[str, object]]
     telegram_bot_token: str | None
@@ -60,6 +67,7 @@ class CommonSettings:
     telegram_alerts: list[str]
     usage_threshold_5h: float
     usage_threshold_weekly: float
+    usage_interval_seconds: float
 
 
 def shipped_config(kind: str) -> dict:
@@ -218,12 +226,13 @@ def load_common_settings(project_dir: Path | None = None, user_slug: str | None 
     The base lies over that config, and a key of the base replaces the shipped key whole.
     A base that is not valid JSON, or not a JSON object, exits naming its path. The base holds `hermes_instances`,
     the Telegram credentials, `telegram_alerts` and the usage thresholds
-    `usage_threshold_5h` and `usage_threshold_weekly`, and nothing else: a key of `RUN_KEYS`
+    `usage_threshold_5h`, `usage_threshold_weekly` and `usage_interval_seconds`, and nothing else: a key of `RUN_KEYS`
     found in it exits naming the key, the base and the person's file the key belongs in —
     for `roles`, which both engines' files hold, naming that file and the scenario
     engine's — `heads` found in it exits naming the base and the scenario engine's file,
     and any other key exits as unknown, naming the key and the base and never its value.
-    A threshold is a finite number, read as a float.
+    A threshold is a finite number, read as a float; the interval is a finite number
+    above 0, read as a float.
 
     `project_dir` and `user_slug` only name the person's files in a refusal; nothing of
     either is read.
@@ -271,6 +280,17 @@ def load_common_settings(project_dir: Path | None = None, user_slug: str | None 
             raise SystemExit(f"Invalid '{key}' in {path}: {threshold!r} (must be a finite number)")
         thresholds[key] = float(threshold)
 
+    interval = data[USAGE_INTERVAL_KEY]
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, (int, float))
+        or not math.isfinite(interval)
+        or interval <= 0
+    ):
+        raise SystemExit(
+            f"Invalid '{USAGE_INTERVAL_KEY}' in {path}: {interval!r} (must be a finite number above 0)"
+        )
+
     return CommonSettings(
         hermes_instances=_validate_hermes_instances(data["hermes_instances"], path),
         telegram_bot_token=data.get("telegram_bot_token") or None,
@@ -278,4 +298,5 @@ def load_common_settings(project_dir: Path | None = None, user_slug: str | None 
         telegram_alerts=data.get("telegram_alerts") or [],
         usage_threshold_5h=thresholds["usage_threshold_5h"],
         usage_threshold_weekly=thresholds["usage_threshold_weekly"],
+        usage_interval_seconds=float(interval),
     )

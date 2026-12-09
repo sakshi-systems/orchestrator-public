@@ -16,6 +16,7 @@ from orchestrator import codex_cli as codex_module
 from orchestrator import layout as layout_module
 from orchestrator import main as main_module
 from orchestrator import pipeline as pipeline_module
+from orchestrator import state
 from orchestrator import usage as usage_module
 from orchestrator import user_slug as user_slug_module
 from orchestrator.agents import REVIEW_VERIFY, TEST_RUN_VERIFY, Planner, SpecLayer
@@ -44,13 +45,14 @@ from orchestrator.resume import (
 )
 from orchestrator.implementer_result import HermesResult, WorkingTreeResult
 from orchestrator.role_backend import RoleRoutedBackend
-from orchestrator.usage import _check_usage_limits, _parse_pct
+from orchestrator.locator import LocatorFault
+from orchestrator.usage import Reading, _parse_pct, read_claude_usage, read_codex_usage, reached
 from orchestrator.agents import _load_prompt
 from orchestrator.ports import AgentRole, Repository, RoleSetting
 from orchestrator.scenario_settings import load_scenario_settings as real_load_scenario_settings
 from tests.conftest import git_in
 from orchestrator.roadmap import mark_done, validate_roadmap_path
-from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config, scenario_settings, shipped_agents
+from tests.fakes import FakeAgentBackend, FakeUsageWatcher, common_settings, fake_usage_watcher_class, orchestrator_config, scenario_settings, shipped_agents
 from tests.test_config import _write_config, _write_run_settings
 
 # ---------------------------------------------------------------------------
@@ -890,18 +892,18 @@ def test_cli_run_stopped_error_exits_zero_and_reports_nothing(monkeypatch, capsy
 
 
 # ---------------------------------------------------------------------------
-# _check_usage_limits raises HaltError over a threshold
+# the Claude reader and the one comparison
 # ---------------------------------------------------------------------------
 
 
-def test_check_usage_limits_raises_halt_error_over_threshold(monkeypatch):
-    """Should raise HaltError when session usage crosses usage_threshold_5h."""
+def test_a_claude_figure_over_its_threshold_is_reached_and_raises_nothing(monkeypatch):
+    """`reached(read_claude_usage(common))` returns the over-threshold reading of the
+    five-hour window, and the reader raises nothing for it."""
     common = common_settings(usage_threshold_5h=90, usage_threshold_weekly=95)
 
     monkeypatch.setattr(usage_module, "_run_usage_probe", lambda: "Current session: 99%")
 
-    with pytest.raises(HaltError):
-        _check_usage_limits(common)
+    assert reached(read_claude_usage(common)) == Reading("five-hour", 99.0, 90.0)
 
 
 def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_path, monkeypatch):
@@ -1435,6 +1437,13 @@ def _unexpected_runtime(*args, **kwargs):
     pytest.fail("Unselected runtime was reached")
 
 
+def _hold_usage_watcher(monkeypatch, registered=None, prefix=""):
+    """Put a recording fake in the run's watcher slot and return the list its registrations land in."""
+    registered = [] if registered is None else registered
+    monkeypatch.setattr(state, "usage_watcher", FakeUsageWatcher(registered, prefix))
+    return registered
+
+
 @pytest.mark.parametrize("loop_name, tests_roadmap", [("_implement_loop", False), ("_test_loop", True)])
 @pytest.mark.parametrize("backend_name", [None, "claude", "codex"])
 def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_name, tests_roadmap, backend_name):
@@ -1448,7 +1457,6 @@ def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_
 
     captured = {}
     process_calls = []
-    policy_calls = []
     make_calls = []
     real_make_runtime = main_module._make_runtime
     config = _config_with_roadmap_path("ROADMAP.md")
@@ -1456,15 +1464,14 @@ def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_
         config = dataclasses.replace(config, runtime=backend_name)
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", factory if selected == "claude" else _unexpected_runtime)
     monkeypatch.setattr(main_module, "CodexAgentBackend", factory if selected == "codex" else _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_usage_limits", (lambda c: policy_calls.append((c,))) if selected == "claude" else _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", (lambda c, p: policy_calls.append((c, p))) if selected == "codex" else _unexpected_runtime)
+    registered = _hold_usage_watcher(monkeypatch)
 
     def make_runtime(c, cm, p, roles, tree):
         make_calls.append((c, p, roles, tree))
         return real_make_runtime(c, cm, p, roles, tree)
 
-    def capture_loop(project_dir, roadmap_path, config, process_fn, mode, *, usage_check, **k):
-        captured.update(process_fn=process_fn, mode=mode, usage_check=usage_check)
+    def capture_loop(project_dir, roadmap_path, config, process_fn, mode, **k):
+        captured.update(process_fn=process_fn, mode=mode)
 
     monkeypatch.setattr(main_module, "_make_runtime", make_runtime)
     monkeypatch.setattr(main_module, "_run_dynamic_loop", capture_loop)
@@ -1473,13 +1480,11 @@ def test_loops_construct_one_backend_and_forward_it(tmp_path, monkeypatch, loop_
 
     common = common_settings()
     getattr(main_module, loop_name)(tmp_path, config, common)
-    assert policy_calls == []
-    captured["usage_check"]()
     captured["process_fn"](_TaskStub(), 1, "sid")
 
     assert make_calls == [(config, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))]
     assert len(constructor_calls) == 1
-    assert policy_calls == ([(common,)] if selected == "claude" else [(common, tmp_path)])
+    assert registered == [selected]
     (_, kwargs), = process_calls
     routed = kwargs["backend"]
     assert isinstance(routed, RoleRoutedBackend)
@@ -1513,9 +1518,9 @@ def test_selected_constructor_preflights_without_probe(tmp_path, monkeypatch, ca
     other = "codex" if selected == "claude" else "claude"
     monkeypatch.setattr(other_module, "_resolve_" + other, _unexpected_runtime)
     monkeypatch.setattr(main_module, "CodexAgentBackend" if other == "codex" else "ClaudeAgentBackend", _unexpected_runtime)
-    for module, name in ((main_module, "_check_usage_limits"), (main_module, "_check_codex_usage_limits"),
-                         (usage_module, "_run_usage_probe"), (usage_module, "_read_rate_limits")):
+    for module, name in ((usage_module, "_run_usage_probe"), (usage_module, "_read_rate_limits")):
         monkeypatch.setattr(module, name, _unexpected_runtime)
+    _hold_usage_watcher(monkeypatch)
     monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, **k: loops.append(k))
     _write_loop_roadmaps(tmp_path)
     config = dataclasses.replace(_flow_config(), runtime=selected)
@@ -1559,8 +1564,7 @@ def test_loops_apply_and_print_resolved_settings(tmp_path, monkeypatch, capsys, 
     other_module = codex_module if selected == "claude" else claude_module
     monkeypatch.setattr(other_module, "_resolve_codex" if selected == "claude" else "_resolve_claude", _unexpected_runtime)
     monkeypatch.setattr(main_module, other_name, _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_usage_limits", _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", _unexpected_runtime)
+    _hold_usage_watcher(monkeypatch)
     monkeypatch.setattr(main_module, "process_task", _unexpected_runtime)
 
     def construct(agents):
@@ -1607,10 +1611,10 @@ def test_loops_apply_and_print_resolved_settings(tmp_path, monkeypatch, capsys, 
 
 def _capture_loop_mode(monkeypatch, project_dir):
     captured = {}
-    monkeypatch.setattr(main_module, "_make_runtime", lambda c, cm, p, roles, tree: (FakeAgentBackend(), lambda: None))
+    monkeypatch.setattr(main_module, "_make_runtime", lambda c, cm, p, roles, tree: FakeAgentBackend())
     monkeypatch.setattr(
         main_module, "_run_dynamic_loop",
-        lambda project_dir, roadmap_path, config, process_fn, *, mode, usage_check, **k: captured.update(mode=mode),
+        lambda project_dir, roadmap_path, config, process_fn, *, mode, **k: captured.update(mode=mode),
     )
     _write_loop_roadmaps(project_dir)
     return captured
@@ -1647,16 +1651,14 @@ def test_loops_print_the_budget_after_the_agent_lines(
 
 
 def _capture_loop_assembly(monkeypatch, project_dir):
-    """Capture the loop's mode, the config and the usage check it hands on."""
-    captured = {}
+    """Capture the loop's mode, the config it hands on and the runtimes the assembly registers."""
+    captured = {"registered": _hold_usage_watcher(monkeypatch)}
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
     monkeypatch.setattr(main_module, "CodexAgentBackend", lambda agents=None: FakeAgentBackend())
-    monkeypatch.setattr(main_module, "_check_usage_limits", _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", _unexpected_runtime)
     monkeypatch.setattr(
         main_module, "_run_dynamic_loop",
-        lambda project_dir, roadmap_path, config, process_fn, *, mode, usage_check, **k:
-        captured.update(mode=mode, config=config, usage_check=usage_check),
+        lambda project_dir, roadmap_path, config, process_fn, *, mode, **k:
+        captured.update(mode=mode, config=config),
     )
     _write_loop_roadmaps(project_dir)
     return captured
@@ -1735,9 +1737,11 @@ def test_test_loop_keeps_its_test_planner_and_all_four_roles_under_planning_fals
     assert captured["config"].plan_review_iterations == 5
 
 
-def test_planning_off_adds_no_claude_usage_check_and_prints_two_role_lines(tmp_path, monkeypatch, capsys):
-    """Claude as the default runtime with a Hermes implementer and a head code reviewer:
-    no Claude usage check runs and only the two roles the run has are printed."""
+def test_planning_off_registers_the_head_s_runtime_and_no_hermes_and_prints_two_role_lines(tmp_path, monkeypatch, capsys):
+    """Claude as the default runtime with a Hermes implementer and a head code reviewer
+    whose address names Claude: Hermes registers nothing, the one registration, `claude`,
+    comes from the head's locator and from no role that takes Claude, and only the two
+    roles the run has are printed."""
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     _executable_answer_command(monkeypatch, tmp_path)
     repository = tmp_path / "the-project"
@@ -1745,8 +1749,6 @@ def test_planning_off_adds_no_claude_usage_check_and_prints_two_role_lines(tmp_p
     (repository / ".ai-factory" / "architects" / "max" / "r-d" / "address.json").write_text(
         json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head"}), encoding="utf-8",
     )
-    checks = []
-    monkeypatch.setattr(main_module, "_check_usage_limits", lambda c: checks.append("claude"))
     monkeypatch.setattr(main_module, "HermesAgentBackend",
                         lambda server, port, key_file, tree: FakeAgentBackend())
     monkeypatch.setattr(main_module, "_implementer_result", lambda *a: WorkingTreeResult())
@@ -1762,9 +1764,8 @@ def test_planning_off_adds_no_claude_usage_check_and_prints_two_role_lines(tmp_p
                                                        "key_file": str(tmp_path / "k.pem")}})
 
     main_module._implement_loop(tmp_path, config, common)
-    captured["usage_check"]()
 
-    assert checks == []  # no Claude role is called, so no Claude usage check runs
+    assert captured["registered"] == ["claude"]  # the head's address, and no role that takes Claude
     out = capsys.readouterr().out
     role_lines = [line for line in out.splitlines() if line.startswith("  ")]
     assert role_lines == [
@@ -2004,17 +2005,16 @@ def test_runtime_reads_only_selected_block_and_prints_backend_mapping(tmp_path, 
 
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", construct if selected == "claude" else _unexpected_runtime)
     monkeypatch.setattr(main_module, "CodexAgentBackend", construct if selected == "codex" else _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_usage_limits", _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", _unexpected_runtime)
+    registered = _hold_usage_watcher(monkeypatch)
 
-    result, usage_check = main_module._make_runtime(SelectedConfig(), common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    result = main_module._make_runtime(SelectedConfig(), common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert isinstance(result, RoleRoutedBackend)
     assert result.runtime_of(AgentRole.PLANNER) == selected
     assert result.role_settings == backend.role_settings
     assert len(constructed) == 1
     assert constructed[0] is block
-    assert callable(usage_check)
+    assert registered == [selected]
     assert capsys.readouterr().out == (
         f"Agent runtime: {selected}\n"
         f"  planner: {selected} resolved-planner (planner-effort)\n"
@@ -2024,13 +2024,14 @@ def test_runtime_reads_only_selected_block_and_prints_backend_mapping(tmp_path, 
     )
 
 
-def test_make_runtime_builds_each_taken_runtime_and_composes_both_checks_in_order(tmp_path, monkeypatch, capsys):
+def test_make_runtime_builds_each_taken_runtime_and_registers_each_once(tmp_path, monkeypatch, capsys):
     """A roles object that splits the run's roles over two runtimes builds one backend
-    per runtime, prints each role with its runtime, and runs the Claude usage check
-    before the Codex one; a runtime no role takes is built and checked by no one."""
+    per runtime, prints each role with its runtime, and registers `claude` and `codex`
+    with the usage watcher once each, in role order; a runtime no role takes is built
+    and registered by no one."""
     constructed = []
     claude_backend, codex_backend = FakeAgentBackend(), FakeAgentBackend()
-    checks = []
+    registered = _hold_usage_watcher(monkeypatch)
 
     def claude_factory(agents=None):
         constructed.append(("claude", agents))
@@ -2042,18 +2043,15 @@ def test_make_runtime_builds_each_taken_runtime_and_composes_both_checks_in_orde
 
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", claude_factory)
     monkeypatch.setattr(main_module, "CodexAgentBackend", codex_factory)
-    monkeypatch.setattr(main_module, "_check_usage_limits", lambda c: checks.append("claude"))
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", lambda c, p: checks.append(("codex", p)))
     config = dataclasses.replace(
         _flow_config(),
         roles={"implementer": {"runtime": "codex"}, "code_reviewer": {"runtime": "codex"}},
     )
 
-    backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert constructed == [("claude", config.claude_agents), ("codex", config.codex_agents)]
-    usage_check()
-    assert checks == ["claude", ("codex", tmp_path)]
+    assert registered == ["claude", "codex"]
     assert capsys.readouterr().out == (
         "Agent runtime: claude\n"
         "  planner: claude fake-planner (fake-effort)\n"
@@ -2078,9 +2076,11 @@ def test_a_roles_runtime_missing_executable_fails_at_assembly(tmp_path, monkeypa
 
     monkeypatch.setattr(codex_module, "_resolve_codex", missing)
     config = dataclasses.replace(_flow_config(), roles={"implementer": {"runtime": "codex"}})
+    registered = _hold_usage_watcher(monkeypatch)
 
     with pytest.raises(FileNotFoundError):
         main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    assert registered == []
     assert capsys.readouterr().out == "Agent runtime: claude\n"
 
 
@@ -2088,10 +2088,11 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
     tmp_path, monkeypatch, capsys,
 ):
     """A role on Hermes gets one backend per named instance, the line `  <role>: hermes
-    <instance>`, no usage check of his own, and dispatch to his backend."""
+    <instance>`, no registration of his own with the usage watcher, and dispatch to his
+    backend: the only registration is the `claude` of the Claude roles."""
     constructed = []
     local = FakeAgentBackend()
-    checks = []
+    registered = _hold_usage_watcher(monkeypatch)
 
     def claude_factory(agents=None):
         constructed.append(("claude", agents))
@@ -2106,8 +2107,6 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", claude_factory)
     monkeypatch.setattr(main_module, "HermesAgentBackend", hermes_factory)
     monkeypatch.setattr(main_module, "CodexAgentBackend", _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_usage_limits", lambda c: checks.append("claude"))
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", _unexpected_runtime)
     instances = {
         "main": {"server": "127.0.0.1", "port": 8801, "key_file": "/stand/keys/main"},
         "second": {"server": "127.0.0.1", "port": 8802, "key_file": "/stand/keys/second"},
@@ -2121,15 +2120,14 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
         },
     )
 
-    backend, usage_check = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert constructed == [  # one backend per distinct key, in the roles' order, each handed the tree
         ("hermes", "127.0.0.1", 8801, "/stand/keys/main", tree),
         ("claude", config.claude_agents),
         ("hermes", "127.0.0.1", 8802, "/stand/keys/second", tree),
     ]
-    usage_check()
-    assert checks == ["claude"]
+    assert registered == ["claude"]
     assert capsys.readouterr().out == (
         "Agent runtime: claude\n"
         "  planner: hermes main\n"
@@ -2341,6 +2339,7 @@ def test_a_loop_with_hermes_as_the_implementer_of_an_untracked_factory_exits_bef
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: backend)
     monkeypatch.setattr(main_module, "CodexAgentBackend", _unexpected_runtime)
     loops = []
+    registered = _hold_usage_watcher(monkeypatch)
     monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, **k: loops.append(a))
 
     with pytest.raises(SystemExit) as exc:
@@ -2353,6 +2352,7 @@ def test_a_loop_with_hermes_as_the_implementer_of_an_untracked_factory_exits_bef
     assert "'implementer'" in str(exc.value)
     assert loops == []
     assert backend.calls == []
+    assert registered == ["claude"]  # the assembly registers before the implementer's result is chosen
 
 
 @pytest.mark.parametrize("loop_name", ["_implement_loop", "_test_loop"])
@@ -2365,17 +2365,14 @@ def test_mode_assembly_binds_merged_config(tmp_path, monkeypatch, loop_name, sel
     monkeypatch.setenv("ORCHESTRATOR_CONFIG", str(base_path))
     common = load_common_settings(tmp_path, "alice")
     config = load_config(tmp_path, "alice", common.hermes_instances)
-    calls = []
+    registered = _hold_usage_watcher(monkeypatch)
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", (lambda agents=None: FakeAgentBackend()) if selected == "claude" else _unexpected_runtime)
     monkeypatch.setattr(main_module, "CodexAgentBackend", (lambda agents=None: FakeAgentBackend()) if selected == "codex" else _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_usage_limits", (lambda c: calls.append((c, None))) if selected == "claude" else _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", (lambda c, p: calls.append((c, p))) if selected == "codex" else _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, usage_check, **k: usage_check())
+    monkeypatch.setattr(main_module, "_run_dynamic_loop", lambda *a, **k: None)
 
     getattr(main_module, loop_name)(tmp_path, config, common)
 
-    assert calls == [(common, tmp_path if selected == "codex" else None)]
-    assert calls[0][0] is common
+    assert registered == [selected]
     assert config.runtime == selected
     assert (common.usage_threshold_5h, common.usage_threshold_weekly) == (61, 72)
     assert common.telegram_chat_id == "chat"
@@ -2383,8 +2380,11 @@ def test_mode_assembly_binds_merged_config(tmp_path, monkeypatch, loop_name, sel
 
 @pytest.mark.parametrize("loop_name", ["_implement_loop", "_test_loop"])
 @pytest.mark.parametrize("selected", ["claude", "codex"])
-@pytest.mark.parametrize("queue", ["pending", "halt", "unavailable", "empty", "completed"])
-def test_real_loop_dispatches_selected_policy_before_each_task(tmp_path, monkeypatch, capsys, loop_name, selected, queue):
+@pytest.mark.parametrize("queue", ["pending", "empty", "completed"])
+def test_real_loop_registers_the_selected_runtime_once_and_never_reads_per_task(tmp_path, monkeypatch, capsys, loop_name, selected, queue):
+    """The selected runtime is registered with the usage watcher once, after its
+    backend is constructed and before the first task is processed, and no reading is
+    made per task: both usage readers are unreachable and no unavailable warning is printed."""
     events = []
     sentinel = FakeAgentBackend()
     content = "" if queue == "empty" else "## Work\n- [ ] **First** — do first\n- [ ] **Second** — do second\n"
@@ -2404,18 +2404,9 @@ def test_real_loop_dispatches_selected_policy_before_each_task(tmp_path, monkeyp
     monkeypatch.setattr(main_module, "CodexAgentBackend", construct if selected == "codex" else _unexpected_runtime)
     monkeypatch.setattr(claude_module, "_resolve_claude", _unexpected_runtime)
     monkeypatch.setattr(codex_module, "_resolve_codex", _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits" if selected == "claude" else "_check_usage_limits", _unexpected_runtime)
-
-    def acquire(*args):
-        assert args == ((str(tmp_path),) if selected == "codex" else ())
-        events.append("quota")
-        percentage = 95 if queue == "halt" and events.count("quota") == 2 else 3
-        if selected == "codex":
-            return {} if queue == "unavailable" else {"rateLimits": {"primary": _quota_window(percentage, 10080)}}
-        return "unrecognized" if queue == "unavailable" else f"Current week (all models): {percentage}%"
-
-    monkeypatch.setattr(usage_module, "_read_rate_limits", acquire if selected == "codex" else _unexpected_runtime)
-    monkeypatch.setattr(usage_module, "_run_usage_probe", acquire if selected == "claude" else _unexpected_runtime)
+    _hold_usage_watcher(monkeypatch, events, "register:")
+    monkeypatch.setattr(usage_module, "_read_rate_limits", _unexpected_runtime)
+    monkeypatch.setattr(usage_module, "_run_usage_probe", _unexpected_runtime)
 
     def process(project_dir, task, index, effective_config, mode, *, phase_session_id, backend, implementer_result, tree, alerts):
         assert isinstance(backend, RoleRoutedBackend)
@@ -2428,19 +2419,42 @@ def test_real_loop_dispatches_selected_policy_before_each_task(tmp_path, monkeyp
         return None
 
     monkeypatch.setattr(main_module, "process_task", process)
-    if queue == "halt":
-        with pytest.raises(HaltError):
-            getattr(main_module, loop_name)(tmp_path, config, common_settings())
-        assert events == ["constructor", "quota", "process", "quota"]
-    else:
-        getattr(main_module, loop_name)(tmp_path, config, common_settings())
-        assert events == (["constructor"] if queue in ("empty", "completed") else ["constructor", "quota", "process", "quota", "process"])
-    output = capsys.readouterr().out
-    if queue == "unavailable":
-        warning = CODEX_UNAVAILABLE if selected == "codex" else "  [usage check: could not parse output, continuing]"
-        assert output.count(warning) == 2
-    elif queue == "halt":
-        assert "unavailable" not in output
+    getattr(main_module, loop_name)(tmp_path, config, common_settings())
+    registration = f"register:{selected}"
+    assert events == (
+        ["constructor", registration] if queue in ("empty", "completed")
+        else ["constructor", registration, "process", "process"]
+    )
+    assert events.count(registration) == 1
+    assert "unavailable" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("loop_name", ["_implement_loop", "_test_loop"])
+def test_a_stop_requested_by_the_first_reading_starts_no_task(tmp_path, monkeypatch, capsys, loop_name):
+    """The registration reads at once, before the loop takes a task: a reading that
+    requests the stop leaves the loop with no task processed."""
+    _write_loop_roadmaps(tmp_path, "## Work\n- [ ] **First** — do first\n")
+    monkeypatch.setattr(state, "stop_requested", False)
+    reports = []
+    monkeypatch.setattr(pipeline_module, "report", lambda c, outcome, *a: reports.append(outcome))
+    monkeypatch.setattr(pipeline_module, "_run_summary", lambda: "offline")
+    monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
+    monkeypatch.setattr(main_module, "process_task", _unexpected_runtime)
+
+    class StoppingWatcher(FakeUsageWatcher):
+        def register(self, runtime):
+            super().register(runtime)
+            state.stop_requested = True
+
+    watcher = StoppingWatcher()
+    monkeypatch.setattr(state, "usage_watcher", watcher)
+
+    outcome = getattr(main_module, loop_name)(tmp_path, _flow_config(), common_settings())
+
+    assert outcome is None
+    assert watcher.registered == ["claude"]
+    assert reports == [Outcome.MANUAL_STOP]
+    assert "Stop requested" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -2882,11 +2896,13 @@ def _quota_window(percentage, duration):
     return {"usedPercent": percentage, "windowDurationMins": duration}
 
 
-def _check_snapshot(snapshot, tmp_path, monkeypatch):
+def _read_snapshot(snapshot, tmp_path, monkeypatch):
+    """Read the snapshot through the Codex reader and return its readings."""
     calls = []
     monkeypatch.setattr(usage_module, "_read_rate_limits", lambda cwd: calls.append(cwd) or snapshot)
-    usage_module._check_codex_usage_limits(common_settings(), tmp_path)
+    readings = read_codex_usage(common_settings(), tmp_path)
     assert calls == [str(tmp_path)]
+    return readings
 
 
 def test_codex_authoritative_bucket_wins_over_legacy_and_other_limits(tmp_path, monkeypatch, capsys):
@@ -2897,14 +2913,14 @@ def test_codex_authoritative_bucket_wins_over_legacy_and_other_limits(tmp_path, 
         },
         "rateLimits": {"primary": _quota_window(99, 300)},
     }
-    _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert _read_snapshot(snapshot, tmp_path, monkeypatch) == [Reading("five-hour", 12, 90.0)]
     assert capsys.readouterr().out == "  [Codex usage: five-hour 12%]\n"
 
 
 @pytest.mark.parametrize("buckets", [False, [], "codex", {}, {"codex_other": {}}, {"codex": None}, {"codex": []}, {"codex": 12}])
 def test_codex_invalid_authoritative_map_never_falls_back(tmp_path, monkeypatch, capsys, buckets):
     snapshot = {"rateLimitsByLimitId": buckets, "rateLimits": {"primary": _quota_window(99, 10080)}}
-    _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert _read_snapshot(snapshot, tmp_path, monkeypatch) == []
     assert capsys.readouterr().out == CODEX_UNAVAILABLE + "\n"
 
 
@@ -2917,7 +2933,7 @@ def test_codex_accepts_compatible_bucket_identity(tmp_path, monkeypatch, capsys,
     snapshot = {"rateLimitsByLimitId": {"codex": bucket}} if view == "map" else {"rateLimits": bucket}
     if view == "null-map":
         snapshot["rateLimitsByLimitId"] = None
-    _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert _read_snapshot(snapshot, tmp_path, monkeypatch) == [Reading("weekly", 0, 95.0)]
     assert capsys.readouterr().out == "  [Codex usage: weekly 0%]\n"
 
 
@@ -2926,11 +2942,11 @@ def test_codex_accepts_compatible_bucket_identity(tmp_path, monkeypatch, capsys,
 def test_codex_foreign_or_malformed_identity_is_unavailable(tmp_path, monkeypatch, capsys, view, identity):
     bucket = {"limitId": identity, "limitName": "codex", "primary": _quota_window(99, 10080)}
     snapshot = {"rateLimitsByLimitId": {"codex": bucket}} if view == "map" else {"rateLimits": bucket}
-    _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert _read_snapshot(snapshot, tmp_path, monkeypatch) == []
     assert capsys.readouterr().out == CODEX_UNAVAILABLE + "\n"
 
 
-@pytest.mark.parametrize("primary,secondary,halt,expected", [
+@pytest.mark.parametrize("primary,secondary,is_reached,expected", [
     (_quota_window(93, 10080), None, False, "weekly 93%"),
     (_quota_window(95, 10080), None, True, "weekly 95%"),
     (_quota_window(93, 10080), _quota_window(90, 300), True, "five-hour 90%"),
@@ -2941,15 +2957,10 @@ def test_codex_foreign_or_malformed_identity_is_unavailable(tmp_path, monkeypatc
     (_quota_window(89.999, 300), None, False, "five-hour 90%"),
     (_quota_window(94.999, 10080), None, False, "weekly 95%"),
 ])
-def test_codex_duration_and_unrounded_threshold_decisions(tmp_path, monkeypatch, capsys, primary, secondary, halt, expected):
+def test_codex_duration_and_unrounded_threshold_decisions(tmp_path, monkeypatch, capsys, primary, secondary, is_reached, expected):
     snapshot = {"rateLimits": {"primary": primary, "secondary": secondary}}
-    if halt:
-        with pytest.raises(HaltError) as exc:
-            _check_snapshot(snapshot, tmp_path, monkeypatch)
-        assert str(exc.value).splitlines()[0] == "Codex usage threshold reached"
-        assert "usage at" in str(exc.value).splitlines()[1]
-    else:
-        _check_snapshot(snapshot, tmp_path, monkeypatch)
+    readings = _read_snapshot(snapshot, tmp_path, monkeypatch)
+    assert (reached(readings) is not None) == is_reached
     output = capsys.readouterr().out
     assert expected in output
     assert CODEX_UNAVAILABLE not in output
@@ -2969,8 +2980,7 @@ def test_codex_duration_and_unrounded_threshold_decisions(tmp_path, monkeypatch,
 def test_codex_bad_sibling_never_hides_supported_breach(tmp_path, monkeypatch, capsys, invalid, valid_slot):
     other_slot = "secondary" if valid_slot == "primary" else "primary"
     snapshot = {"rateLimits": {valid_slot: _quota_window(95, 10080), other_slot: invalid}}
-    with pytest.raises(HaltError):
-        _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert reached(_read_snapshot(snapshot, tmp_path, monkeypatch)) == Reading("weekly", 95, 95.0)
     assert capsys.readouterr().out == "  [Codex usage: weekly 95%]\n"
 
 
@@ -2984,7 +2994,7 @@ def test_codex_bad_sibling_never_hides_supported_breach(tmp_path, monkeypatch, c
     {"rateLimits": {"primary": None, "secondary": None}},
 ])
 def test_codex_no_usable_observation_warns_without_invented_usage(tmp_path, monkeypatch, capsys, snapshot):
-    _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert _read_snapshot(snapshot, tmp_path, monkeypatch) == []
     assert capsys.readouterr().out == CODEX_UNAVAILABLE + "\n"
 
 
@@ -2997,11 +3007,11 @@ def test_codex_acquisition_fallback_preserves_interrupts(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(usage_module, "_read_rate_limits", fail)
     if isinstance(error, Exception):
-        usage_module._check_codex_usage_limits(common_settings(), tmp_path)
+        assert read_codex_usage(common_settings(), tmp_path) == []
         assert capsys.readouterr().out == CODEX_UNAVAILABLE + "\n"
     else:
         with pytest.raises(type(error)):
-            usage_module._check_codex_usage_limits(common_settings(), tmp_path)
+            read_codex_usage(common_settings(), tmp_path)
         assert capsys.readouterr().out == ""
 
 
@@ -3012,14 +3022,14 @@ def test_codex_logs_only_observed_window_usage(tmp_path, monkeypatch, capsys):
         "primary": {**_quota_window(22.2, 10080), "resetsAt": secret},
         "secondary": None,
     }}
-    _check_snapshot(snapshot, tmp_path, monkeypatch)
+    assert _read_snapshot(snapshot, tmp_path, monkeypatch) == [Reading("weekly", 22.2, 95.0)]
     output = capsys.readouterr().out
     assert output == "  [Codex usage: weekly 22%]\n"
     assert secret not in output
     assert "five-hour" not in output
 
 
-@pytest.mark.parametrize("output,halt,expected", [
+@pytest.mark.parametrize("output,is_reached,expected", [
     ("Current session: 90%", True, "session 90%"),
     ("Current week (all models): 95%", True, "week 95%"),
     ("Current session: 89.999%", False, "session 90%"),
@@ -3027,13 +3037,9 @@ def test_codex_logs_only_observed_window_usage(tmp_path, monkeypatch, capsys):
     ("Current session: 2%\\nCurrent week (all models): 95%", True, "week 95%"),
     ("Current session: 90%\\nCurrent week (all models): 3%", True, "session 90%"),
 ])
-def test_claude_independent_unrounded_thresholds(monkeypatch, capsys, output, halt, expected):
+def test_claude_independent_unrounded_thresholds(monkeypatch, capsys, output, is_reached, expected):
     monkeypatch.setattr(usage_module, "_run_usage_probe", lambda: output)
-    if halt:
-        with pytest.raises(HaltError):
-            _check_usage_limits(common_settings())
-    else:
-        _check_usage_limits(common_settings())
+    assert (reached(read_claude_usage(common_settings())) is not None) == is_reached
     log = capsys.readouterr().out
     assert expected in log
     assert "could not parse" not in log
@@ -3047,7 +3053,7 @@ def test_claude_unavailable_fallback_is_unchanged(monkeypatch, capsys, raises):
         return "unrecognized"
 
     monkeypatch.setattr(usage_module, "_run_usage_probe", probe)
-    _check_usage_limits(common_settings())
+    assert read_claude_usage(common_settings()) == []
     assert capsys.readouterr().out == "  [usage check: could not parse output, continuing]\n"
 
 
@@ -3061,7 +3067,6 @@ COMPLETION_ID = "abcdef01-2345-4678-9abc-def012345678"
 @pytest.fixture
 def completion_env(tmp_path, monkeypatch):
     import signal
-    from orchestrator import state
 
     project = tmp_path / "target"
     project.mkdir()
@@ -3074,7 +3079,8 @@ def completion_env(tmp_path, monkeypatch):
     )
     for name, value in (
         ("queue_exhausted", False), ("stop_requested", False), ("run_started", None),
-        ("tasks_done", 0), ("config", None), ("project_dir", None),
+        ("tasks_done", 0), ("config", None), ("project_dir", None), ("sigint_presses", 0),
+        ("usage_watcher", None),
     ):
         monkeypatch.setattr(state, name, value)
     old_handler = signal.getsignal(signal.SIGINT)
@@ -3104,8 +3110,7 @@ def completion_env(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", constructor)
     monkeypatch.setattr(main_module, "CodexAgentBackend", constructor)
-    monkeypatch.setattr(main_module, "_check_usage_limits", lambda *a: events.append("quota"))
-    monkeypatch.setattr(main_module, "_check_codex_usage_limits", lambda *a: events.append("quota"))
+    monkeypatch.setattr(main_module, "UsageWatcher", fake_usage_watcher_class(events, "register:"))
     monkeypatch.setattr(claude_module, "_resolve_claude", _unexpected_runtime)
     monkeypatch.setattr(codex_module, "_resolve_codex", _unexpected_runtime)
     monkeypatch.setattr(usage_module, "_run_usage_probe", _unexpected_runtime)
@@ -3164,7 +3169,7 @@ def test_cli_real_effective_queue_proves_exhaustion(completion_env, monkeypatch,
     assert main_module.state.queue_exhausted is True
     _assert_completion(env, "SUCCESS")
     count = 0 if queue in ("empty", "completed") else 2 if queue == "pending" else 1
-    assert env.events == ["constructor"] + ["quota", "process"] * count
+    assert env.events == ["constructor", "register:claude"] + ["process"] * count
     assert env.reports == ([Outcome.RUN_DONE] if count else [])
     assert "[ ] **Other queue**" in other.read_text()
     if queue == "breakpoint":
@@ -3190,7 +3195,7 @@ def test_cli_real_manual_stop_never_proves_exhaustion(completion_env, monkeypatc
     env.process = stop
     assert _completion_cli(env, monkeypatch, mode) is None
     assert main_module.state.queue_exhausted is False
-    assert env.events == ["constructor", "quota", "process"]
+    assert env.events == ["constructor", "register:claude", "process"]
     assert env.reports == [Outcome.MANUAL_STOP]
     _assert_completion(env, "FAIL")
     assert "SUCCESS: misleading" in capsys.readouterr().out
@@ -3382,7 +3387,7 @@ def test_completion_options_absent_preserve_explicit_runs(completion_env, monkey
     monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
     assert main_module.cli() is None
     assert main_module.state.queue_exhausted is True
-    assert env.events == ["constructor"]
+    assert env.events == ["constructor", "register:claude"]
     assert not env.proof.exists()
 
 
@@ -3626,7 +3631,7 @@ def test_completion_initially_empty_queue_with_stop_is_negative(completion_env, 
     main_module.state.stop_requested = True
     assert _completion_cli(env, monkeypatch, mode) is None
     assert main_module.state.queue_exhausted is False
-    assert env.events == ["constructor"]
+    assert env.events == ["constructor", "register:claude"]
     _assert_completion(env, "FAIL")
 
 
@@ -3671,6 +3676,7 @@ def test_the_answer_command_must_exist_before_any_head_is_asked(tmp_path, monkey
 
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", _unexpected)
     config = dataclasses.replace(_flow_config(), roles=dict(_HEAD_ROLES))
+    registered = _hold_usage_watcher(monkeypatch)
 
     with pytest.raises(HeadNotReachedError) as caught:
         main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
@@ -3678,6 +3684,7 @@ def test_the_answer_command_must_exist_before_any_head_is_asked(tmp_path, monkey
     lines = str(caught.value).splitlines()
     assert lines[0] == "A head could not be reached"
     assert lines[1] == f"The answer command {command} does not exist or is not executable"
+    assert registered == []
 
 
 def test_an_answer_command_that_is_not_executable_halts_the_same(tmp_path, monkeypatch):
@@ -3689,6 +3696,7 @@ def test_an_answer_command_that_is_not_executable_halts_the_same(tmp_path, monke
     monkeypatch.setattr(main_module, "ClaudeAgentBackend",
                         lambda agents=None: pytest.fail("no backend is built"))
     config = dataclasses.replace(_flow_config(), roles=dict(_HEAD_ROLES))
+    registered = _hold_usage_watcher(monkeypatch)
 
     with pytest.raises(HeadNotReachedError) as caught:
         main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
@@ -3696,6 +3704,7 @@ def test_an_answer_command_that_is_not_executable_halts_the_same(tmp_path, monke
     assert str(caught.value).splitlines()[1] == (
         f"The answer command {command} does not exist or is not executable"
     )
+    assert registered == []
 
 
 def test_a_run_with_no_head_role_makes_no_such_check(tmp_path, monkeypatch):
@@ -3703,8 +3712,9 @@ def test_a_run_with_no_head_role_makes_no_such_check(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "answer_command", lambda: command)
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
     config = dataclasses.replace(_flow_config())
+    _hold_usage_watcher(monkeypatch)
 
-    backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert backend.run(exchange="plans/01-slug", role=AgentRole.PLANNER, prompt="p", cwd="c", instructions="i")[0] != ""
     assert not command.exists()
@@ -3719,6 +3729,7 @@ def test_a_head_whose_address_cannot_be_read_halts_the_assembly_before_any_backe
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", _unexpected)
     monkeypatch.setattr(main_module, "CodexAgentBackend", _unexpected)
     config = dataclasses.replace(_flow_config(), roles=dict(_HEAD_ROLES))
+    registered = _hold_usage_watcher(monkeypatch)
 
     with pytest.raises(HeadNotReachedError) as caught:
         main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
@@ -3727,31 +3738,74 @@ def test_a_head_whose_address_cannot_be_read_halts_the_assembly_before_any_backe
     assert lines[0] == "A head could not be reached"
     assert lines[1] == "/repos/the-project max r-d"
     assert "missing" in lines[2]  # the locator's fault text
+    assert registered == []
 
 
-def test_a_head_role_prints_its_line_and_takes_no_usage_check(tmp_path, monkeypatch, capsys):
-    _executable_answer_command(monkeypatch, tmp_path)
-    repository = tmp_path / "the-project"
-    (repository / ".ai-factory" / "architects" / "max" / "r-d").mkdir(parents=True)
-    (repository / ".ai-factory" / "architects" / "max" / "r-d" / "address.json").write_text(
-        json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head"}),
+def _write_head_address(repository, runtime):
+    folder = repository / ".ai-factory" / "architects" / "max" / "r-d"
+    folder.mkdir(parents=True)
+    (folder / "address.json").write_text(
+        json.dumps({"session-id": "tid", "runtime": runtime, "session-name": "the head"}),
         encoding="utf-8",
     )
+
+
+def _head_planner_config(repository):
     roles = {role: ({"runtime": "head", "head": {
         "repository": str(repository), "owner": "max", "folder": "r-d",
     }} if role == "planner" else entry) for role, entry in _HEAD_ROLES.items()}
-    config = dataclasses.replace(_flow_config(), roles=roles)
-    checks = []
+    return dataclasses.replace(_flow_config(), roles=roles)
+
+
+def test_a_head_role_registers_the_runtime_its_address_names(tmp_path, monkeypatch, capsys):
+    """The other roles take Claude and the head's address names Codex, so `codex` can
+    only come from the head's locator. The head is the planner and registration runs
+    in role order: the registrations are `codex`, then the other roles' `claude`."""
+    _executable_answer_command(monkeypatch, tmp_path)
+    repository = tmp_path / "the-project"
+    _write_head_address(repository, "codex")
+    config = _head_planner_config(repository)
+    registered = _hold_usage_watcher(monkeypatch)
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
-    monkeypatch.setattr(main_module, "_check_usage_limits", lambda c: checks.append("claude"))
 
-    backend, usage_check = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    backend = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
-    usage_check()
-    assert checks == ["claude"]  # a head's role starts no usage check of its own
+    assert registered == ["codex", "claude"]
     assert AgentRole.PLANNER not in backend.role_settings  # a head role carries no settings
     out = capsys.readouterr().out
     assert f"  planner: head {repository} max r-d\n" in out
+
+
+def test_a_head_whose_address_fails_on_the_registration_read_is_not_reached(tmp_path, monkeypatch):
+    """The registration reads the address a second time, after the reachability check;
+    a locator fault on that read is the refusal `HeadNotReachedError`, and nothing is
+    registered for the head."""
+    _executable_answer_command(monkeypatch, tmp_path)
+    repository = tmp_path / "the-project"
+    _write_head_address(repository, "codex")
+    config = _head_planner_config(repository)
+    registered = _hold_usage_watcher(monkeypatch)
+    monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
+    real_read_address = main_module.read_address
+    reads = []
+
+    def read_once_then_fail(identity):
+        reads.append(identity)
+        if len(reads) > 1:
+            raise LocatorFault("the locator went missing")
+        return real_read_address(identity)
+
+    monkeypatch.setattr(main_module, "read_address", read_once_then_fail)
+
+    with pytest.raises(HeadNotReachedError) as caught:
+        main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+
+    assert len(reads) == 2
+    lines = str(caught.value).splitlines()
+    assert lines[0] == "A head could not be reached"
+    assert lines[1] == f"{repository} max r-d"
+    assert lines[2] == "the locator went missing"
+    assert registered == []
 
 
 def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path, monkeypatch):
@@ -3828,9 +3882,12 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     common = common_settings(hermes_instances={"main": {"server": "https://hermes.invalid", "port": 443,
                                                        "key_file": str(tmp_path / "k.pem")}})
 
-    backend, _usage_check = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
+    registered = _hold_usage_watcher(monkeypatch)
+
+    backend = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole), (Repository(directory=tmp_path, folder=None),))
 
     assert sorted(built) == ["claude", "codex", "hermes"]  # the head's backend needs no constructor here
+    assert registered == ["claude", "codex", "claude"]  # Hermes registers none; the head's address names claude
     for role, kind in ((AgentRole.PLANNER, "claude"), (AgentRole.PLAN_REVIEWER, "codex"),
                        (AgentRole.IMPLEMENTER, "hermes")):
         text, _session = backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="i")
@@ -3867,7 +3924,17 @@ def _write_scenario(env, name, text):
 
 
 def _head_roles(env):
-    """The scenario settings' roles with the builder and the razor played by heads."""
+    """The scenario settings' roles with the builder and the razor played by heads.
+
+    Each head's address is readable and names Codex, a runtime the walk's roles do
+    not take, so a Codex registration can only come from a head's locator."""
+    for word in ("builder", "razor"):
+        folder = env.project / ".ai-factory" / "architects" / "o" / word
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "address.json").write_text(
+            json.dumps({"session-id": f"{word}-sid", "runtime": "codex", "session-name": word}),
+            encoding="utf-8",
+        )
     return scenario_settings({
         word: {"runtime": "head", "head": {"repository": str(env.project), "owner": "o", "folder": word}}
         for word in ("builder", "razor")
@@ -3887,7 +3954,7 @@ def test_run_scenario_stop_in_first_walk_starts_no_second_walk(completion_env, m
     with pytest.raises(SystemExit) as caught:
         _scenario_cli(env, monkeypatch, "two")
     assert caught.value.code == 0
-    assert env.events == ["constructor", "quota", "process"]
+    assert env.events == ["constructor", "register:claude", "process"]
     assert env.reports == [Outcome.MANUAL_STOP]
     _assert_completion(env, "FAIL")
     assert "SCENARIO DONE" not in capsys.readouterr().out
@@ -3958,6 +4025,11 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
         assert env.reports == [Outcome.RUN_DONE]
         _assert_completion(env, "SUCCESS")
         assert "SCENARIO DONE" in capsys.readouterr().out
+    if mode == "implement":
+        # The close heads register before any step runs, each as the runtime its address names.
+        assert env.events[:2] == ["register:codex"] * 2
+        assert env.events.count("register:codex") == 2
+        assert "register:claude" in env.events
 
 
 @pytest.mark.parametrize("ending", ["ends-well", "stopped", "ends-abnormally"])
@@ -4041,6 +4113,9 @@ def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(c
     assert _scenario_cli(env, monkeypatch, "closing", roadmap="roadmaps/alice.md") is None
     assert captured == ["roadmaps/alice.md"]
     assert closed == captured
+    assert env.events[:2] == ["register:codex"] * 2  # one registration per close head, before the walk
+    assert env.events.count("register:codex") == 2
+    assert env.events.count("register:claude") == 1  # the walk's roles
 
 
 def test_run_scenario_walks_the_roadmap_the_guard_returns(completion_env, monkeypatch):
@@ -4101,7 +4176,11 @@ def test_run_close_step_with_unresolvable_roadmap_reports_halted(completion_env,
         _scenario_cli(env, monkeypatch, "implement", roadmap="roadmaps/missing.md")
     assert caught.value.code == 0
     assert env.reports == [Outcome.HALTED]
-    assert "HALTED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "HALTED" in out
+    assert "The roadmap does not exist: .ai-factory/roadmaps/missing.md" in out
+    assert "A head could not be reached" not in out
+    assert env.events == ["register:codex"] * 2  # the heads alone: the halt comes before any walk
     _assert_completion(env, "FAIL")
 
 
@@ -4177,7 +4256,6 @@ def test_run_close_step_refusal_names_the_settings_file_of_the_derived_slug(
 
 @pytest.fixture
 def closure_walk(tmp_path, monkeypatch):
-    from orchestrator import state
 
     project = tmp_path / "target"
     project.mkdir()
@@ -4193,7 +4271,7 @@ def closure_walk(tmp_path, monkeypatch):
         roadmap_path.write_text(roadmap, encoding="utf-8")
         return pipeline_module._run_dynamic_loop(
             project, roadmap_path, _flow_config(), process_fn, IMPLEMENT_MODE,
-            usage_check=lambda: None, closure_owed=closure_owed, alerts=common_settings(),
+            closure_owed=closure_owed, alerts=common_settings(),
         )
 
     return SimpleNamespace(walk=walk, roadmap_path=roadmap_path, reported=reported, state=state)

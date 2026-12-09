@@ -36,7 +36,7 @@ from .roadmap import mark_done, parse_roadmap
 from .runtime import _run_summary
 from . import state
 
-# The outcomes a walk ends in; a person's stop ends it with None.
+# The outcomes a walk ends in; a requested stop (a person's or the usage watcher's) ends it with None.
 NO_TASK = "no-task"
 CLOSURE_OWED = "closure-owed"
 
@@ -361,7 +361,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
 
 def _run_dynamic_loop(
     project_dir: Path, roadmap_path: Path, config: OrchestratorConfig, process_fn, mode: Mode, *,
-    usage_check: Callable[[], None], closure_owed: Callable[[], bool] | None = None,
+    closure_owed: Callable[[], bool] | None = None,
     alerts: NotificationSettingsProtocol,
 ) -> str | None:
     """Dynamically re-scan the roadmap before each task, always running the first unchecked one.
@@ -369,7 +369,7 @@ def _run_dynamic_loop(
     Returns the outcome the walk ended in: ``NO_TASK`` when the queue is empty,
     ``CLOSURE_OWED`` when ``closure_owed`` is given and reports a phase that owes
     a closure (checked before every task, startup included, and before the
-    empty-queue test), and ``None`` when a person stopped the run.
+    empty-queue test), and ``None`` when a requested stop, a person's or the usage watcher's, ended the run.
     """
     plans_dir = _artifact_dir(project_dir, mode, PLANS_DIRNAME)
     plans_dir.mkdir(parents=True, exist_ok=True)
@@ -419,7 +419,6 @@ def _run_dynamic_loop(
         last_signature = signature
 
         i = _next_number(plans_dir)
-        usage_check()
 
         if task.section != current_section:
             current_section = task.section
