@@ -12,7 +12,7 @@ Before each task the engine reads the roadmap again and takes the first open tas
 4. **Verify.** The engine stages the tree and hands its state to the verifier as a commit on the task's own ref, never in the branch's history ([How the code travels](../shared-services/agent-runtime.md#how-the-code-travels)). In `orchestrator implement` the verifier is the code reviewer; in `orchestrator test` it is a real test run ([Test mode](test-mode.md)). A verification that does not pass sends its output to the implementer, which builds again, until the verification passes or the budget is spent.
 5. **Mark done and commit.** The task is marked done in the roadmap and committed with its mark in the same commit, then pushed ([Git repository](../shared-services/reference/target-project.md#git-repository)). The task's refs are cleared and the alert `task` is sent.
 
-When no task is open the run ends and the alert `done` is sent.
+When no task is open the run ends and the alert `done` is sent, unless a stop is pending: a pending stop outranks an empty queue, and the run ends as a stop with the alert `stop`.
 
 ## The budget
 

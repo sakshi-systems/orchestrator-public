@@ -3625,13 +3625,17 @@ def test_completion_missing_parent_preserves_exhausted_return(completion_env, mo
 
 
 @pytest.mark.parametrize("mode", ["implement", "test"])
-def test_completion_initially_empty_queue_with_stop_is_negative(completion_env, monkeypatch, mode):
+def test_completion_initially_empty_queue_with_stop_is_negative(completion_env, monkeypatch, mode, capsys):
     env = completion_env
     _completion_roadmap(env, mode)
     main_module.state.stop_requested = True
     assert _completion_cli(env, monkeypatch, mode) is None
     assert main_module.state.queue_exhausted is False
     assert env.events == ["constructor", "register:claude"]
+    assert env.reports == [Outcome.MANUAL_STOP]
+    out = capsys.readouterr().out
+    assert "Stop requested" in out
+    assert "All tasks are done!" not in out
     _assert_completion(env, "FAIL")
 
 
@@ -4312,3 +4316,47 @@ def test_a_walk_whose_last_task_leaves_a_closure_owed_ends_closure_owed(closure_
     assert calls == ["1.1 — Alpha"]
     assert Outcome.RUN_DONE not in closure_walk.reported
     assert closure_walk.state.queue_exhausted is False
+
+
+def test_a_stop_set_while_the_roadmap_is_read_in_the_loop_outranks_the_empty_queue(closure_walk, monkeypatch):
+    real_parse = pipeline_module.parse_roadmap
+
+    def parse_then_stop(path):
+        result = real_parse(path)
+        if not [m for m in result.tasks if not m.done]:
+            closure_walk.state.stop_requested = True
+        return result
+
+    monkeypatch.setattr(pipeline_module, "parse_roadmap", parse_then_stop)
+
+    def process(task, index, phase_session_id):
+        mark_done(closure_walk.roadmap_path, task)
+
+    result = closure_walk.walk(
+        "## Phase 1 — the phase\n\n- [ ] **1.1 — Alpha** — open\n",
+        process,
+        lambda: False,
+    )
+
+    assert result is None
+    assert closure_walk.reported == [Outcome.MANUAL_STOP]
+    assert closure_walk.state.queue_exhausted is False
+
+
+def test_a_walk_over_an_empty_queue_with_a_stop_pending_reports_the_stop(closure_walk, capsys):
+    closure_walk.state.stop_requested = True
+    calls = []
+
+    result = closure_walk.walk(
+        "## Phase 1 — the phase\n\n- [x] **1.1 — Alpha** — done\n",
+        lambda *args: calls.append(args),
+        lambda: False,
+    )
+
+    assert result is None
+    assert closure_walk.reported == [Outcome.MANUAL_STOP]
+    assert closure_walk.state.queue_exhausted is False
+    assert calls == []
+    out = capsys.readouterr().out
+    assert "Stop requested" in out
+    assert "All tasks are done!" not in out

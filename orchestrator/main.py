@@ -518,7 +518,7 @@ def _run_outcome_chain(
     a walk a requested stop ended (`RunStoppedError`) exits with status 0, prints
     no frame and sends no report of its own: `_with_caffeinate` has printed
     `>>> Ran for … before stopping.` before it, and the loop has reported the
-    stop except at its empty-queue early return;
+    stop;
     any other exception is reported as an error and re-raised. Returns True
     when `run` returns."""
     try:

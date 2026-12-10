@@ -366,10 +366,12 @@ def _run_dynamic_loop(
 ) -> str | None:
     """Dynamically re-scan the roadmap before each task, always running the first unchecked one.
 
-    Returns the outcome the walk ended in: ``NO_TASK`` when the queue is empty,
-    ``CLOSURE_OWED`` when ``closure_owed`` is given and reports a phase that owes
-    a closure (checked before every task, startup included, and before the
-    empty-queue test), and ``None`` when a requested stop, a person's or the usage watcher's, ended the run.
+    Returns the outcome the walk ended in: ``NO_TASK`` when the queue is empty
+    and no stop is pending, ``CLOSURE_OWED`` when ``closure_owed`` is given and
+    reports a phase that owes a closure (checked before every task, startup
+    included, and before the empty-queue test), and ``None`` when a requested
+    stop, a person's or the usage watcher's, ended the run, over an empty queue
+    too: a pending stop outranks the empty queue.
     """
     plans_dir = _artifact_dir(project_dir, mode, PLANS_DIRNAME)
     plans_dir.mkdir(parents=True, exist_ok=True)
@@ -381,18 +383,18 @@ def _run_dynamic_loop(
     # Startup summary (printed once)
     result = parse_roadmap(roadmap_path)
     pending = [m for m in result.tasks if not m.done]
-    if not pending:
-        if not state.stop_requested:
-            state.queue_exhausted = True
-            if closure_owed is not None:
-                report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
+    if not pending and not state.stop_requested:
+        state.queue_exhausted = True
+        if closure_owed is not None:
+            report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
         print("All tasks are done!")
         return NO_TASK
-    if result.breakpoint_hit:
-        total = len(result.tasks) + result.tasks_after_breakpoint
-        print(f"Found {len(pending)} pending tasks out of {total} total (stopped at breakpoint — {result.tasks_after_breakpoint} tasks after marker not queued).")
-    else:
-        print(f"Found {len(pending)} pending tasks out of {len(result.tasks)} total.")
+    if pending:
+        if result.breakpoint_hit:
+            total = len(result.tasks) + result.tasks_after_breakpoint
+            print(f"Found {len(pending)} pending tasks out of {total} total (stopped at breakpoint — {result.tasks_after_breakpoint} tasks after marker not queued).")
+        else:
+            print(f"Found {len(pending)} pending tasks out of {len(result.tasks)} total.")
 
     current_section: str | None = None
     phase_session_id: str | None = None
@@ -404,8 +406,9 @@ def _run_dynamic_loop(
         result = parse_roadmap(roadmap_path)
         pending = [m for m in result.tasks if not m.done]
         if not pending:
-            if not state.stop_requested:
-                state.queue_exhausted = True
+            if state.stop_requested:
+                break
+            state.queue_exhausted = True
             report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
             return NO_TASK
 
