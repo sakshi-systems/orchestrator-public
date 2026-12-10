@@ -28,7 +28,7 @@ from .codex_cli import CodexAgentBackend
 from .closure import DONE, CloseStep
 from .common_settings import CommonSettings, load_common_settings, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
-from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, UsageRefusal
+from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, UsageRefusal
 from .exchange import answer_command
 from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
@@ -44,7 +44,8 @@ from .layout import (
 )
 from .notify import Outcome, report
 from .pipeline import CLOSURE_OWED, IMPLEMENT_MODE, NO_TASK, TEST_MODE, Mode, _artifact_dir, _run_dynamic_loop, process_task
-from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, Repository, StepKindProtocol
+from .ports import AgentBackendProtocol, ImplementerResultProtocol, Repository, StepKindProtocol
+from .roles import AgentRole
 from .repositories import find_run_tree
 from .roadmap import validate_roadmap_path
 from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
@@ -52,6 +53,8 @@ from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_sce
 from .scenario_lookup import check_arguments, check_template, resolve_scenario, resolve_template
 from .scenario_run import run_scenario
 from .scenario_settings import load_scenario_settings
+from .surface import adopt
+from . import surface
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
 from .usage import UsageWatcher
 from .user_slug import USER_SLUG_MISSING, user_slug
@@ -661,15 +664,27 @@ def cli() -> None:
     dispose_parser.error = _refuse_usage
     dispose_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
 
+    adopt_parser = subparsers.add_parser(
+        "adopt",
+        help="Record the install's surface value in a project",
+        description=(
+            "Record the install's surface value in the project's .ai-factory/orchestrator-surface. "
+            "A head runs it after migrating the project, or on a new project. "
+            "It never lowers a newer value and never replaces a malformed or unreadable file."
+        ),
+    )
+    adopt_parser.error = _refuse_usage
+    adopt_parser.add_argument("project_dir", help="Path to the project directory")
+
     try:
         args, extras = parser.parse_known_args()
     except UsageRefusal as e:
         refuse(e)
     if extras:
         # What parse_args says here for the run's own commands, kept as it
-        # was; a command over a run's data refuses the same leftovers as
-        # one line with status 1.
-        if args.command in ("show", "rollback", "sweep", "dispose"):
+        # was; a command over a run's data, and adopt, refuse the same
+        # leftovers as one line with status 1.
+        if args.command in ("show", "rollback", "sweep", "dispose", "adopt"):
             refuse(UsageRefusal(f"unrecognized arguments: {' '.join(extras)}"))
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
     if args.command is None:
@@ -691,6 +706,22 @@ def cli() -> None:
             completion_path = _external_evidence_path(project_dir, Path(completion_file))
         except ValueError as e:
             parser.error(str(e))
+
+    if args.command == "adopt":
+        # The command reads no configuration, settings or roadmap and writes
+        # no proof: it records the install's surface value in the project.
+        try:
+            print(adopt(project_dir))
+        except (SurfaceRefusal, OSError) as e:
+            refuse(e)
+        return
+
+    # The root's first act for every command that takes a project: a project a
+    # release has moved past meets this refusal before a narrower one.
+    try:
+        surface.check_surface(project_dir)
+    except SurfaceRefusal as e:
+        refuse(e)
 
     if args.command == "dispose":
         # The command answers from the run's data alone and touches none of

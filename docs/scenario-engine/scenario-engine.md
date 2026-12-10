@@ -64,7 +64,7 @@ An alert is a notification to the person through the operator channel, Telegram 
 
 ### A scenario
 
-A step can call another scenario by name. It runs as one step, and its end is the step's outcome. A called scenario sees the named values its caller holds at the call, those a command printed earlier, the run's declared arguments and the engine's own, and fills its templates from them; what it prints in turn its caller sees after it ends. These are the values the call is made with, the ones the engine records in the position, and the `scenario` step needs no key of its own to pass them.
+A step can call another scenario by name. It runs as one step, and its end is the step's outcome. A called scenario sees the named values its caller holds at the call, those a command printed earlier, the run's declared arguments and the engine's own, and fills its templates from them; what it prints in turn its caller sees after it ends. The step may also pass values of its own to the called scenario's declared arguments, checked as `--arg` is checked, so one scenario can call another several times with a different value each time. The values the call is made with, its caller's and its own, are the ones the engine records in the position.
 
 ## How data passes
 

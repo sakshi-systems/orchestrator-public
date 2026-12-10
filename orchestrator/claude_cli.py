@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 from . import state
 from .errors import NetworkError, RateLimitError
-from .ports import AgentRole, RoleSetting, resolve_role_settings
+from .ports import RoleSetting, resolve_role_settings
 from .process_control import (
     kill_active_child,
     kill_process_group,
@@ -360,11 +360,11 @@ def _run_claude(
     raise RuntimeError("All retry attempts exhausted")
 
 
-_ROLE_TOOLS: dict[AgentRole, tuple[str, ...]] = {
-    AgentRole.PLANNER: ("Read", "Write", "Glob", "Grep", "Bash"),
-    AgentRole.PLAN_REVIEWER: ("Read", "Write", "Glob", "Grep", "Bash"),
-    AgentRole.IMPLEMENTER: ("Read", "Write", "Edit", "Bash", "Glob", "Grep"),
-    AgentRole.CODE_REVIEWER: ("Read", "Write", "Glob", "Grep", "Bash"),
+_ROLE_TOOLS: dict[str, tuple[str, ...]] = {
+    "planner": ("Read", "Write", "Glob", "Grep", "Bash"),
+    "plan_reviewer": ("Read", "Write", "Glob", "Grep", "Bash"),
+    "implementer": ("Read", "Write", "Edit", "Bash", "Glob", "Grep"),
+    "code_reviewer": ("Read", "Write", "Glob", "Grep", "Bash"),
 }
 
 
@@ -384,14 +384,14 @@ class ClaudeAgentBackend:
         self._role_settings = MappingProxyType(resolve_role_settings(agents))
 
     @property
-    def role_settings(self) -> Mapping[AgentRole, RoleSetting]:
-        """The immutable snapshot of resolved settings for every role."""
+    def role_settings(self) -> Mapping[str, RoleSetting]:
+        """The immutable snapshot of resolved settings for every role the block holds."""
         return self._role_settings
 
     def run(
         self,
         *,
-        role: AgentRole,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,
@@ -399,6 +399,12 @@ class ClaudeAgentBackend:
         exchange: str,
         bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]:
+        """Carry out the role's turn. A role the block holds no settings for, or
+        that has no tools here, raises `ValueError` before any process starts."""
+        if role not in self.role_settings:
+            raise ValueError(f"Claude has no settings for the role {str(role)!r}")
+        if role not in _ROLE_TOOLS:
+            raise ValueError(f"Claude has no tools for the role {str(role)!r}")
         settings = self.role_settings[role]
         return _run_claude(
             prompt=prompt,

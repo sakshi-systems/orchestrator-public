@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 
 from . import state
 from .errors import NetworkError, RateLimitError
-from .ports import AgentRole, RoleSetting, resolve_role_settings
+from .ports import RoleSetting, resolve_role_settings
 from .process_control import kill_process_group, register_usage_read, unregister_usage_read
 
 
@@ -518,14 +518,14 @@ class CodexAgentBackend:
         self._role_settings = MappingProxyType(resolve_role_settings(agents))
 
     @property
-    def role_settings(self) -> Mapping[AgentRole, RoleSetting]:
-        """The immutable snapshot of resolved settings for every role."""
+    def role_settings(self) -> Mapping[str, RoleSetting]:
+        """The immutable snapshot of resolved settings for every role the block holds."""
         return self._role_settings
 
     def run(
         self,
         *,
-        role: AgentRole,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,
@@ -541,11 +541,16 @@ class CodexAgentBackend:
         persists raises `NetworkError`, and any other failure or protocol
         defect raises `RuntimeError`. A failed invocation never returns.
 
+        A role the block holds no settings for raises `ValueError` before
+        anything else is checked or any child is started.
+
         Only `session_id=None` creates a thread. A supplied value that is not
         canonical UUID text raises `ValueError` before any argument vector is
         built or any child is started; a canonical value is passed to native
         continuation unchanged.
         """
+        if role not in self.role_settings:
+            raise ValueError(f"Codex has no settings for the role {str(role)!r}")
         settings = self.role_settings[role]
         if session_id is not None and not _is_canonical_uuid(session_id):
             raise ValueError(

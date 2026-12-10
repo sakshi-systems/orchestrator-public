@@ -19,7 +19,7 @@ from .common_settings import (
     shipped_config,
     validate_player_shape,
 )
-from .ports import AgentRole
+from .roles import AgentRole
 from .roadmap import is_tests_roadmap, roadmap_path_refusal, validate_roadmap_path
 
 

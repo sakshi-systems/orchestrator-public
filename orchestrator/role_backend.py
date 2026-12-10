@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Protocol, cast
 
-from .ports import AgentBackendProtocol, AgentRole, RoleSetting
+from .ports import AgentBackendProtocol, RoleSetting
 
 
 def backend_key(entry: Mapping[str, object]) -> str:
@@ -28,7 +28,7 @@ class _RoleSettingsBackend(AgentBackendProtocol, Protocol):
     """A backend of a local runtime: the invocation port plus its resolved role settings."""
 
     @property
-    def role_settings(self) -> Mapping[AgentRole, RoleSetting]: ...
+    def role_settings(self) -> Mapping[str, RoleSetting]: ...
 
 
 class RoleRoutedBackend:
@@ -54,30 +54,29 @@ class RoleRoutedBackend:
         """The effective runtime of each role, keyed by role, as the record the sidecar holds."""
         return self._runtimes
 
-    def runtime_of(self, role: AgentRole) -> str:
+    def runtime_of(self, role: str) -> str:
         """The name of the runtime the effective record gives `role`."""
-        return self._runtimes[role.value]["runtime"]
+        return self._runtimes[role]["runtime"]
 
-    def _backend_of(self, role: AgentRole) -> AgentBackendProtocol:
-        return self._backends[backend_key(self._runtimes[role.value])]
+    def _backend_of(self, role: str) -> AgentBackendProtocol:
+        return self._backends[backend_key(self._runtimes[role])]
 
     @property
-    def role_settings(self) -> Mapping[AgentRole, RoleSetting]:
+    def role_settings(self) -> Mapping[str, RoleSetting]:
         """Each local-runtime role's resolved settings, from the backend of that
         role's runtime, over the roles the record holds, in the record's order;
         a role on Hermes or a head carries none."""
-        settings: dict[AgentRole, RoleSetting] = {}
+        settings: dict[str, RoleSetting] = {}
         for name in self._runtimes:
-            role = AgentRole(name)
             if self._runtimes[name]["runtime"] in ("hermes", "head"):
                 continue
-            settings[role] = cast(_RoleSettingsBackend, self._backend_of(role)).role_settings[role]
+            settings[name] = cast(_RoleSettingsBackend, self._backend_of(name)).role_settings[name]
         return MappingProxyType(settings)
 
     def run(
         self,
         *,
-        role: AgentRole,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,

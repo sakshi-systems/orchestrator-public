@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .artifact_layout import PLAN_REVIEWS_DIRNAME, PLANS_DIRNAME, REVIEWS_DIRNAME, artifact_dir
-from .ports import AgentRole
 
 POLL_SECONDS = 2
 
@@ -72,21 +71,17 @@ def remove_call(paths: ExchangePaths) -> None:
         path.unlink(missing_ok=True)
 
 
-def remove_task(project_dir: Path, plan_path: Path) -> None:
+def remove_task(project_dir: Path, plan_path: Path, prefixes: tuple[str, ...]) -> None:
     """Remove the task's exchange files under its roadmap's artifact segment.
 
     In the exchange's `plans`, `plan-reviews` and `reviews` directories under
     the segment — `plan_path`'s directory relative to `<project>/.ai-factory/
-    plans` — every file named `<role value>-<plan stem>` followed by `.` or
-    `-`, for each of the run's roles, and nothing else. A directory that does
-    not exist is not an error, and nothing that does not exist is removed.
+    plans` — every file whose name begins with one of `prefixes`, which the
+    caller names, and nothing else. A directory that does not exist is not an
+    error, and nothing that does not exist is removed.
     """
     root = _ROOT / _digest_of(project_dir)
     segment = plan_path.parent.relative_to(artifact_dir(project_dir, PLANS_DIRNAME, None))
-    stem = plan_path.stem
-    prefixes = tuple(
-        (f"{role.value}-{stem}.", f"{role.value}-{stem}-") for role in AgentRole
-    )
     for name in _DIRS:
         directory = root / name
         if segment.parts:
@@ -94,5 +89,5 @@ def remove_task(project_dir: Path, plan_path: Path) -> None:
         if not directory.is_dir():
             continue
         for entry in directory.iterdir():
-            if any(entry.name.startswith(prefix) for pair in prefixes for prefix in pair):
+            if entry.name.startswith(prefixes):
                 entry.unlink(missing_ok=True)

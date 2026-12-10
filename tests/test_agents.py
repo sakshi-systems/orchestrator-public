@@ -23,6 +23,7 @@ from orchestrator.agents import (
     TestRunner,
     _load_prompt,
 )
+from orchestrator.instructions import load_shared_prompt
 from orchestrator.claude_cli import ClaudeAgentBackend, _classify_result
 from orchestrator.process_control import kill_active_child
 from orchestrator.errors import EmptyAnswerError, EscalationError, HaltError, RateLimitError
@@ -36,7 +37,10 @@ from orchestrator.protocol import (
     _write_session,
     _write_sessions,
 )
-from orchestrator.ports import AgentRole, IterationState, Repository, RoleSetting
+from orchestrator.artifact_layout import task_call_prefixes
+from orchestrator.exchange import exchange_paths, remove_task
+from orchestrator.ports import IterationState, Repository, RoleSetting
+from orchestrator.roles import AgentRole
 from tests.fakes import FakeAgentBackend, shipped_agents
 
 _ITERATION = IterationState(repository=Repository(directory=Path("project"), folder=None), base="0" * 40, commit="1" * 40, ref="refs/orchestrator-iteration/01-slug")
@@ -1519,13 +1523,13 @@ def test_planner_and_code_reviewer_pass_complete_instructions_in_their_own_sessi
     for call in backend.calls[:2]:
         assert call.role is AgentRole.PLANNER
         assert call.instructions == planner.system_prompt
-        for name in ("planner", "escalation"):
-            assert _load_prompt(name) in call.instructions
+        assert _load_prompt("planner") in call.instructions
+        assert load_shared_prompt("escalation") in call.instructions
     for call in backend.calls[2:]:
         assert call.role is AgentRole.CODE_REVIEWER
         assert call.instructions == code_reviewer.system_prompt
-        for name in ("reviewer", "escalation"):
-            assert _load_prompt(name) in call.instructions
+        assert _load_prompt("reviewer") in call.instructions
+        assert load_shared_prompt("escalation") in call.instructions
     for call in backend.calls:
         assert call.cwd == str(tmp_path)
     assert [c.session_id for c in backend.calls] == [
@@ -1560,7 +1564,7 @@ def test_implementer_fixes_continue_session_with_complete_instructions(tmp_path)
         assert call.role is AgentRole.IMPLEMENTER
         assert call.instructions == impl.system_prompt
         assert _load_prompt("implementer") in call.instructions
-        assert _load_prompt("escalation") in call.instructions
+        assert load_shared_prompt("escalation") in call.instructions
     assert first.session_id is None
     assert second.session_id == backend.returned[0]
     assert "## Plan\n\n# Plan: The work" in first.prompt
@@ -1665,7 +1669,7 @@ def test_plan_review_attempts_inherit_no_session(tmp_path):
         assert call.role is AgentRole.PLAN_REVIEWER
         assert call.cwd == str(tmp_path)
         assert _load_prompt("reviewer") in call.instructions
-        assert _load_prompt("escalation") in call.instructions
+        assert load_shared_prompt("escalation") in call.instructions
     sessions = json.loads(plan_path.with_suffix(".json").read_text())
     assert sessions == {
         "plan-reviewer-1": backend.returned[0],
@@ -1758,14 +1762,50 @@ def test_claude_backend_exposes_the_shipped_block(monkeypatch):
     assert ClaudeAgentBackend(shipped_agents("claude")).role_settings == expected
 
 
-@pytest.mark.parametrize("role", list(AgentRole))
-def test_claude_backend_refuses_a_block_missing_a_role(monkeypatch, role):
+def _recorded_claude_calls(monkeypatch):
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
+    calls: list[dict] = []
+    monkeypatch.setattr(claude_cli, "_run_claude", lambda **kw: calls.append(kw) or ("out", "sid"))
+    return calls
+
+
+def _claude_call(backend, role):
+    return backend.run(role=role, prompt="p", cwd="/tmp", instructions="i", exchange="x")
+
+
+@pytest.mark.parametrize("role", list(AgentRole))
+def test_claude_backend_refuses_a_name_the_block_does_not_hold(monkeypatch, role):
+    calls = _recorded_claude_calls(monkeypatch)
     agents = shipped_agents("claude")
     del agents[role.value]
+    backend = ClaudeAgentBackend(agents)
 
-    with pytest.raises(KeyError):
-        ClaudeAgentBackend(agents)
+    with pytest.raises(ValueError, match=role.value):
+        _claude_call(backend, role.value)
+    assert calls == []
+
+
+def test_claude_backend_refuses_a_held_name_that_has_no_tools(monkeypatch):
+    calls = _recorded_claude_calls(monkeypatch)
+    agents = shipped_agents("claude")
+    agents["architect"] = {"model": "m", "effort": "e"}
+    backend = ClaudeAgentBackend(agents)
+
+    with pytest.raises(ValueError, match="architect.*tools|tools.*architect"):
+        _claude_call(backend, "architect")
+    assert calls == []
+
+
+def test_claude_backend_takes_a_plain_string_name(monkeypatch):
+    calls = _recorded_claude_calls(monkeypatch)
+    backend = ClaudeAgentBackend(shipped_agents("claude"))
+
+    _claude_call(backend, "implementer")
+
+    settings = backend.role_settings["implementer"]
+    assert calls[0]["allowed_tools"] == ["Read", "Write", "Edit", "Bash", "Glob", "Grep"]
+    assert calls[0]["model"] == settings.model
+    assert calls[0]["effort"] == settings.effort
 
 
 def test_claude_backend_settings_are_read_only_and_detached_from_input(monkeypatch):
@@ -1871,20 +1911,68 @@ def test_each_role_passes_the_exchange_its_artifact_gives(tmp_path):
     }.get(call.role, "REVIEW_PASS\n" if call.role is not AgentRole.IMPLEMENTER else "Did the work.\n"))
 
     Planner(tmp_path, backend).plan("T", "D", plan_path)
-    assert backend.calls[-1].exchange == "plans/john-doe/01-slug"
+    assert backend.calls[-1].exchange == "plans/john-doe/planner-01-slug"
 
     Planner(tmp_path, backend).plan("T", "D", plan_path, plan_review_path=plan_review_path)
-    assert backend.calls[-1].exchange == "plan-reviews/john-doe/01-slug-plan-review-1"
+    assert backend.calls[-1].exchange == "plan-reviews/john-doe/planner-01-slug-plan-review-1"
 
     PlanReviewer(tmp_path, backend).review_plan(plan_path, plan_review_path, 1)
-    assert backend.calls[-1].exchange == "plan-reviews/john-doe/01-slug-plan-review-1"
+    assert backend.calls[-1].exchange == "plan-reviews/john-doe/plan_reviewer-01-slug-plan-review-1"
 
     CodeReviewer(tmp_path, backend).review(plan_path, review_2, prev_review_path=review_1,
                                            iteration_states=(iteration,))
-    assert backend.calls[-1].exchange == "reviews/john-doe/01-slug-review-2"
+    assert backend.calls[-1].exchange == "reviews/john-doe/code_reviewer-01-slug-review-2"
 
     Implementer(tmp_path, backend, result=WorkingTreeResult()).implement(plan_path, answer_path)
-    assert backend.calls[-1].exchange == "reviews/john-doe/01-slug-implementer-1"
+    assert backend.calls[-1].exchange == "reviews/john-doe/implementer-01-slug-implementer-1"
+
+
+def test_every_exchange_the_callers_name_is_swept_with_its_task_and_no_other(tmp_path):
+    factory = tmp_path / ".ai-factory"
+    plans = factory / "plans" / "john-doe"
+    plans.mkdir(parents=True)
+    (factory / "plan-reviews" / "john-doe").mkdir(parents=True)
+    (factory / "reviews" / "john-doe").mkdir(parents=True)
+    plan_path = plans / "01-slug.md"
+    plan_path.write_text("# Plan")
+    answer_path = factory / "reviews" / "john-doe" / "01-slug-implementer-1.md"
+    answer_path.write_text("Did the work.")
+    plan_review_path = factory / "plan-reviews" / "john-doe" / "01-slug-plan-review-1.md"
+    plan_review_path.write_text("Review notes")
+    review_1 = factory / "reviews" / "john-doe" / "01-slug-review-1.md"
+    review_1.write_text("Finding one.")
+    review_2 = factory / "reviews" / "john-doe" / "01-slug-review-2.md"
+    iteration = IterationState(repository=Repository(directory=Path("project"), folder=None), base="0" * 40, commit="1" * 40, ref="refs/orchestrator-iteration/01-slug")
+    backend = FakeAgentBackend(on_call=lambda call: {
+        AgentRole.PLANNER: "# Plan\n\n## Test Command\n`true`\n",
+    }.get(call.role, "REVIEW_PASS\n" if call.role is not AgentRole.IMPLEMENTER else "Did the work.\n"))
+
+    Planner(tmp_path, backend).plan("T", "D", plan_path)
+    Planner(tmp_path, backend).plan("T", "D", plan_path, plan_review_path=plan_review_path)
+    PlanReviewer(tmp_path, backend).review_plan(plan_path, plan_review_path, 1)
+    CodeReviewer(tmp_path, backend).review(plan_path, review_2, prev_review_path=review_1,
+                                           iteration_states=(iteration,))
+    Implementer(tmp_path, backend, result=WorkingTreeResult()).implement(plan_path, answer_path)
+
+    def lay(directory, stem):
+        paths = exchange_paths(tmp_path, directory, stem)
+        paths.message.parent.mkdir(parents=True, exist_ok=True)
+        files = (paths.message, paths.sent, paths.answer)
+        for file in files:
+            file.write_text("x", encoding="utf-8")
+        return files
+
+    laid = []
+    for call in backend.calls:
+        directory, _, stem = call.exchange.rpartition("/")
+        laid.extend(lay(directory, stem))
+    other = lay("plans/john-doe", "planner-07-other")
+
+    remove_task(tmp_path, plan_path, task_call_prefixes(plan_path.stem))
+
+    assert len(laid) == 15
+    assert not any(file.exists() for file in laid)
+    assert all(file.exists() for file in other)
 
 
 def test_each_role_passes_the_task_s_recorded_bases(tmp_path):

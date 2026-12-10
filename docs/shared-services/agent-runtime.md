@@ -19,6 +19,8 @@ A head's address is a path on one machine, written into a committed settings fil
 
 ## What a call carries and returns
 
+A call names its role, and a role is a name the calling engine gives: the script engine's four are its own, and a scenario writes the names its own roles carry. An adapter takes the name as it is and resolves what that engine's settings hold for it, the model and the effort among them; a name those settings do not hold is the calling engine's refusal, never the adapter's guess.
+
 A call is one self-contained message, so that no player depends on reaching a path in the run's tree. It carries:
 - **the role's instructions**, complete on every call, a continued one included: the shared execution instructions, then the role's own prompt, then the escalation instructions;
 - **the assignment.** That is the plan inline, or, where no plan was made, the task's spec laid as the plan. A fix round adds the review inline after the plan. The code reviewer's assignment adds the implementer's answer and the previous review;
@@ -26,7 +28,7 @@ A call is one self-contained message, so that no player depends on reaching a pa
 - **the roadmap line,** where the role reads one. It is named by its path relative to the project's root, `.ai-factory/roadmaps/<slug>.md (line N)`, which holds in the tree, in a clone off the machine and wherever the project lies. No message carries an absolute path of the run's tree, except to a player that works in that tree;
 - **the grammar its answer takes,** ending with its token: `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION` ([Completion signals](signals.md#completion-signals)).
 
-Every call also carries its name, so that one round of one role is one call. How a call is named depends on the engine that makes it: a role of the script engine's task names its call by the artifact its answer becomes, a path under `.ai-factory` without its extension, and a call of the scenario engine by its position in the run's record ([Head exchange reference — The files](reference/head-exchange.md#the-files)). A head's exchange is named by it, and a player that needs no name takes it and leaves it unused.
+Every call also carries its name, so that one round of one role is one call. How a call is named depends on the engine that makes it: a role of the script engine's task names its call by its role and the artifact its answer becomes, a path under `.ai-factory` without its extension whose file name the role prefixes, and a call of the scenario engine by its position in the run's record ([Head exchange reference — The files](reference/head-exchange.md#the-files)). A head's exchange is named by it, and a player that needs no name takes it and leaves it unused.
 
 A role returns its result as its answer. The run writes the answer as the role's artifact, and no role writes an artifact itself. An empty answer is no result: it halts the run, and the resumed run repeats the call ([Fault handling](../concepts/fault-handling.md#the-known-faults)).
 

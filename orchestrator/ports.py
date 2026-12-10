@@ -1,20 +1,10 @@
-"""Ports and kinds: the agent-runtime port with its role identity, and the verify port with the verify-kind type."""
+"""Ports and kinds: the agent-runtime port, which takes a role by name, and the verify port with the verify-kind type."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from enum import Enum
 from pathlib import Path
 from typing import Callable, NamedTuple, Protocol
-
-
-class AgentRole(Enum):
-    """The semantic role identity handed to the runtime, independent of instruction text."""
-
-    PLANNER = "planner"
-    PLAN_REVIEWER = "plan_reviewer"
-    IMPLEMENTER = "implementer"
-    CODE_REVIEWER = "code_reviewer"
 
 
 class RoleSetting(NamedTuple):
@@ -24,11 +14,11 @@ class RoleSetting(NamedTuple):
     effort: str
 
 
-def resolve_role_settings(agents: Mapping[str, Mapping[str, str]]) -> dict[AgentRole, RoleSetting]:
-    """Resolve a complete, already validated block, in role order."""
+def resolve_role_settings(agents: Mapping[str, Mapping[str, str]]) -> dict[str, RoleSetting]:
+    """Resolve the names the calling engine's block holds, in the block's order."""
     return {
-        role: RoleSetting(model=agents[role.value]["model"], effort=agents[role.value]["effort"])
-        for role in AgentRole
+        name: RoleSetting(model=setting["model"], effort=setting["effort"])
+        for name, setting in agents.items()
     }
 
 
@@ -45,7 +35,7 @@ class AgentBackendProtocol(Protocol):
     def run(
         self,
         *,
-        role: AgentRole,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,

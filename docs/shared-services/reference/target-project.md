@@ -14,6 +14,14 @@ A run's target can also be a named roadmap under `.ai-factory/roadmaps/` — a s
 
 `RULES.md` — an optional file of short project rules. Every rule is treated by the agents as a mandatory requirement, not a suggestion.
 
+`orchestrator-surface` — the version of the surface the project is written for, one line ([The surface version](#the-surface-version)). Every command that takes the project reads it first, and a project without it is refused.
+
+## The surface version
+
+The project records the version of the surface its files are written for in `.ai-factory/orchestrator-surface`; where `.ai-factory` is a link, in the folder it leads to, committed there with the rest of the project's memory. The file holds exactly one line: the value `X.Y.Z`, three integers, each `0|[1-9][0-9]*` in ASCII digits, joined by dots, then a newline. The value is the version of the last release that asked something of a project. Anything else is malformed, and every command that reads the file refuses, naming it. What the commands do with the value is [A project at the install's surface](../../command-line.md#a-project-at-the-installs-surface), and `orchestrator adopt` is what writes it.
+
+The name says the surface and not the install: the value stays where it is while the install moves on, so it is not the version the install holds. It is also unrelated to the `version` the run-data commands print ([The JSON](run-data.md#the-json)), which numbers their own interface.
+
 ## Task format
 
 A task line must look like this:

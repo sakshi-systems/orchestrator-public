@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from orchestrator.surface import install_surface, write_surface
 from tests.conftest import git_environment
 from tests.run_tree import build
 
@@ -36,7 +37,9 @@ def _sweep(
 
 
 def _project(tmp_path: Path) -> Path:
-    return build(tmp_path)
+    project = build(tmp_path)
+    write_surface(project, install_surface())
+    return project
 
 
 def _factory_files(project: Path) -> dict[str, bytes]:

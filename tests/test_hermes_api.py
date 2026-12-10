@@ -14,7 +14,8 @@ from orchestrator import git_runner
 from orchestrator import hermes_api
 from orchestrator.errors import BaseNotOnRemoteError, HaltError, NetworkError, OriginNotFetchedError
 from orchestrator.hermes_api import HermesAgentBackend
-from orchestrator.ports import AgentRole, Repository
+from orchestrator.ports import Repository
+from orchestrator.roles import AgentRole
 from tests.conftest import git_in
 from tests.test_iteration_ref import _linked_project
 
@@ -179,6 +180,19 @@ def test_a_new_session_sends_the_instructions_and_returns_the_echoed_session(pro
     assert user.startswith("Plan the task.\n\nChannel: ")
     assert project.origin in user and project.commit in user
     uuid.UUID(request.session)  # a new session name is a uuid
+
+
+def test_a_plain_name_is_a_role_the_call_takes(project, stand, key_file):
+    stand.reply(body=_answer(), session="a-session-of-his-own")
+    backend = _backend(stand, key_file, project.tree)
+
+    text, session = backend.run(
+        exchange="plans/01-slug", role="architect", prompt="Plan the task.", cwd=str(project.root),
+        instructions="the role's instructions", session_id=None,
+        bases=(project.commit,),
+    )
+
+    assert (text, session) == ("his answer", "a-session-of-his-own")
 
 
 def test_a_continued_session_sends_the_user_message_alone(project, stand, key_file):

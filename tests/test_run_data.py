@@ -11,6 +11,7 @@ from pathlib import Path
 
 from orchestrator.observations import entry_id
 from orchestrator.run_data import owed_phase, undisposed_entries
+from orchestrator.surface import install_surface, write_surface
 from tests import closure_tree
 from tests.conftest import git_environment
 from tests.run_tree import build
@@ -670,7 +671,9 @@ def _show(
 
 
 def _project(tmp_path: Path) -> Path:
-    return build(tmp_path)
+    project = build(tmp_path)
+    write_surface(project, install_surface())
+    return project
 
 
 def _assert_shown(project: Path, expected: str, *arguments: str) -> None:

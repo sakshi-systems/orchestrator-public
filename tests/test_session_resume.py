@@ -11,15 +11,17 @@ from types import SimpleNamespace
 import pytest
 
 from orchestrator.errors import HaltError
-from orchestrator.protocol import _read_bases, _read_sessions, _write_artifact, _write_session, _write_sessions
+from orchestrator.protocol import _read_bases, _read_sessions, record_finished, _write_artifact, _write_session, _write_sessions
 from orchestrator import pipeline
 from orchestrator.agents import Planner, SpecLayer, _load_prompt
+from orchestrator.instructions import load_shared_prompt
 from orchestrator.config import role_runtimes
 from orchestrator.errors import EscalationError
 from orchestrator.layout import _artifact_subdir, _tests_sibling
 from orchestrator.implementer_result import WorkingTreeResult
 from orchestrator.pipeline import IMPLEMENT_MODE, TEST_MODE, _artifact_dir, _next_number, process_task
-from orchestrator.ports import AgentRole, Repository
+from orchestrator.ports import Repository
+from orchestrator.roles import AgentRole
 from orchestrator.roadmap import parse_roadmap
 from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 
@@ -27,7 +29,6 @@ from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 INVALID_FIELDS = [
     ("runtime", value) for value in (
         None, "", "CLAUDE", " codex", "other", 1, [],
-        {"planner": {"runtime": "claude"}, "architect": {"runtime": "claude"}},
         {"planner": "claude"},
         {"planner": {}},
         {"planner": {"runtime": "other"}},
@@ -101,6 +102,7 @@ def test_invalid_update_never_reaches_temp_or_replace(tmp_path, monkeypatch, key
     "codex",
     {role.value: {"runtime": "codex"} for role in AgentRole},
     {"planner": {"runtime": "codex"}, "code_reviewer": {"runtime": "codex"}},
+    {"planner": {"runtime": "codex"}, "architect": {"runtime": "codex"}},
     {
         "planner": {"runtime": "hermes", "instance": "main"},
         "code_reviewer": {"runtime": "hermes", "instance": "second"},
@@ -124,7 +126,7 @@ def test_valid_record_keeps_opaque_identities_and_optional_json(tmp_path, elapse
 @pytest.fixture
 def flow(tmp_path, monkeypatch):
     """Real task parsing and roles; external effects are isolated from the flow."""
-    monkeypatch.setattr(pipeline, "_git_commit", lambda *args: None)
+    monkeypatch.setattr(pipeline, "commit_task", lambda *args: None)
     monkeypatch.setattr(pipeline, "report", lambda *args: None)
     monkeypatch.setattr(pipeline.state, "tasks_done", 0)
     # The iteration's commit is real git: the flow's directory is a repository
@@ -218,8 +220,11 @@ def _assert_planner_assignment(call, flow):
     assert f"Roadmap: {flow.roadmap.relative_to(flow.project).as_posix()} (line {flow.task.line_number + 1})" in call.prompt
     assert "Return the plan as your answer." in call.prompt
     assert str(flow.plan) not in call.prompt
-    names = ("execution", flow.mode.planner_prompt_name, "escalation")
-    fragments = [_load_prompt(name) for name in names]
+    fragments = [
+        load_shared_prompt("execution"),
+        _load_prompt(flow.mode.planner_prompt_name),
+        load_shared_prompt("escalation"),
+    ]
     assert all(call.instructions.count(fragment) == 1 for fragment in fragments)
     positions = [call.instructions.index(fragment) for fragment in fragments]
     assert positions == sorted(positions)
@@ -485,6 +490,23 @@ def test_a_role_absent_from_the_owner_record_takes_the_effective_entry(flow):
     _run(f, backend)
 
     assert _read_sessions(f.plan)["step"] == "done"
+
+
+def test_a_record_naming_a_fifth_role_resumes_like_a_record_of_the_four(flow):
+    """An owner record with a role outside the engine's four is read as it stands:
+    the run does not halt, and its calls match those of a record of the four."""
+    f = flow()
+    _seed(f, {"runtime": {"planner": {"runtime": "claude"}, "architect": {"runtime": "claude"}},
+              "step": "planned:1", "planner": "saved"})
+    _review(f)
+    backend = _backend(f)
+
+    _run(f, backend)
+
+    assert _read_sessions(f.plan)["step"] == "done"
+    assert [call.role for call in backend.calls] == [
+        AgentRole.PLAN_REVIEWER, AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER]
+    assert all(call.role in set(AgentRole) for call in backend.calls)
 
 
 def test_an_instance_mismatch_halts_naming_the_role(flow):
@@ -800,7 +822,7 @@ def test_failed_planning_restarts_exact_group_round_and_known_incoming_identity(
         effects.append("done")
         real_mark_done(*args)
     monkeypatch.setattr(pipeline, "mark_done", observe_done)
-    monkeypatch.setattr(pipeline, "_git_commit", lambda *args: effects.append("commit"))
+    monkeypatch.setattr(pipeline, "commit_task", lambda *args: effects.append("commit"))
     seen = []
 
     def fail(call):
@@ -881,7 +903,7 @@ def test_failed_inline_revision_restarts_pending_round_with_latest_successful_id
     previous = f.prd / f"{f.plan.stem}-plan-review-{initial_round}.md"
     future = f.prd / f"{f.plan.stem}-plan-review-{pending_round}.md"
     effects = []
-    monkeypatch.setattr(pipeline, "_git_commit", lambda *args: effects.append("commit"))
+    monkeypatch.setattr(pipeline, "commit_task", lambda *args: effects.append("commit"))
     planning_count = 0
     delegate = _backend(f).on_call
     pending_records = []
@@ -1384,3 +1406,17 @@ def test_a_record_whose_bases_do_not_match_the_tree_halts_before_any_role(flow):
     assert lines[2] == "2 recorded, 1 repositories"
     assert backend.calls == []
     assert _snapshot(f) == before
+
+
+@pytest.mark.parametrize(
+    ("record", "finished"),
+    [
+        ({}, False),
+        ({"step": "escalated"}, False),
+        ({"step": "implemented:1"}, False),
+        ({"step": "unknown"}, False),
+        ({"step": "done"}, True),
+    ],
+)
+def test_record_finished_reads_only_done_step(record, finished):
+    assert record_finished(record) is finished

@@ -7,18 +7,23 @@ import subprocess
 import time
 from pathlib import Path
 
-from .artifact_layout import REVIEWS_DIRNAME, REVIEW_SUFFIX, TEST_RUNS_DIRNAME, TEST_RUN_SUFFIX
+from .artifact_layout import REVIEWS_DIRNAME, REVIEW_SUFFIX, TEST_RUNS_DIRNAME, TEST_RUN_SUFFIX, call_stem
 from .errors import EscalationError, HaltError
-from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, IterationState, VerifierProtocol, VerifyKind
+from .instructions import compose_instructions
+from .ports import AgentBackendProtocol, ImplementerResultProtocol, IterationState, VerifierProtocol, VerifyKind
+from .roles import AgentRole
 from .protocol import PLAN_REVIEW_PASS, _escalation_excerpt, _has_escalation, _has_signal, _read_artifact, _read_bases, _write_artifact, _write_session
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 
-def _exchange_of(project_dir: Path, artifact: Path) -> str:
-    """The artifact's exchange: its path relative to .ai-factory, without its
-    suffix and written with `/`, such as `reviews/john-doe/01-slug-review-1`."""
-    return artifact.with_suffix("").relative_to(project_dir / ".ai-factory").as_posix()
+def _exchange_of(project_dir: Path, role: AgentRole, artifact: Path) -> str:
+    """The exchange of the call `role` makes for `artifact`: the artifact's
+    directory relative to .ai-factory, written with `/`, then the call's whole
+    stem — the role's value and the artifact's stem — such as
+    `reviews/john-doe/code_reviewer-01-slug-review-1`."""
+    directory = artifact.parent.relative_to(project_dir / ".ai-factory").as_posix()
+    return f"{directory}/{call_stem(role, artifact.stem)}"
 
 
 def _roadmap_reference(project_dir: Path, roadmap_path: Path) -> str:
@@ -31,14 +36,6 @@ def _roadmap_reference(project_dir: Path, roadmap_path: Path) -> str:
 
 def _load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text()
-
-
-_PROMPT_SEPARATOR = "\n\n---\n\n"
-
-
-def _compose_instructions(*parts: str) -> str:
-    """Common execution instructions first, then the role's parts in the given order."""
-    return _PROMPT_SEPARATOR.join((_load_prompt("execution"), *parts))
 
 
 def _review_verifier(code_reviewer: VerifierProtocol, project_dir: Path) -> VerifierProtocol:
@@ -88,8 +85,7 @@ class Planner:
         self.project_dir = project_dir
         self.backend = backend
         self.planner_prompt = _load_prompt(planner_prompt_name)
-        self.escalation_prompt = _load_prompt("escalation")
-        self.system_prompt = _compose_instructions(self.planner_prompt, self.escalation_prompt)
+        self.system_prompt = compose_instructions(self.planner_prompt)
         self.session_id: str | None = None
 
     def plan(self, task_title: str, task_description: str, plan_path: Path, plan_review_path: Path | None = None, roadmap_path: Path | None = None, line_number: int | None = None) -> None:
@@ -127,7 +123,7 @@ class Planner:
             prompt += "\n" + "\n".join(sections)
 
         revision = plan_review_path if plan_review_path is not None and plan_review_path.exists() else None
-        exchange = _exchange_of(self.project_dir, revision if revision is not None else plan_path)
+        exchange = _exchange_of(self.project_dir, AgentRole.PLANNER, revision if revision is not None else plan_path)
         answer, self.session_id = self.backend.run(
             role=AgentRole.PLANNER,
             prompt=prompt,
@@ -209,7 +205,7 @@ class CodeReviewer:
     def __init__(self, project_dir: Path, backend: AgentBackendProtocol):
         self.project_dir = project_dir
         self.backend = backend
-        self.system_prompt = _compose_instructions(_load_prompt("reviewer"), _load_prompt("escalation"))
+        self.system_prompt = compose_instructions(_load_prompt("reviewer"))
         self.session_id: str | None = None
 
     def review(self, plan_path: Path, review_path: Path, prev_review_path: Path | None = None, implementer_answer_path: Path | None = None, *, iteration_states: tuple[IterationState, ...]) -> bool:
@@ -284,7 +280,7 @@ class CodeReviewer:
             cwd=str(self.project_dir),
             instructions=self.system_prompt,
             session_id=self.session_id,
-            exchange=_exchange_of(self.project_dir, review_path),
+            exchange=_exchange_of(self.project_dir, AgentRole.CODE_REVIEWER, review_path),
             bases=_read_bases(plan_path),
         )
         _write_session(plan_path, "code-reviewer", self.session_id)
@@ -308,7 +304,7 @@ class PlanReviewer:
     def __init__(self, project_dir: Path, backend: AgentBackendProtocol):
         self.project_dir = project_dir
         self.backend = backend
-        self.system_prompt = _compose_instructions(_load_prompt("reviewer"), _load_prompt("escalation"))
+        self.system_prompt = compose_instructions(_load_prompt("reviewer"))
 
     def review_plan(self, plan_path: Path, review_path: Path, attempt: int) -> bool:
         """Review a plan. The run writes the reviewer's answer to review_path.
@@ -342,7 +338,7 @@ class PlanReviewer:
             cwd=str(self.project_dir),
             instructions=self.system_prompt,
             session_id=None,
-            exchange=_exchange_of(self.project_dir, review_path),
+            exchange=_exchange_of(self.project_dir, AgentRole.PLAN_REVIEWER, review_path),
             bases=_read_bases(plan_path),
         )
         _write_session(plan_path, f"plan-reviewer-{attempt}", sid)
@@ -368,7 +364,7 @@ class Implementer:
         self.project_dir = project_dir
         self.backend = backend
         self.result = result
-        self.system_prompt = _compose_instructions(_load_prompt("implementer"), _load_prompt("escalation"))
+        self.system_prompt = compose_instructions(_load_prompt("implementer"))
         self.session_id: str | None = None
 
     def implement(self, plan_path: Path, answer_path: Path, feedback_path: Path | None = None, roadmap_path: Path | None = None, line_number: int | None = None) -> None:
@@ -433,7 +429,7 @@ class Implementer:
             cwd=str(self.project_dir),
             instructions=self.system_prompt,
             session_id=self.session_id,
-            exchange=_exchange_of(self.project_dir, answer_path),
+            exchange=_exchange_of(self.project_dir, AgentRole.IMPLEMENTER, answer_path),
             bases=_read_bases(plan_path),
         )
         _write_session(plan_path, "implementer", self.session_id)

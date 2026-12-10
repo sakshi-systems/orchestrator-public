@@ -2,6 +2,8 @@
 
 The orchestrator executes; it does not plan. A roadmap is ready before a run starts: its tasks are atomic, precisely described and in order. This page follows a project's work from an empty roadmap to a pruned one.
 
+A project also holds the version of the surface it is written for, and every command that takes it refuses until that matches the install's. A new project records it by `orchestrator adopt` before its first run; when the install moves to a release that asked something of projects, the project's head reads the public repository's `CHANGELOG.md` from the project's value, makes the steps marked the project's and runs `adopt` again ([A project at the install's surface](command-line.md#a-project-at-the-installs-surface)).
+
 ## Filling the roadmap
 
 Work starts in conversation with the team's heads, through the skills of the planning chain:

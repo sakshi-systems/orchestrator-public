@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import answer, exchange
+from orchestrator.artifact_layout import task_call_prefixes
 from orchestrator.exchange import deposit, exchange_paths, remove_call, remove_task
 
 
@@ -108,7 +109,7 @@ def test_remove_task_removes_the_task_s_files_and_no_other_task_s(tmp_path, root
     plan = project / ".ai-factory" / "plans" / "01-slug.md"
     plan.parent.mkdir(parents=True)
 
-    remove_task(project, plan)
+    remove_task(project, plan, task_call_prefixes(plan.stem))
 
     assert not any(path.exists() for path in laid)
     assert other.exists() and bystander.exists()
@@ -121,7 +122,7 @@ def test_remove_task_under_a_segment_removes_only_that_segment_s_files(tmp_path,
     other_segment, _ = _task_files(root, project, plan_name="01-slug", segment="other")
     plan = project / ".ai-factory" / "plans" / "john-doe" / "01-slug.md"
 
-    remove_task(project, plan)
+    remove_task(project, plan, task_call_prefixes(plan.stem))
 
     assert not any(path.exists() for path in laid)
     assert all(path.exists() for path in other_segment)
@@ -132,7 +133,7 @@ def test_remove_task_raises_nothing_for_a_missing_directory(tmp_path, root):
     project.mkdir()
     plan = project / ".ai-factory" / "plans" / "01-slug.md"
 
-    remove_task(project, plan)  # no exchange directory exists at all
+    remove_task(project, plan, task_call_prefixes(plan.stem))  # no exchange directory exists at all
 
 
 # ---------------------------------------------------------------------------

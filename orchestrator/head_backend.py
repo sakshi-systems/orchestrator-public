@@ -13,7 +13,6 @@ from . import courier
 from .errors import HeadNotReachedError
 from .exchange import POLL_SECONDS, ExchangePaths, answer_command, exchange_paths, remove_call
 from .locator import HeadIdentity
-from .ports import AgentRole
 
 _COVER = "You have a new assignment: read {message} and follow its instructions."
 
@@ -55,7 +54,7 @@ class HeadAgentBackend:
     def run(
         self,
         *,
-        role: AgentRole,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,
@@ -63,8 +62,8 @@ class HeadAgentBackend:
         exchange: str,
         bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]:
-        directory, _, last = exchange.rpartition("/")
-        paths = exchange_paths(Path(cwd), directory, f"{role.value}-{last}")
+        directory, _, stem = exchange.rpartition("/")
+        paths = exchange_paths(Path(cwd), directory, stem)
         return self._exchange(paths, lambda: self._write_message(paths, role, prompt, cwd, instructions))
 
     def call(
@@ -110,10 +109,10 @@ class HeadAgentBackend:
         remove_call(paths)
         return text, f"{self.identity.owner}/{self.identity.folder}"
 
-    def _write_message(self, paths: ExchangePaths, role: AgentRole, prompt: str,
+    def _write_message(self, paths: ExchangePaths, role: str, prompt: str,
                        cwd: str, instructions: str) -> None:
         head = "\n".join([
-            f"This is the {role.value} turn of the project at {cwd}.",
+            f"This is the {role} turn of the project at {cwd}.",
             "",
             "## Instructions",
             "",

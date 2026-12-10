@@ -10,7 +10,8 @@ import subprocess
 import sys
 import uuid
 
-from . import courier
+from . import courier, surface
+from .errors import SurfaceRefusal
 from .layout import _external_evidence_path
 
 
@@ -128,6 +129,11 @@ def cli() -> None:
         if args.thread is None:
             parser.error("the following arguments are required: --thread")
         command = [args.command]
+    try:
+        surface.check_surface(Path(args.target).resolve())
+    except SurfaceRefusal as exc:
+        sys.stderr.write(f"{str(exc).splitlines()[0]}\n")
+        sys.exit(1)
     try:
         invocation_dir = _launch(command, args.target, options, args.thread, args.evidence_root)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

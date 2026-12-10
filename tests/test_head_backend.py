@@ -14,14 +14,15 @@ from orchestrator.errors import HeadNotReachedError
 from orchestrator.exchange import answer_command, exchange_paths
 from orchestrator.head_backend import HeadAgentBackend
 from orchestrator.locator import HeadIdentity
-from orchestrator.ports import AgentRole, Repository
+from orchestrator.ports import Repository
+from orchestrator.roles import AgentRole
 from tests.conftest import bounded_sleep
 from tests.fakes import common_settings, orchestrator_config
 
 IDENTITY = HeadIdentity(repository=Path("/repos/the-project"), owner="max", folder="r-d-head")
 PROMPT = "Review the changes, please."
 INSTRUCTIONS = "The reviewer's instructions, verbatim."
-EXCHANGE = "reviews/john-doe/01-slug-review-1"
+EXCHANGE = "reviews/john-doe/code_reviewer-01-slug-review-1"
 
 
 class Sender:
@@ -99,6 +100,25 @@ def test_the_message_holds_the_turn_the_instructions_the_assignment_and_the_comm
     how_to = message.split("## How to answer", 1)[1]
     assert str(answer_command()) in how_to
     assert str(paths.answer) in how_to
+
+
+def test_a_plain_name_is_the_turn_the_message_names(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    sender = Sender()
+    paths = exchange_paths(project, "reviews/john-doe", "architect-01-slug-review-1")
+    sleeper = Sleeper(paths.answer, "the head's answer\n")
+    backend = _backend(project, sender, sleeper)
+
+    answer, _ = backend.run(
+        role="architect", prompt=PROMPT, cwd=str(project),
+        instructions=INSTRUCTIONS, session_id=None, exchange="reviews/john-doe/architect-01-slug-review-1",
+    )
+
+    assert answer == "the head's answer\n"
+    assert f"This is the architect turn of the project at {project}." in sleeper.observed_message
+    (_, line), = sender.calls
+    assert str(paths.message) in line
 
 
 def test_a_space_in_each_path_does_not_split_the_command_line_the_head_runs(tmp_path, monkeypatch):
@@ -265,7 +285,7 @@ def _flow_project(tmp_path, monkeypatch):
     git_in(project, "remote", "add", "origin", str(origin))
     git_in(project, "push", "-q", "origin", "HEAD:refs/heads/main")
     monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
     config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
     return project, config
@@ -460,3 +480,35 @@ def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_
 
     assert not orphan.message.exists() and not orphan.sent.exists()  # swept at the task's end
     assert other.message.exists() and other.sent.exists()  # another task's files remain
+
+
+def test_the_planner_and_the_plan_reviewer_of_one_plan_review_are_two_calls(tmp_path):
+    """Both roles name the one plan-review artifact, and each call's files
+    carry its own role, so the head's two answers never meet in one file."""
+    from orchestrator.agents import Planner, PlanReviewer
+
+    project = tmp_path / "project"
+    plans = project / ".ai-factory" / "plans" / "john-doe"
+    plans.mkdir(parents=True)
+    (project / ".ai-factory" / "plan-reviews" / "john-doe").mkdir(parents=True)
+    plan_path = plans / "01-slug.md"
+    plan_path.write_text("# The first plan", encoding="utf-8")
+    plan_review = project / ".ai-factory" / "plan-reviews" / "john-doe" / "01-slug-plan-review-1.md"
+    plan_review.write_text("Findings of the earlier review", encoding="utf-8")
+    sender = DepositingSender(replies=["# The revised plan\n", "The plan reviewer's answer\n"])
+    backend = _backend(project, sender)
+
+    Planner(project, backend).plan("T", "D", plan_path, plan_review_path=plan_review)
+    PlanReviewer(project, backend).review_plan(plan_path, plan_review, 1)
+
+    paths = []
+    for text in sender.calls:
+        message = Path(text.split("read ", 1)[1].split(" and", 1)[0])
+        assert message.parent.name == "john-doe" and message.parent.parent.name == "plan-reviews"
+        paths.append(message.name)
+    assert paths == [
+        "planner-01-slug-plan-review-1.message.md",
+        "plan_reviewer-01-slug-plan-review-1.message.md",
+    ]
+    assert plan_path.read_text(encoding="utf-8") == "# The revised plan\n"
+    assert plan_review.read_text(encoding="utf-8") == "The plan reviewer's answer\n"

@@ -16,7 +16,7 @@ The orchestrator needs Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) an
 uv tool install git+https://github.com/sakshi-systems/orchestrator-public@vX.Y.Z
 ```
 
-`vX.Y.Z` is the tag of the release to install. Updating is the same command with `--force` and the next tag; `uv tool upgrade` does not move an install pinned to a tag. The `orchestrator`, `orchestrator-launch`, `orchestrator-answer` and `sakshi` commands start from the install. To work on the orchestrator itself, clone the repository, run `uv sync` and run its tests with `uv run pytest`.
+`vX.Y.Z` is the tag of the release to install. Updating is the same command with `--force` and the next tag; `uv tool upgrade` does not move an install pinned to a tag. A project records the version of the surface it is written for, and every command that takes a project refuses until it matches the install's. A new project records it with `orchestrator adopt /path/to/project`. After a move of the install, read `CHANGELOG.md` of the public repository from the project's recorded value, in `.ai-factory/orchestrator-surface`, to the install's: each entry's "What to do on upgrade" marks each step the machine's or the project's. Make the project's steps, then run `adopt` again ([A project at the install's surface](docs/command-line.md#a-project-at-the-installs-surface)). The `orchestrator`, `orchestrator-launch`, `orchestrator-answer` and `sakshi` commands start from the install. To work on the orchestrator itself, clone the repository, run `uv sync` and run its tests with `uv run pytest`.
 
 It also needs the command-line tool of the runtime it runs on, installed and authorized; the runtime is chosen in each engine's settings, see [the script engine's roles](docs/script-engine/settings.md#roles) and [the scenario engine's roles](docs/scenario-engine/settings.md#roles).
 
@@ -31,6 +31,7 @@ There are three kinds of settings, each in its own place. The common settings ar
 | `orchestrator implement /path/to/project` | Script engine | Plans and implements every pending task |
 | `orchestrator test /path/to/project` | Script engine | Writes tests for the tasks in `ROADMAP_TESTS.md` |
 | `orchestrator run SCENARIO /path/to/project --roadmap VALUE` | Scenario engine | Runs a declared scenario of steps |
+| `orchestrator adopt /path/to/project` | The command line | Records the version of the surface a project is written for |
 
 The command and the project path are required: a bare `orchestrator` runs nothing and refuses, naming the commands, and a command without its path refuses, naming the missing argument ([The command line](docs/command-line.md)). [Test mode](docs/script-engine/test-mode.md) describes the second command, and [The scenario engine](docs/scenario-engine/scenario-engine.md) the declared files that `run` takes.
 

@@ -4,7 +4,8 @@ from copy import deepcopy
 
 import pytest
 
-from orchestrator.ports import AgentRole, RoleSetting, resolve_role_settings
+from orchestrator.ports import RoleSetting, resolve_role_settings
+from orchestrator.roles import AgentRole
 
 
 @pytest.fixture
@@ -25,10 +26,10 @@ _RESOLVED = {
 }
 
 
-def test_resolve_role_settings_returns_enum_order_independent_of_inputs(block):
+def test_resolve_role_settings_follows_the_block_in_its_own_order(block):
     resolved = resolve_role_settings(block)
 
-    assert list(resolved) == list(AgentRole)
+    assert list(resolved) == list(block)
     assert resolved == _RESOLVED
 
 
@@ -49,8 +50,18 @@ def test_resolve_role_settings_preserves_inputs_and_returns_independent_results(
 
 
 @pytest.mark.parametrize("role", list(AgentRole))
-def test_resolve_role_settings_refuses_a_block_missing_a_role(block, role):
+def test_resolve_role_settings_leaves_out_a_role_the_block_lacks(block, role):
     del block[role.value]
 
-    with pytest.raises(KeyError):
-        resolve_role_settings(block)
+    resolved = resolve_role_settings(block)
+
+    assert role.value not in resolved
+    assert set(resolved) == {r.value for r in AgentRole} - {role.value}
+
+
+def test_resolve_role_settings_resolves_a_name_outside_the_script_engine_roles(block):
+    block["architect"] = {"model": "arch-model", "effort": "arch-effort"}
+
+    resolved = resolve_role_settings(block)
+
+    assert resolved["architect"] == RoleSetting("arch-model", "arch-effort")

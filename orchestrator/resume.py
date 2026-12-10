@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .artifact_layout import plan_groups, plan_review_name, plan_review_pattern, sidecar_path, task_stem
+from .artifact_layout import plan_review_name, plan_review_pattern, sidecar_path, task_stem
 from .errors import HaltError
 from .ports import VerifyKind
-from .protocol import PLAN_REVIEW_PASS, _has_signal, _read_artifact, _read_sessions
+from .protocol import PLAN_REVIEW_PASS, _has_signal, _read_artifact, _read_sessions, select_task_group
 
 
 def _parse_counter(step_value: str, prefix: str) -> int:
@@ -143,32 +143,6 @@ def _validate_sidecar_step(
         return step_value
     # unrecognized → return as-is; dispatch falls through to detection from the plan reviews on disk
     return step_value
-
-
-def select_task_group(plans_dir: Path, slug: str) -> Path | None:
-    """The task's selected group in the plans directory: the lowest-numbered
-    plan of the slug whose sidecar is not ``done``, or None where no group of
-    the slug is unfinished.
-
-    Every group's sidecar is read, so a record the run cannot read halts
-    before any selection. Two unfinished groups of the slug whose numbers read
-    the same halt the run, naming both files.
-    """
-    groups = plan_groups(plans_dir, slug)
-    unfinished = [
-        f for f in groups.values()
-        if _read_sessions(f).get("step") != "done"
-    ]
-    numbers: dict[int, str] = {}
-    for f in unfinished:
-        prefix = f.stem.split("-", 1)[0]
-        number = int(prefix)
-        if number in numbers:
-            raise HaltError(f"Resume record number is ambiguous\n{numbers[number]}\n{f}")
-        numbers[number] = str(f)
-    if not unfinished:
-        return None
-    return min(unfinished, key=lambda f: int(f.stem.split("-", 1)[0]))
 
 
 def _detect_step(

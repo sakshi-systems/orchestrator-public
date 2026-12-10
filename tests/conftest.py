@@ -7,7 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from orchestrator import courier as courier_module
+from orchestrator import surface as surface_module
 from orchestrator.git_runner import REPOSITORY_LOCATION_VARIABLES
+
+
+# The real check, kept so a test that proves the check sets it back in its own body.
+REAL_CHECK_SURFACE = surface_module.check_surface
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -51,6 +56,14 @@ def _exchanges_nowhere(tmp_path, monkeypatch):
     directory of the test's own."""
     from orchestrator import exchange as exchange_module
     monkeypatch.setattr(exchange_module, "_ROOT", tmp_path / "test-exchanges")
+
+
+@pytest.fixture(autouse=True)
+def _surface_check_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No in-process test is refused for its project's surface: the projects
+    they build hold no surface file, so the check is a stand-in that returns.
+    A test that proves the check sets the real function back in its own body."""
+    monkeypatch.setattr(surface_module, "check_surface", lambda project_dir: None)
 
 
 @pytest.fixture(autouse=True)

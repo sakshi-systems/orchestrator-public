@@ -6,7 +6,7 @@ import pytest
 
 from orchestrator.iteration_ref import ref_of
 from orchestrator.ports import Repository
-from orchestrator.repositories import find_run_tree
+from orchestrator.repositories import find_run_tree, task_bases
 from tests.conftest import git_in
 
 
@@ -149,3 +149,22 @@ def test_two_folders_of_one_repository_never_share_a_name(tmp_path):
     assert ref_of(names[0]) == (
         "refs/orchestrator-iteration/ai-factory/project-a/01-slug"
     )
+
+
+def test_each_base_belongs_to_its_own_repository(tmp_path):
+    project = _project(tmp_path, "project")
+    shared = _shared_repository(tmp_path)
+    (shared / "more.txt").write_text("more\n", encoding="utf-8")
+    git_in(shared, "add", "-A")
+    git_in(shared, "commit", "-q", "-m", "a second commit")
+    folder = shared / "ai-factory" / "project-a"
+    folder.mkdir(parents=True)
+    project.joinpath(".ai-factory").symlink_to(folder)
+
+    tree = find_run_tree(project)
+
+    assert len(tree) == 2
+    project_head = git_in(project, "rev-parse", "HEAD").strip()
+    shared_head = git_in(shared, "rev-parse", "HEAD").strip()
+    assert project_head != shared_head
+    assert task_bases(tree) == (project_head, shared_head)

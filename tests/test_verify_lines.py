@@ -11,7 +11,8 @@ from orchestrator.config import OrchestratorConfig
 from orchestrator.errors import PipelineStopError
 from orchestrator.implementer_result import WorkingTreeResult
 from orchestrator.pipeline import IMPLEMENT_MODE, TEST_MODE, process_task
-from orchestrator.ports import AgentRole, Repository
+from orchestrator.ports import Repository
+from orchestrator.roles import AgentRole
 from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 
 SLUG = "slug"
@@ -60,9 +61,9 @@ def _neutralize(monkeypatch, *, commit) -> None:
     if commit:
         def _no_commit(*a, **k):
             raise AssertionError("commit must not run")
-        monkeypatch.setattr(pipeline_module, "_git_commit", _no_commit)
+        monkeypatch.setattr(pipeline_module, "commit_task", _no_commit)
     else:
-        monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
+        monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
 
 
 def _config() -> OrchestratorConfig:

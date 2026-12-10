@@ -196,7 +196,7 @@ class HermesAgentBackend:
     def run(
         self,
         *,
-        role,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,

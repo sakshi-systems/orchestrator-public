@@ -101,6 +101,19 @@ class UsageRefusal(Exception):
     """
 
 
+class SurfaceRefusal(Exception):
+    """Raised when a project's surface version is refused: the project holds no
+    `.ai-factory`, its surface file cannot be read or is not in the form, or its
+    value is newer than the install's.
+
+    A deliberate sibling of the halt, never a HaltError subclass: a halt ends
+    a run, a refusal answers a command. Its message is exactly one line
+    carrying everything the person needs; it is printed on standard error with
+    exit status 1, and nothing goes to standard output. The behaviour is
+    docs/command-line.md, in its section "A project at the install's surface".
+    """
+
+
 class ScenarioRefusal(Exception):
     """Raised when a scenario name cannot be resolved or its file is refused at load.
 

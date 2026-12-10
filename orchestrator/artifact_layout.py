@@ -1,13 +1,15 @@
 """The run's artifact names, held once: the directory of each artifact kind,
 a task's file names, the patterns that list a task's files of each kind, the
 plans directory's groups, and the reading of a file name back into its kind
-and round."""
+and round, and a call's stem with the prefixes of a task's calls."""
 
 from __future__ import annotations
 
 import enum
 import re
 from pathlib import Path
+
+from .roles import AgentRole
 
 PLANS_DIRNAME = "plans"
 PLAN_REVIEWS_DIRNAME = "plan-reviews"
@@ -45,6 +47,20 @@ def task_stem(seq: str, slug: str) -> str:
     """The stem every artifact file of a task carries: its sequence number
     and its slug, joined by the one hyphen the number ends with."""
     return f"{seq}-{slug}"
+
+
+def call_stem(role: AgentRole, artifact_stem: str) -> str:
+    """The stem of a call's exchange files: the calling role's value and the
+    stem of the artifact the call answers, joined by a hyphen."""
+    return f"{role.value}-{artifact_stem}"
+
+
+def task_call_prefixes(plan_stem: str) -> tuple[str, ...]:
+    """The prefixes every exchange file of a task's calls begins with: for each
+    role, its call stem for the plan's stem followed by `.` or by `-`."""
+    return tuple(
+        f"{call_stem(role, plan_stem)}{separator}" for role in AgentRole for separator in (".", "-")
+    )
 
 
 def plan_name(seq: str, slug: str) -> str:

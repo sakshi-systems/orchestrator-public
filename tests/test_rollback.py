@@ -16,6 +16,7 @@ from orchestrator import run_data
 from orchestrator.errors import RunDataRefusal
 from orchestrator.iteration_ref import make_iteration_commit, push_iteration_ref
 from orchestrator.ports import Repository
+from orchestrator.surface import install_surface, write_surface
 from tests.conftest import git_environment, git_in
 
 REPO = Path(__file__).resolve().parents[1]
@@ -66,6 +67,7 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     (factory / "plans").mkdir(parents=True)
     roadmap = ROADMAP.replace("- [ ] **1.1 — Door**", DONE_ROADMAP_LINE) if done else ROADMAP
     (factory / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
+    write_surface(project, install_surface())
 
     (project / "tracked.txt").write_text("base\n")
     (project / "gone-after.txt").write_text("a file the attempt deletes\n")
@@ -297,7 +299,7 @@ def test_plan_review_leaves_the_plan_and_the_tree_and_rewrites_the_record(tmp_pa
     }
     assert (project / ".ai-factory" / "plans" / "01-1-1-door.md").exists()  # the plan stays
     assert _factory_files(project) == {
-        "ROADMAP.md", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
+        "ROADMAP.md", "orchestrator-surface", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
     }
     assert (project / "tracked.txt").read_text(encoding="utf-8") == "changed further after the commit\n"
     assert git_in(project, "for-each-ref", "--format=%(refname)",
@@ -322,7 +324,7 @@ def test_verify_keeps_the_plan_reviews_and_the_implementer_s_session(tmp_path):
         "bases": RECORD_ON["bases"],
     }
     assert _factory_files(project) == {
-        "ROADMAP.md", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
+        "ROADMAP.md", "orchestrator-surface", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
         "plan-reviews/01-1-1-door-plan-review-1.md",
         "plan-reviews/01-1-1-door-plan-review-2.md",
     }
@@ -342,7 +344,7 @@ def test_implement_returns_the_planning_off_record_to_planning(tmp_path):
         "bases": RECORD_OFF["bases"],
     }
     assert _factory_files(project) == {
-        "ROADMAP.md", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
+        "ROADMAP.md", "orchestrator-surface", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
         "plan-reviews/01-1-1-door-plan-review-1.md",
         "plan-reviews/01-1-1-door-plan-review-2.md",
     }
@@ -374,7 +376,7 @@ def test_start_leaves_a_tracked_change_an_untracked_file_and_an_ignored_file_as_
     assert _status_outside_factory(project) == before_status  # the index untouched too
     assert git_in(project, "rev-parse", "HEAD").strip() == before_head  # HEAD never moves
     # The attempt's own state is gone: its artifacts, its record, its refs.
-    assert _factory_files(project) == {"ROADMAP.md"}
+    assert _factory_files(project) == {"ROADMAP.md", "orchestrator-surface"}
     assert git_in(project, "for-each-ref", "--format=%(refname)",
                   "refs/orchestrator-iteration/", "refs/orchestrator-laid/").split() == []
 
@@ -408,7 +410,7 @@ def test_a_ref_removal_warning_never_reaches_the_command_s_standard_output(tmp_p
     assert result.stdout == b'{\n  "version": 3,\n  "position": "start"\n}\n'
     assert "could not be removed, continuing anyway" in result.stderr.decode("utf-8")
     # The rollback finished: the group is gone however the remote answered.
-    assert _factory_files(project) == {"ROADMAP.md"}
+    assert _factory_files(project) == {"ROADMAP.md", "orchestrator-surface"}
     assert git_in(project, "for-each-ref", "--format=%(refname)",
                   "refs/orchestrator-iteration/").split() == []
 

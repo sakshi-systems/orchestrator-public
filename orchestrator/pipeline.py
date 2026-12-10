@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -20,6 +18,7 @@ from .artifact_layout import (
     plan_name,
     plan_review_name,
     sidecar_path,
+    task_call_prefixes,
     task_stem,
 )
 from .config import _ALL_ROLES, OrchestratorConfig, role_runtimes
@@ -29,7 +28,9 @@ from .git_runner import run_git_sync
 from .implementer_result import ref_name_of
 from .iteration_ref import make_iteration_commit, push_iteration_ref, remove_iteration_refs
 from .notify import NotificationSettingsProtocol, Outcome, report
-from .ports import AgentBackendProtocol, AgentRole, ImplementerResultProtocol, IterationState, PlannerProtocol, Repository, VerifyKind
+from .ports import AgentBackendProtocol, ImplementerResultProtocol, IterationState, PlannerProtocol, Repository, VerifyKind
+from .roles import AgentRole
+from .repositories import _raise_git_failure, commit_task, task_bases
 from .protocol import _read_artifact, _read_sessions, _write_session, _write_sessions
 from .resume import _attempt_budget, _check_attempt, _detect_step, _interpret_step, _validate_sidecar_step
 from .roadmap import mark_done, parse_roadmap
@@ -90,68 +91,6 @@ def _artifact_dir(project_dir: Path, mode: Mode, dirname: str) -> Path:
     return artifact_dir(project_dir, dirname, mode.artifact_subdir)
 
 
-def _raise_git_failure(result: subprocess.CompletedProcess) -> None:
-    """Fail a scrubbed git call the way ``check=True`` failed: the captured
-    standard error, when the call holds one, goes to the console first, as
-    git wrote it — a call left uncaptured has already put it there directly —
-    then the completed process raises its ``CalledProcessError`` — the
-    command, the status and the captured output aboard."""
-    if result.stderr:
-        sys.stderr.write(result.stderr)
-    result.check_returncode()
-
-
-def _git_commit(tree: tuple[Repository, ...], task_title: str) -> None:
-    """Stage, commit and push after a completed task, once for each
-    repository of the run's tree in its order — the project's first.  A
-    repository without a staged change of its own prints the skip line and
-    the loop goes on to the next repository, never skipping it; the other
-    repository's check and commit are scoped to the folder `.ai-factory`
-    resolves to, so another project's staged change stays staged and out of
-    the task's commit."""
-    for repository in tree:
-        _raise_git_failure(run_git_sync(list(repository.stage), cwd=repository.directory))
-        # Check if there's anything to commit
-        result = run_git_sync(["diff", "--cached", "--quiet", *repository.scope], cwd=repository.directory)
-        if result.returncode == 0:
-            print(">>> Nothing to commit, skipping.")
-            continue
-        # The commit runs the target project's own hooks, so its duration is
-        # theirs: it takes no bound.  It reads none of git's output either,
-        # so the two streams stay uncaptured — a hook's background job then
-        # holds no pipe the commit waits for.
-        _raise_git_failure(run_git_sync(
-            ["commit", "-m", task_title, *repository.scope], cwd=repository.directory, timeout=None,
-            capture=False,
-        ))
-        print(f">>> COMMITTED: {task_title}")
-
-        try:
-            push_result = run_git_sync(["push", "-u", "origin", "HEAD"], cwd=repository.directory)
-        except subprocess.TimeoutExpired:
-            print(">>> WARNING: git push failed, continuing anyway.")
-            continue
-        if push_result.returncode != 0:
-            print(">>> WARNING: git push failed, continuing anyway.")
-
-
-def _task_bases(tree: tuple[Repository, ...]) -> tuple[str, ...]:
-    """The commit each repository of the run's tree is at now, in the tree's
-    order — the task's base where the record holds none yet, as a start's
-    is taken. A repository whose `HEAD` cannot be read halts naming the
-    repository and git's own text."""
-    bases = []
-    for repository in tree:
-        head = run_git_sync(["rev-parse", "HEAD"], cwd=repository.directory)
-        if head.returncode != 0:
-            raise HaltError(
-                "The task's base could not be recorded\n"
-                f"{repository.label}\n{head.stderr.strip()[:500]}"
-            )
-        bases.append(head.stdout.strip())
-    return tuple(bases)
-
-
 def _record_planning(plan_path: Path, runtimes: dict[str, dict[str, str]], attempt: int, session_id: str | None, bases: tuple[str, ...]) -> None:
     """Persist pending intent and the effective continuation before invoking planning."""
     updates = {"runtime": runtimes, "step": f"planning:{attempt}", "bases": list(bases)}
@@ -192,7 +131,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     if not sessions:
         # A task started afresh never meets an earlier attempt's message,
         # marker or answer under the same plan stem; a resume keeps its files.
-        remove_task(project_dir, plan_path)
+        remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))
     elapsed_offset = int(sessions.get("elapsed", "0"))
     task_start = time.monotonic() - elapsed_offset
 
@@ -212,7 +151,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     # count no longer matches the tree — a task whose `.ai-factory` link
     # changed beneath it among them — halts here, before any work is spent.
     recorded = sessions.get("bases")
-    bases = tuple(recorded) if recorded is not None else _task_bases(tree)
+    bases = tuple(recorded) if recorded is not None else task_bases(tree)
     if len(bases) != len(tree):
         raise HaltError(
             "The task's recorded bases do not match the run's tree\n"
@@ -349,9 +288,9 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     mark_done(roadmap_path, task, elapsed)
     state.tasks_done += 1
     _write_session(plan_path, "step", "done")
-    _git_commit(tree, task.title)
+    commit_task(tree, task.title)
     remove_iteration_refs(project_dir, tree, plan_path)
-    remove_task(project_dir, plan_path)  # a sweep of the files of a call that never got its answer
+    remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))  # a sweep of the files of a call that never got its answer
     report(alerts, Outcome.TASK_DONE, project_dir.name, task.title, _run_summary())
 
     mins, secs = divmod(elapsed, 60)

@@ -24,7 +24,7 @@ How a call is named depends on the engine that makes it.
 
 Two runs never share a call: each has a record of its own, keyed by the project, the top scenario and the values the run was started with, the `--roadmap` value among them, so the two default roadmaps, `ROADMAP.md` and `ROADMAP_TESTS.md`, never meet, and two passes of one cycle never share a call either.
 
-**A role of a task played by a head in the script engine.** The call is named by the artifact its answer becomes: the artifact's path relative to `.ai-factory`, without its suffix, the file's name prefixed with the role, whose last number is the round. A planner's revision is named by the plan review it answers. For the code reviewer's first review of the task `01-slug` on the default roadmap, the name is `reviews/code-reviewer-01-slug-review-1`. For the implementer's first round it is `reviews/implementer-01-slug-implementer-1`.
+**A role of a task played by a head in the script engine.** The call is named by the artifact its answer becomes: the artifact's path relative to `.ai-factory`, without its suffix, the file's name prefixed with the role, whose last number is the round. A planner's revision is named by the plan review it answers. For the code reviewer's first review of the task `01-slug` on the default roadmap, the name is `reviews/code_reviewer-01-slug-review-1`. For the implementer's first round it is `reviews/implementer-01-slug-implementer-1`.
 
 ## The life of a call
 

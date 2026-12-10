@@ -38,7 +38,8 @@ from orchestrator import codex_cli, process_control, state
 from orchestrator.agents import PlanReviewer
 from orchestrator.codex_cli import CodexAgentBackend
 from orchestrator.errors import EmptyAnswerError, NetworkError, RateLimitError
-from orchestrator.ports import AgentRole, RoleSetting
+from orchestrator.ports import RoleSetting
+from orchestrator.roles import AgentRole
 from tests.fakes import shipped_agents
 
 CREATED_UUID = "11111111-1111-4111-8111-111111111111"
@@ -501,12 +502,15 @@ class TestCodexInvocation:
         assert child_env.spawn.argvs == []
 
     @pytest.mark.parametrize("role", list(AgentRole))
-    def test_construction_with_a_block_missing_a_role_fails(self, child_env, role):
+    def test_construction_with_a_block_missing_a_role_succeeds_and_the_call_refuses(self, child_env, role):
         agents = shipped_agents("codex")
         del agents[role.value]
 
-        with pytest.raises(KeyError):
-            CodexAgentBackend(agents)
+        backend = CodexAgentBackend(agents)
+        assert child_env.spawn.argvs == []
+
+        with pytest.raises(ValueError, match=role.value):
+            backend.run(role=role.value, prompt="p", cwd="/tmp", instructions="i", exchange="x")
 
         assert child_env.spawn.argvs == []
 

@@ -1,6 +1,6 @@
 # The script engine's resume
 
-A task the script engine began is continued from its record ([A task's record and its resume](../shared-services/resume.md)). How far the task has got is the record's `step`, which only the script engine reads; the numbering of its records and the boundaries it detects are its own, in `pipeline.py` and `resume.py`.
+A task the script engine began is continued from its record ([A task's record and its resume](../shared-services/resume.md)). How far the task has got is the record's `step`, which only the script engine reads; allocating the numbers of new records and detecting the boundaries are its own, in `pipeline.py` and `resume.py`, while which group is the task's belongs to the record and the artifact layout, and the commands over a run's data find it the same way.
 
 ## Steps
 

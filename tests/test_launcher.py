@@ -14,6 +14,9 @@ import pytest
 
 from orchestrator import courier as courier_module
 from orchestrator import launcher
+from orchestrator import surface as surface_module
+from orchestrator.errors import SurfaceRefusal
+from tests.conftest import REAL_CHECK_SURFACE
 
 
 THREAD = "11111111-1111-4111-8111-111111111111"
@@ -370,3 +373,53 @@ def test_launcher_refuses_misplaced_options(monkeypatch, tmp_path, capsys, args)
     assert exc.value.code == 2
     assert capsys.readouterr().out == ""
     assert popen_calls == []
+
+
+@pytest.mark.parametrize("launch", [
+    ["implement", "--thread", THREAD],
+    ["test", "--thread", THREAD],
+    ["run", "implement", "--roadmap", "ROADMAP.md"],
+], ids=["implement", "test", "run"])
+def test_a_project_not_at_the_install_s_surface_is_refused_before_anything_is_created(
+        monkeypatch, tmp_path, capsys, launch):
+    monkeypatch.setattr(surface_module, "check_surface", REAL_CHECK_SURFACE)
+    target = git_target(tmp_path / "target")
+    (target / ".ai-factory").mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    evidence = tmp_path / "evidence"
+    popen_calls = []
+    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(
+        Popen=lambda *a, **k: popen_calls.append((a, k)),
+        DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+        SubprocessError=subprocess.SubprocessError,
+    ))
+    with pytest.raises(SurfaceRefusal) as expected:
+        REAL_CHECK_SURFACE(target.resolve())
+    command, rest = launch[0], launch[1:]
+    if command == "run":
+        argv = [command, rest[0], str(target), *rest[1:], "--evidence-root", str(evidence)]
+    else:
+        argv = [command, str(target), *rest, "--evidence-root", str(evidence)]
+
+    with pytest.raises(SystemExit) as caught:
+        invoke(monkeypatch, *argv)
+
+    captured = capsys.readouterr()
+    assert caught.value.code == 1
+    assert captured.out == ""
+    assert captured.err.splitlines() == [str(expected.value)]
+    assert not evidence.exists()
+    assert not (tmp_path / "home").exists()
+    assert popen_calls == []
+
+
+def test_the_launcher_never_imports_main():
+    assert not hasattr(launcher, "main")
+    imported = {
+        name for value in vars(launcher).values()
+        for name in [value.__name__ if isinstance(value, type(sys)) else getattr(value, "__module__", "")]
+        if isinstance(name, str) and name.startswith("orchestrator.") and name != "orchestrator.launcher"
+    }
+    assert imported <= {
+        "orchestrator.courier", "orchestrator.layout", "orchestrator.surface", "orchestrator.errors",
+    }

@@ -219,7 +219,7 @@ def _flow_at_implemented(tmp_path, monkeypatch):
     """A project resumed at implemented:1, with the flow's side effects neutralized."""
     project, base, origin = _repo(tmp_path)
     monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
     plan = project / ".ai-factory" / "plans" / "01-slug.md"
     plan.with_suffix(".json").write_text(json.dumps({"runtime": "claude", "step": "implemented:1"}))
@@ -626,7 +626,7 @@ def test_the_commit_runs_in_the_target_with_git_dir_aimed_elsewhere(tmp_path, mo
     (project / "work.txt").write_text("work\n")
     with monkeypatch.context() as mp:
         mp.setenv("GIT_DIR", str(other / ".git"))
-        pipeline_module._git_commit(_tree(project), "The task's title")
+        pipeline_module.commit_task(_tree(project), "The task's title")
 
     assert git_in(project, "log", "-1", "--format=%s").strip() == "The task's title"
     assert "work.txt" in _paths_of(project, git_in(project, "rev-parse", "HEAD").strip())
@@ -682,7 +682,7 @@ def test_a_foreign_staged_change_outside_the_folder_stays_out_of_the_commit_and_
     git_in(shared, "add", "ai/p2/y")  # staged by another head, outside the folder
     (project / ".ai-factory" / "plans" / "01-slug.json").write_text("{}")  # the task's artifact, inside the folder
 
-    pipeline_module._git_commit(find_run_tree(project), "The task's title")
+    pipeline_module.commit_task(find_run_tree(project), "The task's title")
 
     assert capsys.readouterr().out.splitlines() == [">>> COMMITTED: The task's title"] * 2
     assert git_in(project, "log", "-1", "--format=%s").strip() == "The task's title"
@@ -704,7 +704,7 @@ def test_a_staged_change_of_another_project_alone_decides_nothing_to_commit_in_t
     (shared / "ai" / "p2" / "y").write_text("another head's change\n")
     git_in(shared, "add", "ai/p2/y")
 
-    pipeline_module._git_commit(find_run_tree(project), "The task's title")
+    pipeline_module.commit_task(find_run_tree(project), "The task's title")
 
     assert capsys.readouterr().out.splitlines() == [
         ">>> COMMITTED: The task's title", ">>> Nothing to commit, skipping.",
@@ -835,7 +835,7 @@ def test_the_flow_makes_and_removes_the_iteration_s_state_in_each_repository(tmp
     git_in(shared, "push", "-q", "origin", f"{shared_base}:refs/heads/orchestrator/ai/p1/01-slug")
 
     monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
 
     class _CapturingVerifier:
@@ -910,7 +910,7 @@ def test_a_held_index_lock_prints_git_s_text_and_raises_the_called_process_error
     lock.write_text("")
 
     with pytest.raises(subprocess.CalledProcessError) as caught:
-        pipeline_module._git_commit(_tree(project), "The task's title")
+        pipeline_module.commit_task(_tree(project), "The task's title")
 
     assert caught.value.returncode != 0
     assert caught.value.cmd[0] == "git"
@@ -928,7 +928,7 @@ def test_a_commit_hook_past_the_bound_still_ends_in_the_commit(tmp_path, monkeyp
     hook.chmod(0o755)
     (project / "work.txt").write_text("work\n")
 
-    pipeline_module._git_commit(_tree(project), "The task's title")
+    pipeline_module.commit_task(_tree(project), "The task's title")
 
     assert git_in(project, "log", "-1", "--format=%s").strip() == "The task's title"
     assert git_in(project, "rev-parse", "HEAD").strip() != base
@@ -947,7 +947,7 @@ def test_the_commit_waits_for_git_alone_not_a_hook_s_background_job(tmp_path):
 
     started = time.monotonic()
     try:
-        pipeline_module._git_commit(_tree(project), "The task's title")
+        pipeline_module.commit_task(_tree(project), "The task's title")
     finally:
         if pid_file.exists():
             try:
@@ -968,7 +968,7 @@ def test_a_push_an_origin_refuses_prints_the_one_warning_and_raises_nothing(tmp_
     hook.chmod(0o755)
     (project / "work.txt").write_text("work\n")
 
-    pipeline_module._git_commit(_tree(project), "The task's title")
+    pipeline_module.commit_task(_tree(project), "The task's title")
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[-1] == ">>> WARNING: git push failed, continuing anyway."
@@ -988,7 +988,7 @@ def test_a_push_an_origin_refuses_with_undecodable_bytes_prints_the_one_warning_
     hook.chmod(0o755)
     (project / "work.txt").write_text("work\n")
 
-    pipeline_module._git_commit(_tree(project), "The task's title")
+    pipeline_module.commit_task(_tree(project), "The task's title")
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[-1] == ">>> WARNING: git push failed, continuing anyway."
@@ -1003,7 +1003,7 @@ def test_a_push_against_an_origin_that_never_answers_prints_the_one_warning_and_
         git_in(project, "remote", "set-url", "origin", f"http://127.0.0.1:{silent.port}/origin.git")
         (project / "work.txt").write_text("work\n")
 
-        pipeline_module._git_commit(_tree(project), "The task's title")
+        pipeline_module.commit_task(_tree(project), "The task's title")
 
         lines = capsys.readouterr().out.splitlines()
         assert lines[-1] == ">>> WARNING: git push failed, continuing anyway."
@@ -1049,7 +1049,7 @@ def test_the_flow_halts_where_the_tree_grew_beyond_the_recorded_bases(tmp_path, 
     tree = find_run_tree(project)
     assert len(tree) == 2
     monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
 
     with pytest.raises(HaltError) as caught:

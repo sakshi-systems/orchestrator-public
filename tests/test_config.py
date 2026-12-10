@@ -8,7 +8,7 @@ import pytest
 from orchestrator import common_settings as common_settings_module
 from orchestrator.common_settings import CONFIGS_DIR, USAGE_KEYS, load_common_settings, shipped_config
 from orchestrator.config import RUN_KEYS, load_config, role_runtimes
-from orchestrator.ports import AgentRole
+from orchestrator.roles import AgentRole
 from tests.fakes import common_settings, orchestrator_config
 
 

@@ -9,7 +9,7 @@ The launcher starts three commands. Their command lines are in the [reference](r
 - **`implement` and `test`, the script engine's commands,** name a Codex thread with `--thread`. When the run ends, the waiter sends that thread one token, `SUCCESS` or `FAIL`, through the courier.
 - **`run`, the scenario engine's command,** takes the scenario, its `--roadmap` and its declared arguments, and passes them to `orchestrator run` as given. It tells no one when it ends. The run's alerts reach the person only where the common settings name their kinds and credentials ([Alerts](../shared-services/settings.md#alerts)), and a send that fails is logged and changes nothing, so the alerts are no proof of the end: whoever wants the end waits for the process or reads its evidence.
 
-The launcher builds the child's command line once and hands it to the waiter whole. The waiter runs what it is handed.
+The launcher builds the child's command line once and hands it to the waiter whole. The waiter runs what it is handed. Before it creates an invocation directory or a waiter, it checks the project's surface as every command that takes a project is checked, with the same comparison ([A project at the install's surface](../command-line.md#a-project-at-the-installs-surface)), and refuses the launch where the check refuses, since a detached child that refuses at once tells a head nothing until it reads the evidence. The child checks again, as the command line does, and a refusal there ends it with a non-zero exit and no proof, a negative end.
 
 ## Launch and output
 

@@ -7,9 +7,12 @@ from pathlib import Path
 import pytest
 
 from orchestrator import agents
+from orchestrator import instructions as shared_instructions
 from orchestrator.agents import CodeReviewer, Implementer, PlanReviewer, Planner, _load_prompt
 from orchestrator.implementer_result import WorkingTreeResult
-from orchestrator.ports import AgentRole, IterationState, Repository
+from orchestrator.instructions import load_shared_prompt
+from orchestrator.ports import IterationState, Repository
+from orchestrator.roles import AgentRole
 from orchestrator.protocol import _read_sessions
 from tests.fakes import BackendCall, FakeAgentBackend
 
@@ -26,12 +29,13 @@ def _canary(name: str) -> str:
 
 @pytest.fixture
 def canary_prompts(tmp_path, monkeypatch):
-    """Point the prompt loader at one distinguishable canary file per prompt name."""
+    """Point both prompt loaders, the role prompts' and the shared prompts', at one distinguishable canary file per prompt name."""
     prompts_dir = tmp_path / "canary-prompts"
     prompts_dir.mkdir()
     for name in _PROMPT_NAMES:
         (prompts_dir / f"{name}.md").write_text(_canary(name))
     monkeypatch.setattr(agents, "PROMPTS_DIR", prompts_dir)
+    monkeypatch.setattr(shared_instructions, "SHARED_PROMPTS_DIR", prompts_dir)
 
 
 @pytest.fixture
@@ -97,6 +101,17 @@ def test_planner_carries_planner_composition_across_plan_and_revision(
     assert "## Plan\n\n# Plan" in revision_call.prompt
     assert "## Plan review\n\nfindings" in revision_call.prompt
     assert str(plan) not in revision_call.prompt and str(plan_review) not in revision_call.prompt
+
+
+def test_planner_instructions_are_the_whole_string_in_order_with_separators(canary_prompts, project_dir):
+    backend = _artifact_backend()
+    plan = project_dir / ".ai-factory" / "plan.md"
+
+    Planner(project_dir, backend).plan("Title", "Description", plan)
+
+    assert backend.calls[0].instructions == (
+        "<<canary:execution>>\n\n---\n\n<<canary:planner>>\n\n---\n\n<<canary:escalation>>"
+    )
 
 
 def test_code_reviewer_carries_reviewer_composition_across_review_and_re_review(
@@ -212,7 +227,7 @@ def test_re_review_assignment_requires_current_file_evidence(project_dir, tmp_pa
 
 
 def test_packaged_execution_home_reaches_every_role_before_its_own_fragment(project_dir, tmp_path):
-    execution = _load_prompt("execution")
+    execution = load_shared_prompt("execution")
     assert execution.strip()
     backend = _artifact_backend()
     plan = project_dir / ".ai-factory" / "plan.md"

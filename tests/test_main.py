@@ -17,6 +17,7 @@ from orchestrator import layout as layout_module
 from orchestrator import main as main_module
 from orchestrator import pipeline as pipeline_module
 from orchestrator import state
+from orchestrator import surface as surface_module
 from orchestrator import usage as usage_module
 from orchestrator import user_slug as user_slug_module
 from orchestrator.agents import REVIEW_VERIFY, TEST_RUN_VERIFY, Planner, SpecLayer
@@ -48,7 +49,9 @@ from orchestrator.role_backend import RoleRoutedBackend
 from orchestrator.locator import LocatorFault
 from orchestrator.usage import Reading, _parse_pct, read_claude_usage, read_codex_usage, reached
 from orchestrator.agents import _load_prompt
-from orchestrator.ports import AgentRole, Repository, RoleSetting
+from orchestrator.instructions import load_shared_prompt
+from orchestrator.ports import Repository, RoleSetting
+from orchestrator.roles import AgentRole
 from orchestrator.scenario_settings import load_scenario_settings as real_load_scenario_settings
 from tests.conftest import git_in
 from orchestrator.roadmap import mark_done, validate_roadmap_path
@@ -908,7 +911,7 @@ def test_a_claude_figure_over_its_threshold_is_reached_and_raises_nothing(monkey
 
 def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_path, monkeypatch):
     """Should raise EscalationError immediately, before constructing any agent
-    (Planner/CodeReviewer/Implementer/PlanReviewer) and without calling mark_done/_git_commit,
+    (Planner/CodeReviewer/Implementer/PlanReviewer) and without calling mark_done/commit_task,
     when the sidecar step is "escalated" — a resumed-but-unresolved escalation must not
     silently re-run past the decision it stopped for."""
     prd, rv, plan_path = _dms_dirs(tmp_path)
@@ -929,7 +932,7 @@ def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_p
         raise AssertionError("must not be called for an escalated task")
 
     monkeypatch.setattr(pipeline_module, "mark_done", _fail_if_called)
-    monkeypatch.setattr(pipeline_module, "_git_commit", _fail_if_called)
+    monkeypatch.setattr(pipeline_module, "commit_task", _fail_if_called)
 
     config = orchestrator_config(
         max_iterations=3,
@@ -977,7 +980,7 @@ def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkey
         recorded.append(_read_sessions(plan_path).get("step"))
 
     monkeypatch.setattr(pipeline_module, "mark_done", _record)
-    monkeypatch.setattr(pipeline_module, "_git_commit", _record)
+    monkeypatch.setattr(pipeline_module, "commit_task", _record)
     monkeypatch.setattr(pipeline_module.state, "tasks_done", 0)
 
     config = orchestrator_config(
@@ -1295,7 +1298,7 @@ def _neutralize_side_effects(monkeypatch):
     """Replace the roadmap mark, the commit and the report; the in-loop
     `git add -A` runs in the project's real repository."""
     monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline_module, "_git_commit", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module.state, "tasks_done", 0)
 
@@ -1336,13 +1339,13 @@ def test_process_task_restores_saved_sessions_from_disk(tmp_path, monkeypatch):
     assert "Apply the fixes of the review below." in impl_call.prompt
     assert "## Review\n\nFindings, no pass" in impl_call.prompt
     assert str(review_2.with_name(f"{DMS_SEQ}-{DMS_SLUG}-review-1.md")) not in impl_call.prompt
-    for name in ("implementer", "escalation"):
-        assert _load_prompt(name) in impl_call.instructions
-    assert impl_call.instructions.count(_load_prompt("execution")) == 1
+    assert _load_prompt("implementer") in impl_call.instructions
+    assert load_shared_prompt("escalation") in impl_call.instructions
+    assert impl_call.instructions.count(load_shared_prompt("execution")) == 1
     assert review_call.role is AgentRole.CODE_REVIEWER
     assert review_call.session_id == "saved-reviewer"
-    for name in ("reviewer", "escalation"):
-        assert _load_prompt(name) in review_call.instructions
+    assert _load_prompt("reviewer") in review_call.instructions
+    assert load_shared_prompt("escalation") in review_call.instructions
     sessions = _read_sessions(plan_path)
     assert sessions["step"] == "done"
     assert sessions["planner"] == "saved-planner"
@@ -3405,8 +3408,56 @@ def test_cli_without_a_command_refuses_naming_the_commands(monkeypatch, capsys, 
     assert captured.out == ""
     first_line = captured.err.splitlines()[0]
     assert first_line == "A command is required: " + ", ".join(
-        ["implement", "test", "run", "show", "rollback", "sweep", "dispose"]
+        ["implement", "test", "run", "show", "rollback", "sweep", "dispose", "adopt"]
     )
+
+
+def _stub_no_runtime(monkeypatch):
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
+
+
+def test_cli_adopt_records_the_install_surface(monkeypatch, capsys, tmp_path):
+    (tmp_path / ".ai-factory").mkdir()
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "adopt", str(tmp_path)])
+    _stub_no_runtime(monkeypatch)
+    assert main_module.cli() is None
+    captured = capsys.readouterr()
+    install = surface_module.install_surface()
+    assert captured.out == f"Recorded surface {install}: the project held none.\n"
+    assert captured.err == ""
+
+
+def test_cli_adopt_refuses_a_newer_project_in_one_line(monkeypatch, capsys, tmp_path):
+    (tmp_path / ".ai-factory").mkdir()
+    install = surface_module.install_surface()
+    newer = surface_module.SurfaceVersion(install.major + 1, 0, 0)
+    path = surface_module.surface_path(tmp_path)
+    path.write_bytes(surface_module.format_surface(newer))
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "adopt", str(tmp_path)])
+    _stub_no_runtime(monkeypatch)
+    with pytest.raises(SystemExit) as caught:
+        main_module.cli()
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert str(newer) in captured.err and str(install) in captured.err
+    assert path.read_bytes() == surface_module.format_surface(newer)
+
+
+@pytest.mark.parametrize("extra", [[], ["--x"]])
+def test_cli_adopt_malformed_call_refuses_in_one_line(monkeypatch, capsys, tmp_path, extra):
+    argv = ["orchestrator", "adopt"] + ([str(tmp_path)] + extra if extra else [])
+    monkeypatch.setattr(sys, "argv", argv)
+    _stub_no_runtime(monkeypatch)
+    with pytest.raises(SystemExit) as caught:
+        main_module.cli()
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
 
 
 @pytest.mark.parametrize("argv", [
@@ -3898,7 +3949,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
         assert text.startswith(kind)
 
     text, session = backend.run(role=AgentRole.CODE_REVIEWER, prompt="p", cwd=str(repository),
-                                instructions="i", exchange="reviews/john-doe/01-slug-review-1")
+                                instructions="i", exchange="reviews/john-doe/code_reviewer-01-slug-review-1")
     assert sender.calls == [head_identity]  # the call reached the head's backend, once
     assert text == "the head's answer"
     assert session == "max/r-d"

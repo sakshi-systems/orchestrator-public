@@ -3,7 +3,8 @@
 import pytest
 
 from orchestrator.config import role_runtimes
-from orchestrator.ports import AgentRole, RoleSetting
+from orchestrator.ports import RoleSetting
+from orchestrator.roles import AgentRole
 from orchestrator.role_backend import RoleRoutedBackend
 from tests.fakes import FakeAgentBackend
 
@@ -58,6 +59,20 @@ def test_runtime_of_names_each_roles_effective_runtime():
         "claude", "claude", "codex", "claude",
     ]
     assert backend.runtimes == role_runtimes("claude", {"implementer": {"runtime": "codex"}})
+
+
+def test_a_plain_name_is_routed_by_the_record_that_holds_it():
+    fake = FakeAgentBackend()
+    backend = RoleRoutedBackend({"claude": fake}, {"architect": {"runtime": "claude"}})
+    fake.role_settings = {"architect": RoleSetting("arch-model", "arch-effort")}
+
+    assert backend.runtime_of("architect") == "claude"
+    assert backend.role_settings == {"architect": RoleSetting("arch-model", "arch-effort")}
+
+    backend.run(role="architect", prompt="p", cwd="c", instructions="i", exchange="x")
+
+    (call,) = fake.calls
+    assert call.role == "architect"
 
 
 def test_a_role_of_an_unheld_runtime_is_a_loud_error():

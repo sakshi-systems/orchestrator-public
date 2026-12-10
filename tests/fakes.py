@@ -7,7 +7,8 @@ from typing import Callable
 
 from orchestrator.common_settings import CommonSettings, shipped_config
 from orchestrator.config import OrchestratorConfig
-from orchestrator.ports import AgentRole, RoleSetting
+from orchestrator.ports import RoleSetting
+from orchestrator.roles import AgentRole
 from orchestrator.scenario_settings import ScenarioSettings
 
 
@@ -37,7 +38,7 @@ def shipped_agents(runtime: str) -> dict:
 
 @dataclass
 class BackendCall:
-    role: AgentRole
+    role: str
     prompt: str
     cwd: str
     instructions: str
@@ -60,13 +61,13 @@ class FakeAgentBackend:
         self.calls: list[BackendCall] = []
         self.returned: list[str] = []
         self.role_settings = {
-            role: RoleSetting(f"fake-{role.value}", "fake-effort") for role in AgentRole
+            str(role): RoleSetting(f"fake-{role.value}", "fake-effort") for role in AgentRole
         }
 
     def run(
         self,
         *,
-        role: AgentRole,
+        role: str,
         prompt: str,
         cwd: str,
         instructions: str,
@@ -76,7 +77,7 @@ class FakeAgentBackend:
     ) -> tuple[str, str]:
         call = BackendCall(role, prompt, cwd, instructions, session_id, exchange, bases)
         self.calls.append(call)
-        new_sid = self.sid or f"{role.value}-sid-{len(self.calls)}"
+        new_sid = self.sid or f"{role}-sid-{len(self.calls)}"
         self.returned.append(new_sid)
         result = self.on_call(call) if self.on_call is not None else None
         answer = result if isinstance(result, str) else "fake output"

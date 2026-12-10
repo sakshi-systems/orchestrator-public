@@ -32,6 +32,7 @@ from .artifact_layout import (
     read_file_name,
     review_pattern,
     sidecar_path,
+    task_call_prefixes,
     test_run_pattern,
 )
 from .dispositions import merge_items, read_record, record_path
@@ -41,9 +42,15 @@ from .iteration_ref import remove_iteration_refs
 from .layout import _artifact_subdir
 from .observations import collect_entries
 from .ports import Repository
-from .protocol import _has_escalation, _read_artifact, _read_sessions, _replace_sessions
+from .protocol import (
+    _has_escalation,
+    _read_artifact,
+    _read_sessions,
+    _replace_sessions,
+    record_finished,
+    select_task_group,
+)
 from .repositories import find_run_tree
-from .resume import select_task_group
 from .roadmap import Task, find_task, is_tests_roadmap, parse_roadmap, validate_roadmap_path
 
 # The version of the JSON the commands print: a field added keeps it, and any
@@ -317,7 +324,7 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
             # phase's tree standing as it stood; a group whose record is not
             # `done` is an attempt in flight, or one left unfinished, and
             # stays whole.
-            if _read_sessions(plan_path).get("step") != "done":
+            if not record_finished(_read_sessions(plan_path)):
                 continue
             to_sweep.append(plan_path)
     # The tree is found once for the whole phase: every group's removal
@@ -580,7 +587,7 @@ def _sweep_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[R
         for path in artifact_dir(project_dir, dirname, segment).glob(pattern):
             path.unlink(missing_ok=True)
     plan_path.unlink(missing_ok=True)
-    remove_task(project_dir, plan_path)
+    remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))
     # The removal's own warning line — a remote that cannot be reached — goes
     # to standard error for this command, so standard output holds the one
     # JSON object and nothing else.

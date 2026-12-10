@@ -1,4 +1,5 @@
-"""The file protocol: sidecar read/write and completion-signal and escalation recognition."""
+"""The file protocol: sidecar read/write, completion-signal and escalation recognition,
+whether a record is finished and which of a slug's groups is the task's."""
 
 from __future__ import annotations
 
@@ -9,10 +10,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .artifact_layout import sidecar_path
+from .artifact_layout import sidecar_path, plan_groups
 from .common_settings import AGENT_RUNTIMES
 from .errors import EmptyAnswerError, HaltError
-from .ports import AgentRole
 
 PLAN_REVIEW_PASS = "PLAN_REVIEW_PASS"
 
@@ -106,14 +106,13 @@ def _is_role_runtime_entry(entry: object) -> bool:
 
 
 def _is_role_runtime_record(value: object) -> bool:
-    """True for the run's owner record: an entry per role of the four, each naming a known runtime.
+    """True for the run's owner record: a dict of role name to runtime entry, each entry of a valid shape.
 
-    A role the record leaves out is valid — resume reads that role as taking its
+    Which role names are right is decided by the engine that holds the record. A
+    role the record leaves out is valid — resume reads that role as taking its
     effective entry. The legacy single-string owner is accepted beside this form.
     """
     if not isinstance(value, dict):
-        return False
-    if not set(value) <= {role.value for role in AgentRole}:
         return False
     return all(_is_role_runtime_entry(entry) for entry in value.values())
 
@@ -145,6 +144,38 @@ def _read_sessions(plan_path: Path) -> dict[str, Any]:
     data = _load_sidecar(p)
     _validate_record(data, p)
     return data
+
+
+def record_finished(record: dict[str, Any]) -> bool:
+    """A record is finished when its step is `done`, the value the script engine
+    writes when it closes its task."""
+    return record.get("step") == "done"
+
+
+def select_task_group(plans_dir: Path, slug: str) -> Path | None:
+    """The task's selected group in the plans directory: the lowest-numbered
+    plan of the slug whose sidecar is not ``done``, or None where no group of
+    the slug is unfinished.
+
+    Every group's sidecar is read, so a record the run cannot read halts
+    before any selection. Two unfinished groups of the slug whose numbers read
+    the same halt the run, naming both files.
+    """
+    groups = plan_groups(plans_dir, slug)
+    unfinished = [
+        f for f in groups.values()
+        if not record_finished(_read_sessions(f))
+    ]
+    numbers: dict[int, str] = {}
+    for f in unfinished:
+        prefix = f.stem.split("-", 1)[0]
+        number = int(prefix)
+        if number in numbers:
+            raise HaltError(f"Resume record number is ambiguous\n{numbers[number]}\n{f}")
+        numbers[number] = str(f)
+    if not unfinished:
+        return None
+    return min(unfinished, key=lambda f: int(f.stem.split("-", 1)[0]))
 
 
 def _read_bases(plan_path: Path) -> tuple[str, ...] | None:
