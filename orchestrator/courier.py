@@ -15,9 +15,14 @@ import sys
 from typing import NamedTuple
 
 from .claude_cli import _resolve_claude
-from .locator import HeadIdentity, LocatorFault, read_address
+from .locator import HeadAddress, HeadIdentity, LocatorFault, read_address
 
 SEND_TIMEOUT = 30  # seconds
+
+# The Claude permission modes in which a head receives a message without
+# approval. A fact of the harness, not a setting; which modes a locator may
+# carry is the locator's own, separate fact.
+RELIED_ON_MODES = ("bypassPermissions",)
 
 _CLAUDE_PROMPT = (
     'Make exactly one SendMessage call and nothing else, to "{session_name}", '
@@ -51,29 +56,53 @@ def send_codex(thread_id: str, text: str) -> SendResult:
     return SendResult(sent=True, reason=None)
 
 
+def non_send_reason(identity: HeadIdentity, address: HeadAddress) -> str | None:
+    """Why a send to this address is not made, or None when it is."""
+    if address.runtime == "codex":
+        return None
+    head = (
+        f"claude address for repository {identity.repository}, owner {identity.owner!r}, "
+        f"folder {identity.folder!r}"
+    )
+    if not address.session_name:
+        return f"{head} has no session-name field"
+    relied_on = ", ".join(RELIED_ON_MODES)
+    if address.permission_mode is None:
+        return f"{head} publishes no permission-mode field; the courier relies on {relied_on}"
+    if address.permission_mode not in RELIED_ON_MODES:
+        return (
+            f"{head} publishes permission mode {address.permission_mode!r}, "
+            f"which the courier does not rely on (it relies on {relied_on})"
+        )
+    return None
+
+
 def send(identity: HeadIdentity, text: str) -> SendResult:
     """Read a head's address fresh and send `text` by the runtime it names.
 
     A locator that cannot be read is a non-send whose reason is the fault's
-    text. The runtime is chosen once, at one dispatch point, from the address
+    text, and an address the courier will not send to is a non-send before any
+    call. The runtime is chosen once, at one dispatch point, from the address
     alone; the text is passed verbatim.
     """
     try:
         address = read_address(identity)
     except LocatorFault as fault:
         return SendResult(sent=False, reason=str(fault))
+    reason = non_send_reason(identity, address)
+    if reason is not None:
+        return SendResult(sent=False, reason=reason)
     if address.runtime == "codex":
         return send_codex(address.session_id, text)
-    return _send_claude(identity, address, text)
+    return _send_claude(address, text)
 
 
-def _send_claude(identity: HeadIdentity, address, text: str) -> SendResult:
-    """Send `text` to a Claude head by one one-shot call, judged by its evidence alone."""
-    if not address.session_name:
-        return SendResult(sent=False, reason=(
-            f"claude address for repository {identity.repository}, owner {identity.owner!r}, "
-            f"folder {identity.folder!r} has no session-name field"
-        ))
+def _send_claude(address: HeadAddress, text: str) -> SendResult:
+    """Send `text` to a Claude head by one one-shot call, judged by its evidence alone.
+
+    Reached only for an address `non_send_reason` has passed, so the session
+    name and the permission mode are both present.
+    """
     prompt = _CLAUDE_PROMPT.replace("{session_name}", address.session_name).replace("{text}", text)
     try:
         argv = [
@@ -81,9 +110,8 @@ def _send_claude(identity: HeadIdentity, address, text: str) -> SendResult:
             "--tools", "SendMessage", "--allowedTools", "SendMessage",
             "--model", "haiku",
             "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
+            "--permission-mode", address.permission_mode,
         ]
-        if address.permission_mode is not None:
-            argv += ["--permission-mode", address.permission_mode]
         completed = subprocess.run(
             argv, timeout=SEND_TIMEOUT, check=False,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=sys.stderr,

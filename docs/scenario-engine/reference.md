@@ -78,6 +78,20 @@ A restart runs every command where the position stands, and what a repeat finds 
 
 `exhausted` and `ESCALATION` that no `on` names end every enclosing cycle and scenario. A cycle's `until` names an outcome one of its steps can return.
 
+## The run's record
+
+The record the engine keeps of a run ([Where a run stands](scenario-engine.md#where-a-run-stands)) is one JSON file, written by replacing it whole through a temporary sibling, so a reader never meets half of it. It lies under the state root beside `exchanges`:
+
+```text
+~/.local/state/orchestrator/runs/<digest>/<scenario>/<each declared --arg value, in declared order>/<roadmap>.json
+```
+
+`<digest>` is the project's digest of [The exchange directory](../shared-services/reference/head-exchange.md#the-exchange-directory), `<scenario>` the top scenario's name and `<roadmap>` the `--roadmap` value as the run resolved it, `ROADMAP.md`, `ROADMAP_TESTS.md` or `roadmaps/<name>.md`; a scenario that declares no argument has no directory between its name and the roadmap.
+
+The file's `position` is the path of steps from the top scenario down, as [The files](../shared-services/reference/head-exchange.md#the-files) names a call's path, each segment of the path one string of a list.
+
+A record that cannot be read, a file that does not open, is not valid JSON or holds a `position` that is not a list of strings, halts the run naming the file, and is never read as absent.
+
 ## Rollback positions
 
 A position of a task the scenario engine holds is a step inside the current task, named by the step and, for a step in a cycle, its pass, so two passes of one cycle are two positions and never one: `start` is the first, and each step the task has passed. Tasks run one at a time, so the current task is the only one a rollback can reach. `show` lists the positions by that name ([What show gives](../shared-services/run-data.md#what-show-gives)). A rollback to a position records it as the run's rollback target and removes the artifacts from that step on, and the engine moves its position to the target at the next boundary and goes on from there ([Where a run stands](scenario-engine.md#where-a-run-stands)). `rollback`, a command, knows the task: it finds the record of the project and the roadmap it is given whose position holds a call made with the value `task` equal to the task's address, and records as the target a step inside that call, `start` being that call's first step, a rollback to `start` removing the task's record whole ([Who holds the task](../shared-services/resume.md#who-holds-the-task)) as well. Where no record of that roadmap holds the task, no run being in flight or the run finished, the task has no scenario-engine position to set, and `rollback` acts on its records alone; where more than one holds it, it refuses ([Rolling a task back](../shared-services/run-data.md#rolling-a-task-back)). What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back).
@@ -121,6 +135,6 @@ A run is refused at its start, before any step, for:
 - a bound or a stage the scenario engine's settings do not hold;
 - a template no place holds, or a placeholder outside the set.
 
-A head whose address cannot be read, an answer command that is missing, or a kept record whose recorded path names a step the scenario's file no longer holds, the halt naming the record and the step it could not find, halts the run before any step ([A head](../shared-services/agent-runtime.md#a-head), [Where a run stands](scenario-engine.md#where-a-run-stands)).
+A head the start check refuses, a kept record whose recorded path names a step the scenario's file no longer holds, the halt naming the record and the step it could not find, or a record that cannot be read, the halt naming its file ([The run's record](#the-runs-record)), halts the run before any step ([A head](../shared-services/agent-runtime.md#a-head), [Where a run stands](scenario-engine.md#where-a-run-stands)).
 
 A refusal prints its first line on standard error and ends the command with exit status 1.

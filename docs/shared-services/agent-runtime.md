@@ -61,7 +61,7 @@ Hermes answers over his API and works in his own clone on his own server. The ru
 
 A head is a session with memory, such as the razor or the builder, named by its address: repository, owner and folder. It plays a role as any other player does.
 
-**The message.** The run writes the role's message to a file outside the project's tree. It then sends the head one short line through the courier, carrying the file's absolute path, because the courier is a model and could reword a longer text. The message carries:
+**The message.** The run writes the role's message to a file outside the project's tree. It then sends the head one short line through the [courier](courier.md), carrying the file's absolute path, because the courier is a model and could reword a longer text. The message carries:
 - the role's instructions verbatim, the reviewer's strictness included;
 - the project's absolute path, where the head reads the code;
 - how to answer.
@@ -72,7 +72,7 @@ The file names and the directory are in the [head exchange reference](reference/
 
 **The answer.** The head deposits its answer with the command `orchestrator-answer`, which the message names. Its reply in its own chat is not read. The first deposit wins, so the answer the run reads is whole. Where Sakshi holds the head, Sakshi deposits the head's reply at the same path. The run's wait is the same either way, so the engine depends on nothing of Sakshi.
 
-**At the start.** When any role is played by a head, each engine checks two things at its start, before any task or step: that each head's address can be read, and that the answer command exists. A head that meets a missing command says so in its own chat, which the run does not read.
+**At the start.** When any role is played by a head, each engine checks at its start, before any task or step, that each head's address can be read, that each Claude head's published mode is one of [the modes the courier relies on](reference/courier.md#the-modes-the-courier-relies-on), and that the answer command exists. A head that meets a missing command says so in its own chat, which the run does not read.
 
 A head may play any role, the implementer among them. An implementer head works in the run's tree, and what its turn leaves there, its own memory included, goes into the task's commit. A head that reviews is the building team's standing head, the razor being the intended one, and never a seed (Teams).
 

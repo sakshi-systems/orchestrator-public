@@ -1,8 +1,8 @@
-"""Ports and kinds: the agent-runtime port, which takes a role by name, and the verify port with the verify-kind type."""
+"""Ports and kinds: the agent-runtime port, which takes a role by name, the verify port with the verify-kind type, and the scenario engine's run-record port."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Callable, NamedTuple, Protocol
 
@@ -151,6 +151,18 @@ class StepKindProtocol(Protocol):
     value and options, and return the outcome the step ended in."""
 
     def __call__(self, value: str, options: Mapping[str, str]) -> str: ...
+
+
+class RunRecordProtocol(Protocol):
+    """The scenario engine's port to the run's record: write the position, the
+    path of places from the top scenario down, read it back, `None` where no
+    record is kept, and remove the record at a normal end."""
+
+    def read(self) -> list[str] | None: ...
+
+    def write(self, position: Sequence[str]) -> None: ...
+
+    def remove(self) -> None: ...
 
 
 class VerifyKind(NamedTuple):
