@@ -129,7 +129,7 @@ def test_the_default_roadmap_s_call_lies_under_closures_and_the_phase(tmp_path):
 
     (message,) = rig.sent_messages
     assert message == exchange_paths(project, "closures", "3").message
-    assert message.parent == exchange._ROOT / exchange._digest_of(project) / "closures"
+    assert message.parent == exchange._ROOT / exchange.project_digest(project) / "closures"
     assert message.name == "3.message.md"
     (identity, _), = rig.calls
     assert identity == BUILDER
@@ -144,7 +144,7 @@ def test_a_named_roadmap_s_call_lies_under_closures_its_stem_and_the_phase(tmp_p
 
     (message,) = rig.sent_messages
     assert message == exchange_paths(project, "closures/named", "3").message
-    assert message.parent == exchange._ROOT / exchange._digest_of(project) / "closures" / "named"
+    assert message.parent == exchange._ROOT / exchange.project_digest(project) / "closures" / "named"
 
 
 def test_a_named_roadmap_s_call_lies_under_its_instance_before_closures(tmp_path):
@@ -158,7 +158,7 @@ def test_a_named_roadmap_s_call_lies_under_its_instance_before_closures(tmp_path
     (message,) = rig.sent_messages
     assert message == exchange_paths(project, f"{instance}/closures/named", "3").message
     assert message.parent == (
-        exchange._ROOT / exchange._digest_of(project) / "instances" / "review" / "a1b2" / "c3d4" / "closures" / "named"
+        exchange._ROOT / exchange.project_digest(project) / "instances" / "review" / "a1b2" / "c3d4" / "closures" / "named"
     )
     assert message.name == "3.message.md"
 

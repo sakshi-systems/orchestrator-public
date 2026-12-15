@@ -59,6 +59,14 @@ def _exchanges_nowhere(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _run_records_nowhere(tmp_path, monkeypatch):
+    """No test touches the real root of the runs' records: it is aimed at a
+    directory of the test's own."""
+    from orchestrator import run_record as run_record_module
+    monkeypatch.setattr(run_record_module, "_ROOT", tmp_path / "test-runs")
+
+
+@pytest.fixture(autouse=True)
 def _surface_check_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     """No in-process test is refused for its project's surface: the projects
     they build hold no surface file, so the check is a stand-in that returns.

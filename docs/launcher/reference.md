@@ -91,4 +91,4 @@ It contains no prefix, suffix, decoration, reason, project name, invocation ID o
 
 ## Delivery attempt
 
-The waiter of a script engine command makes one send through the courier: it hands the token to the Codex thread the launch named. The send's mechanics, bound and failure handling belong to the courier. Sender diagnostics go to `waiter.log`; no separate sender-output files or delivery record is written.
+The waiter of a script engine command makes one send through the [courier](../shared-services/courier.md): it hands the token to the Codex thread the launch named. The send's mechanics, bound and failure handling belong to the courier. Sender diagnostics go to `waiter.log`; no separate sender-output files or delivery record is written.

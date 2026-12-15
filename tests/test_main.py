@@ -46,7 +46,8 @@ from orchestrator.resume import (
 )
 from orchestrator.implementer_result import HermesResult, WorkingTreeResult
 from orchestrator.role_backend import RoleRoutedBackend
-from orchestrator.locator import LocatorFault
+from orchestrator.courier import non_send_reason
+from orchestrator.locator import HeadIdentity, LocatorFault, read_address
 from orchestrator.usage import Reading, _parse_pct, read_claude_usage, read_codex_usage, reached
 from orchestrator.agents import _load_prompt
 from orchestrator.instructions import load_shared_prompt
@@ -55,6 +56,8 @@ from orchestrator.roles import AgentRole
 from orchestrator.scenario_settings import load_scenario_settings as real_load_scenario_settings
 from tests.conftest import git_in
 from orchestrator.roadmap import mark_done, validate_roadmap_path
+from orchestrator.run_record import RunRecord
+from orchestrator.scenario_run import StartPoint
 from tests.fakes import FakeAgentBackend, FakeUsageWatcher, common_settings, fake_usage_watcher_class, orchestrator_config, scenario_settings, shipped_agents
 from tests.test_config import _write_config, _write_run_settings
 
@@ -1750,7 +1753,8 @@ def test_planning_off_registers_the_head_s_runtime_and_no_hermes_and_prints_two_
     repository = tmp_path / "the-project"
     (repository / ".ai-factory" / "architects" / "max" / "r-d").mkdir(parents=True)
     (repository / ".ai-factory" / "architects" / "max" / "r-d" / "address.json").write_text(
-        json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head"}), encoding="utf-8",
+        json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head",
+                    "permission-mode": "bypassPermissions"}), encoding="utf-8",
     )
     monkeypatch.setattr(main_module, "HermesAgentBackend",
                         lambda server, port, key_file, tree: FakeAgentBackend())
@@ -3796,13 +3800,39 @@ def test_a_head_whose_address_cannot_be_read_halts_the_assembly_before_any_backe
     assert registered == []
 
 
-def _write_head_address(repository, runtime):
+def _write_head_address(repository, runtime, payload=None):
     folder = repository / ".ai-factory" / "architects" / "max" / "r-d"
     folder.mkdir(parents=True)
-    (folder / "address.json").write_text(
-        json.dumps({"session-id": "tid", "runtime": runtime, "session-name": "the head"}),
-        encoding="utf-8",
-    )
+    if payload is None:
+        payload = {"session-id": "tid", "runtime": runtime, "session-name": "the head"}
+    (folder / "address.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize("fields, named", [
+    ({"session-name": "the head", "permission-mode": "plan"}, "'plan'"),
+    ({"permission-mode": "bypassPermissions"}, "session-name"),
+])
+def test_a_claude_head_the_courier_would_not_send_to_is_not_reached(tmp_path, monkeypatch, fields, named):
+    _executable_answer_command(monkeypatch, tmp_path)
+    repository = tmp_path / "the-project"
+    _write_head_address(repository, "claude", {"session-id": "tid", "runtime": "claude", **fields})
+    identity = HeadIdentity(repository=repository, owner="max", folder="r-d")
+
+    with pytest.raises(HeadNotReachedError) as caught:
+        main_module._check_heads_reachable([identity])
+
+    lines = str(caught.value).splitlines()
+    assert lines == ["A head could not be reached", f"{repository} max r-d",
+                     non_send_reason(identity, read_address(identity))]
+    assert named in lines[2]
+
+
+def test_a_codex_head_with_no_permission_mode_passes_the_check(tmp_path, monkeypatch):
+    _executable_answer_command(monkeypatch, tmp_path)
+    repository = tmp_path / "the-project"
+    _write_head_address(repository, "codex")
+
+    assert main_module._check_heads_reachable([HeadIdentity(repository=repository, owner="max", folder="r-d")]) is None
 
 
 def _head_planner_config(repository):
@@ -3872,7 +3902,8 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     repository = tmp_path / "the-project"
     (repository / ".ai-factory" / "architects" / "max" / "r-d").mkdir(parents=True)
     (repository / ".ai-factory" / "architects" / "max" / "r-d" / "address.json").write_text(
-        json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head"}),
+        json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head",
+                    "permission-mode": "bypassPermissions"}),
         encoding="utf-8",
     )
     from orchestrator.ports import RoleSetting
@@ -3960,13 +3991,15 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP.md"):
+def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP.md", args=()):
     argv = [
         "orchestrator", "run", name, str(env.project),
         "--completion-file", str(proof or env.proof), "--invocation-id", COMPLETION_ID,
     ]
     if roadmap is not None:
         argv += ["--roadmap", roadmap]
+    for text in args:
+        argv += ["--arg", text]
     monkeypatch.setattr(sys, "argv", argv)
     return main_module.cli()
 
@@ -4093,7 +4126,7 @@ def test_run_proof_follows_the_scenarios_end_not_a_walks_exhaustion(completion_e
     _write_scenario(env, "plain", "steps:\n  - walk: implement\n")
     _completion_roadmap(env)
 
-    def scenario_ends(scenario, kinds):
+    def scenario_ends(scenario, kinds, record, start):
         if ending == "stopped":
             main_module.state.stop_requested = True
         elif ending == "ends-abnormally":
@@ -4107,6 +4140,111 @@ def test_run_proof_follows_the_scenarios_end_not_a_walks_exhaustion(completion_e
         assert _scenario_cli(env, monkeypatch, "plain") is None
     assert main_module.state.queue_exhausted is False
     _assert_completion(env, "SUCCESS" if ending == "ends-well" else "FAIL")
+
+
+def _record_paths(monkeypatch):
+    """The paths of the records `run` builds, the engine replaced by a stand-in."""
+    paths = []
+    monkeypatch.setattr(main_module, "run_scenario", lambda scenario, kinds, record, start: paths.append(record.path))
+    return paths
+
+
+def test_run_scenario_keys_one_record_for_two_spellings_of_a_roadmap(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "plain", "steps:\n  - walk: implement\n")
+    _completion_roadmap(env)
+    paths = _record_paths(monkeypatch)
+    _scenario_cli(env, monkeypatch, "plain", roadmap="./ROADMAP.md")
+    _scenario_cli(env, monkeypatch, "plain", roadmap="ROADMAP.md")
+    assert len(paths) == 2
+    assert paths[0] == paths[1]
+    assert paths[0].parts[-2:] == ("plain", "ROADMAP.md.json")
+
+
+def test_run_scenario_keys_the_record_by_the_arguments_in_declared_order(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "two-args", "arguments: [first, second]\nsteps:\n  - walk: implement\n")
+    _completion_roadmap(env)
+    paths = _record_paths(monkeypatch)
+    _scenario_cli(env, monkeypatch, "two-args", args=["second=b", "first=a"])
+    assert [path.parts[-4:] for path in paths] == [("two-args", "a", "b", "ROADMAP.md.json")]
+
+
+def _start_points(monkeypatch):
+    """The start points `run` hands the engine, the engine replaced by a stand-in."""
+    starts = []
+    monkeypatch.setattr(main_module, "run_scenario", lambda scenario, kinds, record, start: starts.append(start))
+    return starts
+
+
+def _kept_record(env, scenario):
+    """The record `run` keys for `scenario` over the default roadmap."""
+    return RunRecord(env.project, scenario, (), "ROADMAP.md")
+
+
+_TWO_WALKS = "steps:\n  - walk: implement\n  - walk: implement\n"
+
+
+def test_run_scenario_with_a_kept_record_starts_at_its_position(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_WALKS)
+    _completion_roadmap(env)
+    _kept_record(env, "two").write(["1-implement"])
+    starts = _start_points(monkeypatch)
+    _scenario_cli(env, monkeypatch, "two")
+    assert starts == [StartPoint(1, None)]
+
+
+@pytest.mark.parametrize(
+    "text, top",
+    [
+        (_TWO_WALKS, StartPoint(0, None)),
+        ("steps:\n  - cycle:\n      until: no-task\n      steps:\n        - walk: implement\n", StartPoint(0, 0)),
+    ],
+    ids=["plain-first", "cycle-first"],
+)
+def test_run_scenario_with_no_record_starts_at_the_top(completion_env, monkeypatch, text, top):
+    env = completion_env
+    _write_scenario(env, "top", text)
+    _completion_roadmap(env)
+    starts = _start_points(monkeypatch)
+    _scenario_cli(env, monkeypatch, "top")
+    assert starts == [top]
+
+
+@pytest.mark.parametrize(
+    "content, fixed, named",
+    [
+        (
+            b'{"position": ["1-close"]}',
+            "The run's record names a step the scenario file no longer holds",
+            "1-close",
+        ),
+        (b"not json", "The run's record could not be read", "not valid JSON"),
+    ],
+    ids=["place-gone", "unreadable"],
+)
+def test_run_scenario_halts_on_a_record_it_cannot_trust_before_any_step(
+    completion_env, monkeypatch, capsys, content, fixed, named,
+):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_WALKS)
+    _completion_roadmap(env)
+    record = _kept_record(env, "two")
+    record.path.parent.mkdir(parents=True)
+    record.path.write_bytes(content)
+    starts = _start_points(monkeypatch)
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "two")
+    assert caught.value.code == 0
+    assert env.reports == [Outcome.HALTED]
+    out = capsys.readouterr().out
+    assert fixed in out
+    assert str(record.path) in out
+    assert named in out
+    assert starts == []
+    assert record.path.read_bytes() == content
+    _assert_completion(env, "FAIL")
 
 
 def _recording_process(env, captured):

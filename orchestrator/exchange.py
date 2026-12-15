@@ -32,7 +32,7 @@ class ExchangePaths(NamedTuple):
     answer: Path
 
 
-def _digest_of(project_dir: Path) -> str:
+def project_digest(project_dir: Path) -> str:
     """The SHA-256 hexadecimal digest of the project's resolved path."""
     return hashlib.sha256(str(project_dir.resolve()).encode("utf-8")).hexdigest()
 
@@ -44,7 +44,7 @@ def exchange_paths(project_dir: Path, directory: str, stem: str) -> ExchangePath
     the digest being that of the project's resolved path, and are named
     `<stem>` plus the suffixes `.message.md`, `.sent` and `.answer`.
     """
-    base = _ROOT / _digest_of(project_dir) / directory
+    base = _ROOT / project_digest(project_dir) / directory
     return ExchangePaths(
         message=base / f"{stem}.message.md",
         sent=base / f"{stem}.sent",
@@ -80,7 +80,7 @@ def remove_task(project_dir: Path, plan_path: Path, prefixes: tuple[str, ...]) -
     caller names, and nothing else. A directory that does not exist is not an
     error, and nothing that does not exist is removed.
     """
-    root = _ROOT / _digest_of(project_dir)
+    root = _ROOT / project_digest(project_dir)
     segment = plan_path.parent.relative_to(artifact_dir(project_dir, PLANS_DIRNAME, None))
     for name in _DIRS:
         directory = root / name

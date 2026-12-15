@@ -54,4 +54,4 @@ These are all the lines the watcher prints:
 
 The watcher does not replace a runtime's own fault handling. Exhausted quota that a native runtime reports in the middle of a call halts the run at once, as a fault outside the work. Recognised transient faults keep their bounded retry, and unknown faults surface ([Fault handling](../concepts/fault-handling.md#the-known-faults)).
 
-Watching the subscription moves to Sakshi when Sakshi hosts the runs (Sakshi, the future).
+Watching the subscription moves to Sakshi when Sakshi hosts the runs (A head starts a run).

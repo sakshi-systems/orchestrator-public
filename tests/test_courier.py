@@ -16,6 +16,8 @@ FOLDER = "head"
 CLAUDE = "/stand/bin/claude"
 NAME = "the head"
 TEXT = "Line one.\nLine two, with 'quotes' and \"doubles\"."
+_CLAUDE_ADDRESS = {"session-id": "tid", "runtime": "claude", "session-name": NAME,
+                   "permission-mode": "bypassPermissions"}
 
 
 def _identity(tmp_path, owner=OWNER, folder=FOLDER):
@@ -75,7 +77,7 @@ def test_the_dispatch_follows_the_address_s_runtime_and_nothing_else(tmp_path, m
     (argv, _) = recorder.calls[0]
     assert argv[0] == "codex"  # a Codex address, whatever the other fields say
 
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "session-name": NAME})
+    _address(tmp_path, _CLAUDE_ADDRESS)
     result = send(_identity(tmp_path), TEXT)
     assert recorder.calls[1][0][0] == str(Path(CLAUDE))  # a Claude address, by runtime alone
 
@@ -143,7 +145,7 @@ def test_a_locator_fault_is_a_non_send_carrying_the_fault_s_text(tmp_path, monke
 def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
     recorder = Recorder()
     _install(monkeypatch, recorder)
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "session-name": NAME})
+    _address(tmp_path, _CLAUDE_ADDRESS)
 
     result = send(_identity(tmp_path), TEXT)
 
@@ -153,7 +155,8 @@ def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
     assert argv[:2] == [CLAUDE, "-p"]
     assert argv[3:] == ["--tools", "SendMessage", "--allowedTools", "SendMessage",
                         "--model", "haiku", "--output-format", "stream-json",
-                        "--verbose", "--strict-mcp-config"]
+                        "--verbose", "--strict-mcp-config",
+                        "--permission-mode", "bypassPermissions"]
     assert not any("--mcp-config" in part for part in argv)
     assert f'"{NAME}"' in prompt
     assert f"\n<<<TEXT\n{TEXT}\nTEXT>>>" in prompt
@@ -162,40 +165,58 @@ def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
                           text=True, encoding="utf-8")
 
 
-@pytest.mark.parametrize("mode,expected_flag", [
-    ("bypassPermissions", ["--permission-mode", "bypassPermissions"]),
-    (None, []),
-])
-def test_the_mode_flag_is_present_with_a_mode_and_absent_without(tmp_path, monkeypatch, mode, expected_flag):
+def test_a_relied_on_mode_is_passed_after_the_strict_flag(tmp_path, monkeypatch):
     recorder = Recorder()
     _install(monkeypatch, recorder)
-    payload = {"session-id": "tid", "runtime": "claude", "session-name": NAME}
-    if mode is not None:
-        payload["permission-mode"] = mode
-    _address(tmp_path, payload)
+    _address(tmp_path, _CLAUDE_ADDRESS)
 
     send(_identity(tmp_path), TEXT)
 
     (argv, _) = recorder.calls[0]
-    assert argv[argv.index("--strict-mcp-config") + 1:] == expected_flag
+    assert argv[argv.index("--strict-mcp-config") + 1:] == ["--permission-mode", "bypassPermissions"]
 
 
 def test_an_address_without_a_session_name_is_a_non_send_naming_the_field(tmp_path, monkeypatch):
     recorder = Recorder()
     _install(monkeypatch, recorder)
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude"})
+    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "permission-mode": "plan"})
 
     result = send(_identity(tmp_path), TEXT)
 
     assert result.sent is False
-    assert "session-name" in result.reason
+    assert "session-name" in result.reason  # checked before the mode
     assert str(tmp_path) in result.reason and OWNER in result.reason and FOLDER in result.reason
     assert recorder.calls == []
 
 
+@pytest.mark.parametrize("mode,named", [
+    (None, "no permission-mode"),
+    ("plan", "'plan'"),
+    ("acceptEdits", "'acceptEdits'"),
+])
+def test_a_mode_the_courier_does_not_rely_on_is_a_non_send_before_any_call(tmp_path, monkeypatch, mode, named):
+    recorder = Recorder()
+    _install(monkeypatch, recorder)
+    resolved = []
+    monkeypatch.setattr(courier_module, "_resolve_claude",
+                        lambda: resolved.append(True) or Path(CLAUDE))
+    payload = {"session-id": "tid", "runtime": "claude", "session-name": NAME}
+    if mode is not None:
+        payload["permission-mode"] = mode
+    _address(tmp_path, payload)
+
+    result = send(_identity(tmp_path), TEXT)
+
+    assert result.sent is False
+    assert named in result.reason
+    assert str(tmp_path) in result.reason and OWNER in result.reason and FOLDER in result.reason
+    assert recorder.calls == []
+    assert resolved == []
+
+
 def test_a_timeout_or_a_missing_claude_is_a_non_send_raising_nothing(tmp_path, monkeypatch):
     _install(monkeypatch, Recorder(result=subprocess.TimeoutExpired(cmd=["claude"], timeout=30)))
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "session-name": NAME})
+    _address(tmp_path, _CLAUDE_ADDRESS)
 
     result = send(_identity(tmp_path), TEXT)
 
@@ -216,7 +237,7 @@ def test_a_claude_that_cannot_be_resolved_is_a_non_send_raising_nothing(tmp_path
     _install(monkeypatch, recorder)
     monkeypatch.setattr(courier_module, "_resolve_claude",
                         lambda: (_ for _ in ()).throw(FileNotFoundError("no claude on PATH or in nvm")))
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "session-name": NAME})
+    _address(tmp_path, _CLAUDE_ADDRESS)
 
     result = send(_identity(tmp_path), TEXT)
 
@@ -262,7 +283,7 @@ def _stream(*blocks):
 
 def _claude_send(tmp_path, monkeypatch, stdout, returncode=0):
     _install(monkeypatch, Recorder(stdout=stdout, returncode=returncode))
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "session-name": NAME})
+    _address(tmp_path, _CLAUDE_ADDRESS)
     return send(_identity(tmp_path), TEXT)
 
 

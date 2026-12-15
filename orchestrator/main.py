@@ -28,6 +28,7 @@ from .codex_cli import CodexAgentBackend
 from .closure import DONE, CloseStep
 from .common_settings import CommonSettings, load_common_settings, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
+from .courier import non_send_reason
 from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, UsageRefusal
 from .exchange import answer_command
 from .head_backend import HeadAgentBackend
@@ -49,9 +50,10 @@ from .roles import AgentRole
 from .repositories import find_run_tree
 from .roadmap import validate_roadmap_path
 from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
+from .run_record import RunRecord
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_scenario, refusal
 from .scenario_lookup import check_arguments, check_template, resolve_scenario, resolve_template
-from .scenario_run import run_scenario
+from .scenario_run import PositionMiss, resolve_position, run_scenario, top_of
 from .scenario_settings import load_scenario_settings
 from .surface import adopt
 from . import surface
@@ -127,7 +129,8 @@ def _print_run_choices(config: OrchestratorConfig) -> None:
 
 
 def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> None:
-    """Check that the answer command can run and read each head's address fresh, refusing as `HeadNotReachedError`."""
+    """Check that the answer command can run, that each head's address reads fresh and
+    that the courier's send condition holds for that address, refusing as `HeadNotReachedError`."""
     if not identities:
         return
     command = answer_command()
@@ -137,7 +140,13 @@ def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> None:
             f"The answer command {command} does not exist or is not executable"
         )
     for identity in identities:
-        _read_head_address(identity)  # a head's address is read fresh, before any backend is built
+        address = _read_head_address(identity)  # a head's address is read fresh, before any backend is built
+        reason = non_send_reason(identity, address)
+        if reason is not None:
+            raise HeadNotReachedError(
+                "A head could not be reached\n"
+                f"{identity.repository} {identity.owner} {identity.folder}\n{reason}"
+            )
 
 
 def _read_head_address(identity: HeadIdentity) -> HeadAddress:
@@ -815,6 +824,20 @@ def cli() -> None:
                 # steps and the close step all work on this one value, the
                 # path --roadmap names.
                 relpath = _resolve_run_roadmap_relpath(project_dir, roadmap)
+                record = RunRecord(project_dir, args.scenario, arguments.values(), relpath)
+                # A kept record says where the run goes on. One that cannot be
+                # trusted halts before any step and stays as it is.
+                position = record.read()
+                if position is None:
+                    start = top_of(scenario)
+                else:
+                    try:
+                        start = resolve_position(scenario, position)
+                    except PositionMiss as miss:
+                        raise HaltError(
+                            "The run's record names a step the scenario file no longer holds\n"
+                            f"{record.path}\n{miss}"
+                        ) from None
                 # One callable per kind the scenario holds, built from the
                 # kinds' records: a scenario with no close step builds no close
                 # callable.
@@ -825,7 +848,7 @@ def cli() -> None:
                 kinds: dict[str, StepKindProtocol] = {
                     kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
                 }
-                run_scenario(scenario, kinds)
+                run_scenario(scenario, kinds, record, start)
 
             run = lambda: _run_lifecycle(project_dir, config, common, scenario_loop, "SCENARIO")
         elif args.command == "test":
