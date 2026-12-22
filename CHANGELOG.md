@@ -13,6 +13,25 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v0.23.0 — 2026-12-22
+
+**What to do on upgrade**
+
+- **machine** — Before moving the install, finish every `orchestrator run` that stopped and kept its record, or delete the file its halt named. The record's file used to be named by the roadmap's path; it is now named by the declared values. A record kept under the old name is not found, and the next run of that scenario starts at the top without a word.
+- **project** — Look in `.ai-factory/scenarios/` for a scenario of the project's own that holds a `walk` or a `close` step. Add `roadmap` to its `arguments`, `arguments: [roadmap]` where it declares none. A scenario that holds either step and does not declare `roadmap` is refused when it is loaded, naming the step.
+- **project** — Look in `.ai-factory/scenarios/templates/` for a closure template of the project's own. Its `orchestrator dispose` line takes `--roadmap {roadmap}`; without it the command is refused. `{roadmap}` is now the roadmap's name, such as `alice`, where it used to be its path, `roadmaps/alice.md`.
+- **project** — Look wherever runs are started or a run's data is read, in a script, a skill or a habit. The roadmap is named by its name now: `ROADMAP`, `ROADMAP_TESTS` or a named roadmap's slug, such as `alice` or `alice-tests`. `orchestrator run` and `orchestrator-launch run` refuse `--roadmap`: give `--arg roadmap=NAME`. `show`, `rollback` and `sweep` take `--roadmap NAME` and refuse the old path form, `dispose` requires `--roadmap NAME`, and their JSON is version `4`. `orchestrator implement` and `orchestrator test` are unchanged, and the run settings' `roadmap_path` keeps the path form.
+- **project** — Then run `orchestrator adopt /path/to/project` and commit the file it writes. The surface is `0.23.0`, and until the project records it, every command that takes the project refuses.
+
+**What changed**
+
+- **`orchestrator run --from-start` starts a run over from the top.** It removes the kept record of the run's key and runs the scenario from its first step. The launcher forwards the option as given. Before this release, the only way to start a stopped run over was to delete the record's file by hand.
+- **The roadmap is an argument a scenario declares.** `--roadmap` has left `orchestrator run` and the launcher. A `walk` or `close` step reads the declared `roadmap` argument, and the shipped `implement` and `test` scenarios declare it. A scenario that walks no roadmap declares none and starts without one. The name maps to a file: `ROADMAP` to `ROADMAP.md`, `ROADMAP_TESTS` to `ROADMAP_TESTS.md`, any other name to `roadmaps/<name>.md`. A name whose file does not exist halts the run before any step, naming the file.
+- **A run's record is keyed by the scenario and its declared values.** The roadmap no longer stands beside them; it is one of the values where the scenario declares it.
+- **The closure template's `{roadmap}` is the declared value.** It is a placeholder of the declared argument, no longer one of the engine's own. The engine's own are `{phase}`, `{project}` and `{peer}`.
+- **The commands over a run's data take the roadmap's name.** `show`, `rollback`, `sweep` and `dispose` take the same name as a run. `dispose` resolves the deposit's entries within that roadmap's reviews alone, where it used to search every roadmap of the project. In `show`'s JSON, `roadmap` still holds the roadmap's path.
+- **One rule for a name that must be one path component.** It covers a scenario's name, a declared value, a roadmap's name and a head's address fields alike. It refuses an empty name, `.` and `..`, a name holding a path separator, and text the filesystem cannot name.
+
 ## v0.22.0 — 2026-12-15
 
 **What to do on upgrade**

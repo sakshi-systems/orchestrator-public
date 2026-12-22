@@ -294,7 +294,7 @@ def test_an_end_by_an_exception_leaves_the_record_at_the_step_that_raised(error)
 
 @pytest.mark.parametrize("error", _ENDS)
 def test_the_record_file_keeps_the_position_after_an_end_by_an_exception(tmp_path, error):
-    record = RunRecord(tmp_path, "s", (), "ROADMAP.md")
+    record = RunRecord(tmp_path, "s", ())
     scenario = Scenario(
         steps=(Step("a", "x"), Cycle("stop", (Step("a", "a"), Step("a", "b"))))
     )

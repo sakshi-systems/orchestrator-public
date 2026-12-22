@@ -4,21 +4,21 @@
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project and `--roadmap VALUE` the roadmap, and every command requires both; its value is the roadmap's path relative to `.ai-factory`, from the set [Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase) states. No command reads either engine's settings.
+The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project and `--roadmap NAME` the roadmap, and every command requires both; its value is the roadmap's name, in the form [Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase) states. No command reads either engine's settings.
 
 ```text
-orchestrator show     --project-dir DIR --roadmap VALUE TASK
-orchestrator show     --project-dir DIR --roadmap VALUE --phase N
-orchestrator rollback --project-dir DIR --roadmap VALUE TASK POSITION
-orchestrator sweep    --project-dir DIR --roadmap VALUE --phase N
-orchestrator dispose  --project-dir DIR --roadmap VALUE
+orchestrator show     --project-dir DIR --roadmap NAME TASK
+orchestrator show     --project-dir DIR --roadmap NAME --phase N
+orchestrator rollback --project-dir DIR --roadmap NAME TASK POSITION
+orchestrator sweep    --project-dir DIR --roadmap NAME --phase N
+orchestrator dispose  --project-dir DIR --roadmap NAME
 ```
 
 `TASK` is the task's number as its contract line writes it, `N.M` or a split child's `N.M.k`, or, for a flat task, its title exactly as its roadmap line gives it. `dispose` reads its deposit from standard input as UTF-8.
 
 Each command exits with status `0` when it acts and prints one JSON object on standard output. It exits with status `1`, prints one line on standard error, prints nothing on standard output and changes nothing when it refuses. A refusal is any of these:
 
-- `--project-dir` or `--roadmap` is absent, the refusal naming the option, or `--roadmap` is a path outside that set, the refusal naming the value;
+- `--project-dir` or `--roadmap` is absent, the refusal naming the option, or `--roadmap` is a value outside the name's form, the refusal naming the value;
 - the roadmap does not exist, or the phase or the task is not in it;
 - a flat task's title stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;
@@ -28,7 +28,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 
 ## The JSON
 
-Every object holds `version`, an integer, `3` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next.
+Every object holds `version`, an integer, `4` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next.
 
 `show` holds `scope`, `task` or `phase`, and then:
 
@@ -36,6 +36,8 @@ Every object holds `version`, an integer, `3` at present. The interface changes 
 |---|---|
 | `task` | `roadmap`, `task`, `steps`, `escalation`, `observations`, `positions` |
 | `phase` | `roadmap`, `phase`, `tasks` |
+
+In both scopes `roadmap` is the roadmap's path relative to `.ai-factory`, the file the name maps to.
 
 `task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the holding engine's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none; for a task of the scenario engine each names a step inside the current task and, for a step in a cycle, its pass, and `rollback` records it as the run's rollback target and does not move the run's position; the script engine's rollback is unchanged.
 

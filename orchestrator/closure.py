@@ -1,7 +1,7 @@
 """The close step of a scenario: it closes the first phase that owes a closure
 through the carrier head and its peer.
 
-The behaviour is docs/features/phase-closure.md.
+The behaviour is docs/scenario-engine/phase-closure.md.
 """
 
 from __future__ import annotations
@@ -59,11 +59,10 @@ class CloseStep:
 
         def compose(paths: ExchangePaths) -> str:
             filled = fill_template(self._template, {
+                **self._arguments,
                 "phase": str(phase),
-                "roadmap": self._relpath,
                 "project": str(self._project_dir),
                 "peer": f"repository: {peer.repository}, owner: {peer.owner}, folder: {peer.folder}",
-                **self._arguments,
             })
             return "\n".join([
                 f"This is the closure of phase {phase} of the project at {self._project_dir}.",

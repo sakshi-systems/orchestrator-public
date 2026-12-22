@@ -159,7 +159,7 @@ Everything here varies by team, and the files above do not change. This is an ex
 
 ## The test scenario
 
-The `test` scenario is the same shape over the test roadmap it is given by `--roadmap`, in files of its own where the shape differs: `test`, `test-task`, `test-planning` and `test-build`, beside the `close-phase` it shares with `implement`:
+The `test` scenario is the same shape over the test roadmap its declared `roadmap` argument names, in files of its own where the shape differs: `test`, `test-task`, `test-planning` and `test-build`, beside the `close-phase` it shares with `implement`:
 - `test-planning` uses the test planner's template;
 - `test-build` runs the plan's test command as a command, until the command prints `TEST_PASS`, in place of the code reviewer;
 - a test roadmap has phases like any roadmap, and `test-task` lands as `task` does, so `test` closes a phase as `implement` does, with `close-phase`.

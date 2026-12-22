@@ -5,15 +5,14 @@
 ## The command
 
 ```text
-orchestrator run SCENARIO project_dir --roadmap VALUE [--arg NAME=VALUE ...] [--from-start]
+orchestrator run SCENARIO project_dir [--arg NAME=VALUE ...] [--from-start]
 ```
 
 | Argument | Meaning |
 |---|---|
 | `SCENARIO` | The scenario's name, one path component without `.yaml` |
 | `project_dir` | The project, required |
-| `--roadmap VALUE` | The roadmap to run, required: its path relative to `.ai-factory`, `ROADMAP.md`, `ROADMAP_TESTS.md` or `roadmaps/<name>.md`. Its form and what it halts on are in [A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap) |
-| `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component |
+| `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component. A scenario that walks a roadmap declares `roadmap`, given its name ([A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap)) |
 | `--from-start` | Removes the kept record of the run's key and starts at the top ([Where a run stands](scenario-engine.md#where-a-run-stands)) |
 
 `--completion-file` and `--invocation-id`, supplied together, have the meaning the launcher's reference gives them ([Ordinary CLI proof options](../launcher/reference.md#ordinary-cli-proof-options)); what a `run`'s proof says is in [How the end is proved](../launcher/launcher.md#how-the-end-is-proved).
@@ -53,6 +52,8 @@ A step is a mapping with exactly one executor key, or `cycle`, and the keys ever
 
 YAML anchors and aliases may name a repeated `on`. Comments are the place for a step's reason.
 
+`walk` and `close` declare `roadmap` ([What a step calls](scenario-engine.md#what-a-step-calls)).
+
 ## The commands
 
 | Command | What it does | Outcomes |
@@ -83,10 +84,11 @@ A restart runs every command where the position stands, and what a repeat finds 
 The record the engine keeps of a run ([Where a run stands](scenario-engine.md#where-a-run-stands)) is one JSON file, written by replacing it whole through a temporary sibling, so a reader never meets half of it. It lies under the state root beside `exchanges`:
 
 ```text
-~/.local/state/orchestrator/runs/<digest>/<scenario>/<each declared --arg value, in declared order>/<roadmap>.json
+~/.local/state/orchestrator/runs/<digest>/<scenario>/<declared value>[/<declared value>...].json
+~/.local/state/orchestrator/runs/<digest>/<scenario>.json
 ```
 
-`<digest>` is the project's digest of [The exchange directory](../shared-services/reference/head-exchange.md#the-exchange-directory), `<scenario>` the top scenario's name and `<roadmap>` the `--roadmap` value as the run resolved it, `ROADMAP.md`, `ROADMAP_TESTS.md` or `roadmaps/<name>.md`; a scenario that declares no argument has no directory between its name and the roadmap.
+`<digest>` is the project's digest of [The exchange directory](../shared-services/reference/head-exchange.md#the-exchange-directory) and `<scenario>` the top scenario's name; the declared values stand in declared order, each one path component, the last closed with `.json`. A scenario that declares no argument has its file directly under the digest, named by the scenario.
 
 The file's `position` is the path of steps from the top scenario down, as [The files](../shared-services/reference/head-exchange.md#the-files) names a call's path, each segment of the path one string of a list.
 
@@ -105,7 +107,6 @@ A placeholder is a lowercase word in braces. The set is closed: the engine's own
 | Placeholder | Replaced by |
 |---|---|
 | `{project}` | The project's absolute path |
-| `{roadmap}` | The value `--roadmap` passed, the roadmap the run walks, relative to `.ai-factory`, as `orchestrator show --roadmap` takes it |
 | A command's named value, such as `{task}` or `{phase}` | The value of that name the last command to print one printed, in the scenario, in its caller at the call, or in a scenario this one called once that call has ended, the last printed winning: `next-task` prints the task's address as `task` and `land` the number of the phase it finished as `phase` |
 | `{team}` | The addresses of the heads the settings' team names for the call |
 
@@ -121,12 +122,13 @@ A scenario is refused at load, before any step, naming the file and the key, for
 - a duplicate key;
 - a value of the wrong type, nothing being converted;
 - an `until` no step of its cycle can return, or that only staged steps can return, the stage then belonging on the cycle itself;
-- an `arguments` entry outside its form.
+- an `arguments` entry outside its form;
+- a step whose kind declares an argument the scenario does not, the refusal naming the step.
 
 A run is refused at its start, before any step, for:
 - a scenario name that is not one path component, or that resolves to no file;
 - a `project_dir` that is absent, the refusal naming the argument ([The command line](../command-line.md#how-a-malformed-call-is-refused));
-- a `--roadmap` that is absent, the refusal naming the option, or a `--roadmap` value outside that set, the refusal naming the value, or an `--arg` value outside its form;
+- an `--arg` value outside its form;
 - an undeclared argument, an argument given twice, or a declared one not given;
 - a task that the script engine holds, naming that engine ([Who holds the task](../shared-services/resume.md#who-holds-the-task));
 - a tree the run commits into whose lock another `run` holds, the refusal naming the tree ([Project lock](../launcher/reference.md#project-lock));

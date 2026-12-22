@@ -19,7 +19,7 @@ from tests.run_tree import build
 REPO = Path(__file__).resolve().parents[1]
 
 ALPHA = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -126,7 +126,7 @@ ALPHA = r"""{
 """
 
 BETA = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -234,7 +234,7 @@ BETA = r"""{
 """
 
 GAMMA = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -282,7 +282,7 @@ GAMMA = r"""{
 """
 
 DELTA = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -298,7 +298,7 @@ DELTA = r"""{
 """
 
 ZETA = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -314,7 +314,7 @@ ZETA = r"""{
 """
 
 PHASE_ONE = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "phase",
   "roadmap": "ROADMAP.md",
   "phase": 1,
@@ -460,7 +460,7 @@ PHASE_ONE = r"""{
 """
 
 PHASE_TWO = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "phase",
   "roadmap": "ROADMAP.md",
   "phase": 2,
@@ -484,7 +484,7 @@ PHASE_TWO = r"""{
 """
 
 COVER = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP_TESTS.md",
   "task": {
@@ -545,7 +545,7 @@ COVER = r"""{
 """
 
 ETA = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "roadmaps/named.md",
   "task": {
@@ -606,7 +606,7 @@ ETA = r"""{
 """
 
 MIGRATION = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP_TESTS.md",
   "task": {
@@ -623,7 +623,7 @@ MIGRATION = r"""{
 
 
 GAMMA_AGAIN = r"""{
-  "version": 3,
+  "version": 4,
   "scope": "task",
   "roadmap": "ROADMAP.md",
   "task": {
@@ -653,7 +653,7 @@ GAMMA_AGAIN = r"""{
 
 
 def _show(
-    root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md", cwd: Path = REPO,
+    root: Path, *arguments: str, roadmap: str | None = "ROADMAP", cwd: Path = REPO,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, against the tree built under
     `root`, with the machine's base the tree carries and git's
@@ -747,25 +747,17 @@ def test_where_every_group_is_finished_the_highest_numbered_one_answers(tmp_path
 
 def test_the_flat_task_of_the_test_sibling_shows_its_test_run(tmp_path):
     project = _project(tmp_path)
-    _assert_shown(project, COVER, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS.md", "Cover Alpha")
+    _assert_shown(project, COVER, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS", "Cover Alpha")
 
 
 def test_a_named_roadmap_s_task_shows_its_own_artifacts(tmp_path):
     project = _project(tmp_path)
-    _assert_shown(project, ETA, "--project-dir", str(project), "--roadmap", "roadmaps/named.md", "7.1")
-
-
-def test_the_dotted_alias_of_the_default_roadmap_reaches_its_run_data(tmp_path):
-    """The alias './ROADMAP.md' answers with the object the plain spelling
-    answers with: the default roadmap's flat namespace, the 'roadmap' field
-    itself the normalized spelling."""
-    project = _project(tmp_path)
-    _assert_shown(project, ALPHA, "--project-dir", str(project), "--roadmap", "./ROADMAP.md", "1.1")
+    _assert_shown(project, ETA, "--project-dir", str(project), "--roadmap", "named", "7.1")
 
 
 def test_a_flat_title_that_begins_like_a_number_is_addressed_by_its_title(tmp_path):
     project = _project(tmp_path)
-    _assert_shown(project, MIGRATION, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS.md", "2.0 migration notes")
+    _assert_shown(project, MIGRATION, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS", "2.0 migration notes")
 
 
 def test_a_leftover_escalating_artifact_is_not_the_task_s_escalation(tmp_path):
@@ -846,7 +838,7 @@ def test_a_doubled_selector_refuses(tmp_path):
 def test_an_absolute_roadmap_value_refuses(tmp_path):
     project = _project(tmp_path)
     _refuses(
-        project, "Invalid '--roadmap' value: '/etc/passwd' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
+        project, "Invalid '--roadmap' value: '/etc/passwd' (must be ROADMAP, ROADMAP_TESTS or a named roadmap's slug)",
         "--project-dir", str(project), "--roadmap", "/etc/passwd", "1.1",
     )
 
@@ -854,7 +846,7 @@ def test_an_absolute_roadmap_value_refuses(tmp_path):
 def test_a_roadmap_value_with_a_dotdot_segment_refuses(tmp_path):
     project = _project(tmp_path)
     _refuses(
-        project, "Invalid '--roadmap' value: '../ROADMAP.md' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
+        project, "Invalid '--roadmap' value: '../ROADMAP.md' (must be ROADMAP, ROADMAP_TESTS or a named roadmap's slug)",
         "--project-dir", str(project), "--roadmap", "../ROADMAP.md", "1.1",
     )
 
@@ -862,7 +854,7 @@ def test_a_roadmap_value_with_a_dotdot_segment_refuses(tmp_path):
 def test_the_my_roadmap_value_refuses(tmp_path):
     project = _project(tmp_path)
     _refuses(
-        project, "Invalid '--roadmap' value: 'my' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
+        project, "The roadmap does not exist: .ai-factory/roadmaps/my.md",
         "--project-dir", str(project), "--roadmap", "my", "1.1",
     )
 
@@ -871,7 +863,7 @@ def test_a_roadmap_that_does_not_exist_refuses(tmp_path):
     project = _project(tmp_path)
     _refuses(
         project, "The roadmap does not exist: .ai-factory/roadmaps/absent.md",
-        "--project-dir", str(project), "--roadmap", "roadmaps/absent.md", "7.1",
+        "--project-dir", str(project), "--roadmap", "absent", "7.1",
     )
 
 
@@ -884,7 +876,7 @@ def test_a_flat_title_standing_on_two_lines_refuses_naming_them(tmp_path):
     project = _project(tmp_path)
     _refuses(
         project, "Task 'Cover the parser' stands on more than one line of the roadmap: lines 6, 7",
-        "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS.md", "Cover the parser",
+        "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS", "Cover the parser",
     )
 
 

@@ -27,9 +27,9 @@ def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:
 
 
 def _resolve_run_roadmap_relpath(project_dir: Path, roadmap: str) -> str:
-    """The roadmap `orchestrator run` works on: the ``--roadmap`` value as the
-    roadmap guard returned it, normalized already and normalized no further
-    here. A missing file halts and names that file.
+    """The roadmap `orchestrator run` works on: the file the `walk` and
+    `close` kinds mapped the declared ``roadmap`` argument to, mapped no
+    further here. A missing file halts and names that file.
     """
     if not (project_dir / ".ai-factory" / roadmap).exists():
         raise HaltError(f"The roadmap does not exist: .ai-factory/{roadmap}")
@@ -50,3 +50,14 @@ def _artifact_subdir(relpath: str) -> str | None:
         return None
     stem = Path(relpath).stem.removesuffix("-tests")
     return stem or Path(relpath).stem
+
+
+def _roadmap_relpath(name: str) -> str:
+    """The file a roadmap's name maps to, relative to ``.ai-factory``:
+    ``ROADMAP`` gives ``ROADMAP.md``, ``ROADMAP_TESTS`` gives ``ROADMAP_TESTS.md``
+    and any other name gives ``roadmaps/<name>.md``, a named test roadmap's
+    ``alice-tests`` among them. The name is one path component, checked by each
+    caller before the mapping; nothing is normalized here."""
+    if name in ("ROADMAP", "ROADMAP_TESTS"):
+        return f"{name}.md"
+    return f"roadmaps/{name}.md"

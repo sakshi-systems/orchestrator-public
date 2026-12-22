@@ -54,4 +54,4 @@ The parser's own usage message and exit status 2 answer a command the line does 
 
 A call whose arguments are well formed is refused by the line itself where its project is not at the install's surface ([A project at the install's surface](#a-project-at-the-installs-surface)); it ends in the same one line and status 1, and nothing is started.
 
-What a command refuses once its arguments are well formed, a scenario that is not found, a `--roadmap` value outside the set or a task the roadmap lacks, is that command's own refusal, on its own page: [Refusals](scenario-engine/reference.md#refusals) for `run`, [The commands](shared-services/reference/run-data.md#the-commands) for the commands over a run's data.
+What a command refuses once its arguments are well formed, a scenario that is not found, a declared `roadmap` value outside its form or a task the roadmap lacks, is that command's own refusal, on its own page: [Refusals](scenario-engine/reference.md#refusals) for `run`, [The commands](shared-services/reference/run-data.md#the-commands) for the commands over a run's data.

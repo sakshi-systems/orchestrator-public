@@ -41,6 +41,7 @@ from .layout import (
     _artifact_subdir,
     _external_evidence_path,
     _resolve_run_roadmap_relpath,
+    _roadmap_relpath,
     _tests_sibling,
 )
 from .notify import Outcome, report
@@ -48,7 +49,6 @@ from .pipeline import CLOSURE_OWED, IMPLEMENT_MODE, NO_TASK, TEST_MODE, Mode, _a
 from .ports import AgentBackendProtocol, ImplementerResultProtocol, Repository, StepKindProtocol
 from .roles import AgentRole
 from .repositories import find_run_tree
-from .roadmap import validate_roadmap_path
 from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
 from .run_record import RunRecord
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_scenario, refusal
@@ -73,8 +73,9 @@ _IMPLEMENTER_RESULT_DIRS = (
 
 # The one help text for the `task` positional of `show` and `rollback`, so the
 # two cannot differ: it names a task's two forms and a flat task's title, as
-# docs/reference/run-data.md reads for `TASK`.
+# docs/shared-services/reference/run-data.md reads for `TASK`.
 _TASK_HELP = "The task's N.M or a split child's N.M.k, or a flat task's title as its line gives it"
+_ROADMAP_HELP = "the roadmap's name: ROADMAP, ROADMAP_TESTS or a named roadmap's slug"
 
 
 def _factory_tracked(project_dir: Path) -> bool:
@@ -330,10 +331,9 @@ class _KindInputs(NamedTuple):
     project_dir: Path
     config: OrchestratorConfig
     common: CommonSettings
-    relpath: str  # the run's roadmap, resolved once inside the run
     template: Path | None
     heads: Mapping[str, tuple[HeadIdentity, HeadAgentBackend]]
-    arguments: Mapping[str, str]  # the declared values in declared order, used only by the template fill
+    arguments: Mapping[str, str]  # the declared values in declared order
     instance: str  # the instance's exchange directory, empty where the scenario declares no arguments; only the close step uses it
 
 
@@ -348,7 +348,7 @@ class _ScenarioKind(NamedTuple):
 def _walk(project_dir: Path, config: OrchestratorConfig, common: CommonSettings, relpath: str, value: str, options: Mapping[str, str]) -> str:
     """One walk step: run the loop of the mode the step's value names over the
     roadmap and return the outcome it ended in, ``no-task`` or
-    ``closure-owed``. The loop works on the roadmap the run resolved.
+    ``closure-owed``. The loop works on the file the kinds mapped.
 
     The step's ``stop`` option set to ``closure-owed`` declares the stop before
     a task for a phase that owes a closure; only the implement loop takes it.
@@ -368,8 +368,20 @@ def _walk(project_dir: Path, config: OrchestratorConfig, common: CommonSettings,
     return outcome
 
 
+# The one declared argument the walk and close kinds read, named once for the
+# kinds' declaration and their builders.
+_ROADMAP_ARGUMENT = "roadmap"
+
+
+def _declared_roadmap(inputs: _KindInputs) -> str:
+    """The file the declared ``roadmap`` argument names, resolved against the
+    project."""
+    relpath = _roadmap_relpath(inputs.arguments[_ROADMAP_ARGUMENT])
+    return _resolve_run_roadmap_relpath(inputs.project_dir, relpath)
+
+
 def _build_walk(inputs: _KindInputs) -> StepKindProtocol:
-    return partial(_walk, inputs.project_dir, inputs.config, inputs.common, inputs.relpath)
+    return partial(_walk, inputs.project_dir, inputs.config, inputs.common, _declared_roadmap(inputs))
 
 
 def _build_close(inputs: _KindInputs) -> StepKindProtocol:
@@ -377,7 +389,7 @@ def _build_close(inputs: _KindInputs) -> StepKindProtocol:
     assert inputs.template is not None
     return CloseStep(
         project_dir=inputs.project_dir,
-        relpath=inputs.relpath,
+        relpath=_declared_roadmap(inputs),
         template=inputs.template,
         heads=inputs.heads,
         arguments=inputs.arguments,
@@ -391,6 +403,7 @@ _SCENARIO_KIND_RECORDS: dict[str, _ScenarioKind] = {
             values=tuple(_WALK_LOOPS),
             options={"stop": StepOption(values=(CLOSURE_OWED,), required=False)},
             outcomes=_walk_outcomes,
+            argument=_ROADMAP_ARGUMENT,
         ),
         build=_build_walk,
     ),
@@ -399,6 +412,7 @@ _SCENARIO_KIND_RECORDS: dict[str, _ScenarioKind] = {
             values=None,
             options={"peer": StepOption(values=None, required=True)},
             outcomes=_close_outcomes,
+            argument=_ROADMAP_ARGUMENT,
         ),
         build=_build_close,
     ),
@@ -631,16 +645,16 @@ def cli() -> None:
         if cmd == "run":
             p.add_argument("scenario", help="The scenario's name")
             p.add_argument(
-                "--roadmap",
-                required=True,
-                help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md",
-            )
-            p.add_argument(
                 "--arg",
                 action="append",
                 default=[],
                 metavar="NAME=VALUE",
                 help="The value of an argument the scenario declares; given once for each declared name",
+            )
+            p.add_argument(
+                "--from-start",
+                action="store_true",
+                help="Remove the kept record of the run's key and start at the top",
             )
         p.add_argument("project_dir", help="Path to the project directory")
         p.add_argument("--completion-file", help="External path for terminal completion proof")
@@ -652,26 +666,27 @@ def cli() -> None:
     show_parser = subparsers.add_parser("show", help="Show what the orchestrator holds for a task or a phase, as JSON")
     show_parser.error = _refuse_usage
     show_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
-    show_parser.add_argument("--roadmap", required=True, help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md")
+    show_parser.add_argument("--roadmap", required=True, help=_ROADMAP_HELP)
     show_parser.add_argument("task", nargs="?", help=_TASK_HELP)
     show_parser.add_argument("--phase", help="The phase's number")
 
     rollback_parser = subparsers.add_parser("rollback", help="Take a task back to a position show listed for it")
     rollback_parser.error = _refuse_usage
     rollback_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
-    rollback_parser.add_argument("--roadmap", required=True, help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md")
+    rollback_parser.add_argument("--roadmap", required=True, help=_ROADMAP_HELP)
     rollback_parser.add_argument("task", help=_TASK_HELP)
     rollback_parser.add_argument("position", help="The position show lists for the task")
 
     sweep_parser = subparsers.add_parser("sweep", help="Remove the run's artifacts of a phase whose every task is done")
     sweep_parser.error = _refuse_usage
     sweep_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
-    sweep_parser.add_argument("--roadmap", required=True, help="the roadmap's path relative to .ai-factory: ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md")
+    sweep_parser.add_argument("--roadmap", required=True, help=_ROADMAP_HELP)
     sweep_parser.add_argument("--phase", help="The phase's number")
 
     dispose_parser = subparsers.add_parser("dispose", help="Record the dispositions of a closure's deposit read from standard input")
     dispose_parser.error = _refuse_usage
     dispose_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
+    dispose_parser.add_argument("--roadmap", required=True, help=_ROADMAP_HELP)
 
     adopt_parser = subparsers.add_parser(
         "adopt",
@@ -733,14 +748,9 @@ def cli() -> None:
         refuse(e)
 
     if args.command == "dispose":
-        # The command answers from the run's data alone and touches none of
-        # the run's state, handlers or loops: it loads no configuration and
-        # reads no roadmap — the deposit on standard input is its own data,
-        # the dispositions record alone is what it writes, and no target the
-        # deposit names is opened.
         try:
-            dispose(project_dir)
-        except (RunDataRefusal, HaltError, SystemExit) as e:
+            dispose(project_dir, roadmap=args.roadmap)
+        except (RunDataRefusal, HaltError) as e:
             refuse(e)
         return
 
@@ -757,7 +767,7 @@ def cli() -> None:
                 rollback(project_dir, roadmap=args.roadmap, task=args.task, position=args.position)
             else:
                 sweep(project_dir, roadmap=args.roadmap, phase=args.phase)
-        except (RunDataRefusal, HaltError, SystemExit) as e:
+        except (RunDataRefusal, HaltError) as e:
             refuse(e)
         return
 
@@ -778,10 +788,6 @@ def cli() -> None:
                 if close_words:
                     template = resolve_template(project_dir)
                     check_template(template, scenario.arguments)
-                try:
-                    roadmap = validate_roadmap_path(args.roadmap, None)
-                except SystemExit as e:
-                    refuse(e)
             except ScenarioRefusal as e:
                 refuse(e)
             if resolved.shadows:
@@ -819,12 +825,18 @@ def cli() -> None:
                 # A head the close step names spends the login its address names.
                 for identity, _ in heads.values():
                     _register_head_runtime(identity)
-                # The run resolves its roadmap once, here inside the run, so a
-                # halt it raises ends like any other halt of the run; the walk
-                # steps and the close step all work on this one value, the
-                # path --roadmap names.
-                relpath = _resolve_run_roadmap_relpath(project_dir, roadmap)
-                record = RunRecord(project_dir, args.scenario, arguments.values(), relpath)
+                record = RunRecord(project_dir, args.scenario, arguments.values())
+                # A start with new values gets new deposits; a scenario that
+                # declares no arguments keeps today's place.
+                instance = "/".join(["instances", args.scenario, *arguments.values()]) if arguments else ""
+                inputs = _KindInputs(project_dir, config, common, template, heads, arguments, instance)
+                # The kinds are built before the record is read or removed, so
+                # a missing roadmap halts the run first.
+                kinds: dict[str, StepKindProtocol] = {
+                    kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
+                }
+                if args.from_start:
+                    record.remove()
                 # A kept record says where the run goes on. One that cannot be
                 # trusted halts before any step and stays as it is.
                 position = record.read()
@@ -838,16 +850,6 @@ def cli() -> None:
                             "The run's record names a step the scenario file no longer holds\n"
                             f"{record.path}\n{miss}"
                         ) from None
-                # One callable per kind the scenario holds, built from the
-                # kinds' records: a scenario with no close step builds no close
-                # callable.
-                # A start with new values gets new deposits; a scenario that
-                # declares no arguments keeps today's place.
-                instance = "/".join(["instances", args.scenario, *arguments.values()]) if arguments else ""
-                inputs = _KindInputs(project_dir, config, common, relpath, template, heads, arguments, instance)
-                kinds: dict[str, StepKindProtocol] = {
-                    kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
-                }
                 run_scenario(scenario, kinds, record, start)
 
             run = lambda: _run_lifecycle(project_dir, config, common, scenario_loop, "SCENARIO")

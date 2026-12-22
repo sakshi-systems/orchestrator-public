@@ -22,7 +22,7 @@ How a call is named depends on the engine that makes it.
 - The closure of the third task's phase, in the shipped `implement`, is `calls/0-cycle/3/1-task/3-land/phase-done/1-close-phase/0-builder`: the cycle's third pass, `task`, its `land`, the `close-phase` its `phase-done` answers, and that scenario's `builder`.
 - The rescue of that task after its plan review is spent is `calls/0-cycle/3/1-task/1-planning/exhausted/1-rescue/0-builder`, and after its build is spent `calls/0-cycle/3/1-task/2-build/exhausted/1-rescue/0-builder`, which differ in the step the `on` branch answers, though both call `rescue`.
 
-Two runs never share a call: each has a record of its own, keyed by the project, the top scenario and the values the run was started with, the `--roadmap` value among them, so the two default roadmaps, `ROADMAP.md` and `ROADMAP_TESTS.md`, never meet, and two passes of one cycle never share a call either.
+Two runs never share a call: each has a record of its own, keyed by the project, the top scenario and the values the run was started with, the declared `roadmap` value among them, so the two default roadmaps, `ROADMAP.md` and `ROADMAP_TESTS.md`, never meet, and two passes of one cycle never share a call either.
 
 **A role of a task played by a head in the script engine.** The call is named by the artifact its answer becomes: the artifact's path relative to `.ai-factory`, without its suffix, the file's name prefixed with the role, whose last number is the round. A planner's revision is named by the plan review it answers. For the code reviewer's first review of the task `01-slug` on the default roadmap, the name is `reviews/code_reviewer-01-slug-review-1`. For the implementer's first round it is `reviews/implementer-01-slug-implementer-1`.
 

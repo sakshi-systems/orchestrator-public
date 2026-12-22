@@ -1,4 +1,5 @@
 # The implement flow, and the closure of each phase that owes one
+arguments: [roadmap]
 steps:
   - cycle:
       until: no-task

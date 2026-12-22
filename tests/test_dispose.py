@@ -54,11 +54,13 @@ def _command(
 
 def _show(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     if "--roadmap" not in arguments:
-        arguments = ("--roadmap", "ROADMAP.md", *arguments)
+        arguments = ("--roadmap", "ROADMAP", *arguments)
     return _command(root, "show", None, *arguments)
 
 
 def _dispose(root: Path, payload: bytes, *arguments: str, cwd: Path = REPO) -> subprocess.CompletedProcess[bytes]:
+    if "--roadmap" not in arguments:
+        arguments = ("--roadmap", "ROADMAP", *arguments)
     return _command(root, "dispose", payload, *arguments, cwd=cwd)
 
 
@@ -91,7 +93,7 @@ def _disposition_of(root: Path, affects: str, text: str, *show_arguments: str) -
 
 
 def _deposit(*items: dict) -> bytes:
-    return json.dumps({"version": 3, "dispositions": list(items)}).encode("utf-8")
+    return json.dumps({"version": 4, "dispositions": list(items)}).encode("utf-8")
 
 
 def _item(entry: str, kind: str, target: object = None) -> dict:
@@ -117,16 +119,16 @@ def _records(project: Path) -> dict[str, bytes]:
     }
 
 
-def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes) -> None:
-    result = _dispose(project.parent, payload, "--project-dir", str(project))
+def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes, *arguments: str) -> None:
+    result = _dispose(project.parent, payload, "--project-dir", str(project), *arguments)
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert result.stdout.decode("utf-8") == json.dumps(
-        {"version": 3, "disposed": expected_entries}, ensure_ascii=False, indent=2,
+        {"version": 4, "disposed": expected_entries}, ensure_ascii=False, indent=2,
     ) + "\n"
 
 
-def _assert_refused(project: Path, line: str, payload: bytes) -> None:
-    result = _dispose(project.parent, payload, "--project-dir", str(project))
+def _assert_refused(project: Path, line: str, payload: bytes, *arguments: str) -> None:
+    result = _dispose(project.parent, payload, "--project-dir", str(project), *arguments)
     assert result.returncode == 1
     assert result.stdout == b""
     assert result.stderr == f"{line}\n".encode("utf-8")
@@ -242,11 +244,11 @@ def test_a_routed_disposition_to_any_target_of_the_two_forms_is_recorded(tmp_pat
 
 def test_a_deposit_under_a_named_roadmap_writes_the_segment_s_record(tmp_path):
     project = _project(tmp_path)
-    arguments = ("--project-dir", str(project), "--roadmap", "roadmaps/named.md", "7.1")
+    arguments = ("--project-dir", str(project), "--roadmap", "named", "7.1")
     entry = _entry_of(project.parent, *ETA_OBSERVATION, *arguments)
     assert _disposition_of(project.parent, *ETA_OBSERVATION, *arguments) is None
 
-    _assert_disposed(project, [entry], _deposit(_item(entry, "dismissed")))
+    _assert_disposed(project, [entry], _deposit(_item(entry, "dismissed")), "--roadmap", "named")
 
     record = json.loads((project / ".ai-factory" / "dispositions" / "named" / "01-7-1-eta.json").read_text(encoding="utf-8"))
     assert record == {entry: {"kind": "dismissed"}}
@@ -359,7 +361,7 @@ def test_a_deposit_that_is_not_the_object_of_version_and_dispositions_refuses(tm
     _assert_refused(project, "The deposit is not an object of version and dispositions", b"[1]")
     _assert_refused(project, "The deposit is not an object of version and dispositions", b"{}")
     _assert_refused(project, "The deposit is not an object of version and dispositions",
-                    b'{"version": 3}')
+                    b'{"version": 4}')
     _assert_refused(project, "The deposit is not an object of version and dispositions",
                     b'{"dispositions": []}')
     assert _records(project) == before
@@ -376,6 +378,8 @@ def test_a_version_the_command_does_not_support_refuses(tmp_path):
                     b'{"version": true, "dispositions": []}')
     _assert_refused(project, "The deposit's version is not supported: 2",
                     b'{"version": 2, "dispositions": []}')
+    _assert_refused(project, "The deposit's version is not supported: 3",
+                    b'{"version": 3, "dispositions": []}')
     assert _records(project) == before
 
 
@@ -383,7 +387,7 @@ def test_dispositions_that_are_not_a_list_refuse(tmp_path):
     project = _project(tmp_path)
     before = _records(project)
     _assert_refused(project, "The deposit's dispositions are not a list",
-                    b'{"version": 3, "dispositions": {}}')
+                    b'{"version": 4, "dispositions": {}}')
     assert _records(project) == before
 
 
@@ -391,11 +395,11 @@ def test_an_item_that_is_not_an_object_of_entry_and_disposition_refuses(tmp_path
     project = _project(tmp_path)
     before = _records(project)
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 3, "dispositions": ["x"]}')
+                    b'{"version": 4, "dispositions": ["x"]}')
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 3, "dispositions": [{"entry": "x"}]}')
+                    b'{"version": 4, "dispositions": [{"entry": "x"}]}')
     _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 3, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
+                    b'{"version": 4, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
     assert _records(project) == before
 
 
@@ -420,7 +424,22 @@ def test_an_entry_no_task_holds_refuses(tmp_path):
                     _deposit(_item("0" * 64, "fixed")))
     # An entry that is no name at all is an entry no task holds.
     _assert_refused(project, "The deposit names an entry no task holds: ['not a name']",
-                    b'{"version": 3, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
+                    b'{"version": 4, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
+    assert _records(project) == before
+
+
+def test_an_entry_of_another_roadmap_is_refused_with_nothing_written(tmp_path):
+    project = _project(tmp_path)
+    # `_records` reads `dispositions/` recursively, so a write under
+    # `dispositions/named/` would show among the records.
+    entry = _entry_of(project.parent, *ETA_OBSERVATION, "--roadmap", "named", "--project-dir", str(project), "7.1")
+    before = _records(project)
+
+    _assert_refused(
+        project,
+        f"The deposit names an entry no task holds: {entry!r}",
+        _deposit(_item(entry, "dismissed")),
+    )
     assert _records(project) == before
 
 

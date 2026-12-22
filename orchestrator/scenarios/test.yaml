@@ -1,3 +1,4 @@
 # The test flow over the project's test roadmap
+arguments: [roadmap]
 steps:
   - walk: test

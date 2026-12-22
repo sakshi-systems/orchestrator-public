@@ -1,8 +1,9 @@
-"""The one home of reading a head's locator: a head's address in its folder.
+"""The one home of reading a head's locator: a head's address in its folder,
+and of the rule a name passes to be one path component.
 
 A head's folder is `<repository>/.ai-factory/architects/<owner>/<folder>/`,
 holding `address.json` or the legacy `address.md`. The module imports nothing
-of the package: it reads a file and judges its fields, nothing more.
+of the package.
 """
 
 from __future__ import annotations
@@ -52,38 +53,47 @@ def _fault(word: str, identity: HeadIdentity, detail: str) -> LocatorFault:
     return LocatorFault(f"{word} locator for {_where(identity)}: {detail}")
 
 
-def is_path_text(value: str) -> bool:
-    """True for a string the filesystem can name: no NUL character, and it
-    encodes to the filesystem's encoding."""
+def _why_not_path_text(value: str) -> str | None:
+    """Why a string is not text the filesystem can name, in the fault's words,
+    or None where it is."""
     if "\x00" in value:
-        return False
+        return "holds a NUL character"
     try:
         os.fsencode(value)
     except UnicodeEncodeError:
-        return False
-    return True
+        return "does not encode to the filesystem's encoding"
+    return None
+
+
+def is_path_text(value: str) -> bool:
+    """True for a string the filesystem can name: no NUL character, and it
+    encodes to the filesystem's encoding."""
+    return _why_not_path_text(value) is None
+
+
+# The separators the platform names: `/` on every platform.
+_SEPARATORS = frozenset(sep for sep in ("/", os.sep, os.altsep) if sep)
+
+
+def _why_not_component(value: object) -> str | None:
+    """Why a value is not one path component, in the fault's words, or None
+    where it is one."""
+    if not isinstance(value, str) or not value or value in (".", "..") or any(sep in value for sep in _SEPARATORS):
+        return "is not a single path component"
+    return _why_not_path_text(value)
 
 
 def is_single_component(value: object) -> bool:
     """True for a name that is one path component: a nonempty string holding no
-    separator, not `.` or `..`, and text the filesystem can name."""
-    if not isinstance(value, str) or not value or "/" in value or value in (".", ".."):
-        return False
-    return is_path_text(value)
+    separator the platform names, not `.` or `..`, and text the filesystem can
+    name."""
+    return _why_not_component(value) is None
 
 
 def _component(identity: HeadIdentity, field: str, value: str) -> str:
-    if is_single_component(value):
-        return value
-    if not isinstance(value, str) or not value or "/" in value or value in (".", ".."):
-        raise _fault("malformed or unsupported", identity, f"{field} is not a single path component")
-    if "\x00" in value:
-        raise _fault("malformed or unsupported", identity, f"{field} holds a NUL character")
-    try:
-        os.fsencode(value)
-    except UnicodeEncodeError:
-        raise _fault("malformed or unsupported", identity,
-                     f"{field} does not encode to the filesystem's encoding") from None
+    why = _why_not_component(value)
+    if why is not None:
+        raise _fault("malformed or unsupported", identity, f"{field} {why}")
     return value
 
 

@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def _sweep(
-    root: Path, *arguments: str, roadmap: str | None = "ROADMAP.md", cwd: Path = REPO,
+    root: Path, *arguments: str, roadmap: str | None = "ROADMAP", cwd: Path = REPO,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the sweep command as a client runs it, against the tree built
     under `root`, with the machine's base the tree carries and git's
@@ -125,7 +125,7 @@ def test_a_finished_phase_is_swept_to_nothing_while_another_phase_s_tree_stands(
     result = _sweep(project.parent, "--project-dir", str(project), "--phase", "1")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 3, "phase": 1}, indent=2).encode("utf-8") + b"\n"
+    assert result.stdout == json.dumps({"version": 4, "phase": 1}, indent=2).encode("utf-8") + b"\n"
     _assert_swept(project, before, {
         "plans/01-1-1-alpha.md", "plans/01-1-1-alpha.json",
         "plans/02-1-2-beta.md", "plans/02-1-2-beta.json",
@@ -174,7 +174,7 @@ def test_a_task_past_the_breakpoint_marker_is_swept_with_its_phase(tmp_path):
     result = _sweep(project.parent, "--project-dir", str(project), "--phase", "2")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 3, "phase": 2}, indent=2).encode("utf-8") + b"\n"
+    assert result.stdout == json.dumps({"version": 4, "phase": 2}, indent=2).encode("utf-8") + b"\n"
     _assert_swept(project, before, {
         "plans/05-2-1-epsilon.md", "plans/05-2-1-epsilon.json",
         "plans/06-2-2-zeta.md", "plans/06-2-2-zeta.json",
@@ -198,7 +198,7 @@ def test_a_group_an_earlier_attempt_left_unfinished_stays(tmp_path):
     result = _sweep(project.parent, "--project-dir", str(project), "--phase", "1")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 3, "phase": 1}, indent=2).encode("utf-8") + b"\n"
+    assert result.stdout == json.dumps({"version": 4, "phase": 1}, indent=2).encode("utf-8") + b"\n"
     _assert_swept(project, before, {
         "plans/01-1-1-alpha.md", "plans/01-1-1-alpha.json",
         "plan-reviews/01-1-1-alpha-plan-review-1.md",
@@ -234,7 +234,7 @@ def test_an_open_task_past_the_breakpoint_marker_refuses_the_sweep(tmp_path):
 def test_the_my_roadmap_value_refuses_and_removes_nothing(tmp_path):
     project = _project(tmp_path)
     _assert_refused(
-        project, "Invalid '--roadmap' value: 'my' (must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)",
+        project, "The roadmap does not exist: .ai-factory/roadmaps/my.md",
         "--roadmap", "my", "--phase", "1",
     )
 
@@ -307,10 +307,10 @@ def test_the_named_roadmap_s_segment_is_swept_and_its_unfinished_group_stays(tmp
     _write(project, "test-runs", "01-7-1-eta-test-1.txt", segment="named")
     before = _factory_files(project)
 
-    result = _sweep(project.parent, "--project-dir", str(project), "--roadmap", "roadmaps/named.md", "--phase", "7")
+    result = _sweep(project.parent, "--project-dir", str(project), "--roadmap", "named", "--phase", "7")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 3, "phase": 7}, indent=2).encode("utf-8") + b"\n"
+    assert result.stdout == json.dumps({"version": 4, "phase": 7}, indent=2).encode("utf-8") + b"\n"
     _assert_swept(project, before, {
         "plans/named/01-7-1-eta.md", "plans/named/01-7-1-eta.json",
         "plan-reviews/named/01-7-1-eta-plan-review-1.md",
@@ -337,10 +337,10 @@ def test_the_flat_pair_s_test_roadmap_is_swept_by_its_own_kind(tmp_path):
     _write(project, "reviews", "04-cover-alpha-review-1.md")
     before = _factory_files(project)
 
-    result = _sweep(project.parent, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS.md", "--phase", "4")
+    result = _sweep(project.parent, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS", "--phase", "4")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 3, "phase": 4}, indent=2).encode("utf-8") + b"\n"
+    assert result.stdout == json.dumps({"version": 4, "phase": 4}, indent=2).encode("utf-8") + b"\n"
     _assert_swept(project, before, {
         "plans/04-cover-alpha.md", "plans/04-cover-alpha.json",
         "plan-reviews/04-cover-alpha-plan-review-1.md",

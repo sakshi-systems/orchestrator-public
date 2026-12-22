@@ -16,12 +16,15 @@ _ROOT = Path.home() / ".local/state/orchestrator/runs"
 
 
 class RunRecord:
-    """The record of one key: the project, the scenario, the values of its
-    declared arguments in declared order and the roadmap as the run resolved
-    it."""
+    """The record of one key: the project, the scenario and the values of its
+    declared arguments in declared order. The file lies at
+    `<digest>/<scenario>/<declared values>.json`, the last value closed with
+    `.json`; a scenario that declares no argument has its file at
+    `<digest>/<scenario>.json`."""
 
-    def __init__(self, project_dir: Path, scenario: str, arguments: Iterable[str], roadmap: str) -> None:
-        self.path = _ROOT.joinpath(project_digest(project_dir), scenario, *arguments, f"{roadmap}.json")
+    def __init__(self, project_dir: Path, scenario: str, arguments: Iterable[str]) -> None:
+        parts = (project_digest(project_dir), scenario, *arguments)
+        self.path = _ROOT.joinpath(*parts[:-1], f"{parts[-1]}.json")
 
     def read(self) -> list[str] | None:
         """The position the record holds, or `None` where the key has no file.

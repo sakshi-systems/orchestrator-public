@@ -7,12 +7,12 @@
 ```text
 orchestrator-launch implement TARGET --thread THREAD [--evidence-root PATH]
 orchestrator-launch test TARGET --thread THREAD [--evidence-root PATH]
-orchestrator-launch run SCENARIO TARGET --roadmap VALUE [--arg NAME=VALUE ...] [--from-start] [--evidence-root PATH]
+orchestrator-launch run SCENARIO TARGET [--arg NAME=VALUE ...] [--from-start] [--evidence-root PATH]
 ```
 
-`--thread` is required of the script engine's commands: the Codex thread of the head to tell, a canonical lowercase hyphenated UUID, to which the waiter sends the [token](#queued-message) through the courier's Codex send. The script engine's commands take no roadmap option and no lock. `TARGET` and mode retain their original argument values. Commands use separate argv elements without a shell.
+`--thread` is required of the script engine's commands: the Codex thread of the head to tell, a canonical lowercase hyphenated UUID, to which the waiter sends the [token](#queued-message) through the courier's Codex send. The script engine's commands take no lock. `TARGET` and mode retain their original argument values. Commands use separate argv elements without a shell.
 
-A launched `run` takes the scenario and the target as `orchestrator run` does ([The command](../scenario-engine/reference.md#the-command)), the [roadmap option](#roadmap-option), each `--arg NAME=VALUE` the scenario declares and `--from-start`, which the launcher passes to `run` as given, and the evidence root. It takes no `--thread` and names no head: it is a detached start, and what a scenario wants a head or the person to hear it says by its own steps.
+A launched `run` takes the scenario and the target as `orchestrator run` does ([The command](../scenario-engine/reference.md#the-command)), each `--arg NAME=VALUE` the scenario declares, the roadmap among them, and `--from-start`, which the launcher passes to `run` as given, and the evidence root. It takes no `--thread` and names no head: it is a detached start, and what a scenario wants a head or the person to hear it says by its own steps.
 
 The default evidence root is `~/.local/state/orchestrator/invocations`. An explicit relative root resolves against caller cwd. A new canonical UUID names a fresh invocation directory; existing directories are not adopted. The resolved evidence root and invocation directory lie outside what the run commits, the project's git worktree and the folder `.ai-factory` resolves to, [the project's memory](../shared-services/reference/target-project.md#git-repository), symlink aliases too.
 
@@ -22,7 +22,7 @@ The waiter uses the installed launcher's Python executable and its own process s
 PYTHON -m orchestrator.main MODE TARGET --completion-file ABSOLUTE_PROOF_PATH --invocation-id INVOCATION_UUID
 ```
 
-and the child of a launched `run` the same with `run SCENARIO` in place of `MODE`, the `--roadmap`, each `--arg` and `--from-start` the launch was given, and `--lock-fd FD` ([Project lock](#project-lock)). `PYTHON` is `sys.executable`, `MODE` is `implement` or `test`, and the proof path is `completion.json` in the fresh directory. The ordinary child has no run timeout.
+and the child of a launched `run` the same with `run SCENARIO` in place of `MODE`, each `--arg` and `--from-start` the launch was given, and `--lock-fd FD` ([Project lock](#project-lock)). `PYTHON` is `sys.executable`, `MODE` is `implement` or `test`, and the proof path is `completion.json` in the fresh directory. The ordinary child has no run timeout.
 
 ## Launch pointer
 
@@ -33,10 +33,6 @@ After spawning the waiter, caller stdout contains only the absolute resolved inv
 `--completion-file PATH` and `--invocation-id UUID` are optional paired arguments on the ordinary implement, test and run commands. Supplying only one is an argument error. The invocation identity is canonical lowercase hyphenated UUID text, exactly equal to `str(uuid.UUID(value))`. The completion destination lies outside what the run commits, as the evidence root does. The detached waiter supplies its fresh invocation's proof path; ordinary invocations without these options publish no completion file.
 
 These options do not change direct CLI exit taxonomy: handled unconverged, halted and escalated runs retain their existing zero exit; ordinary argument errors and unhandled failures retain their normal nonzero behavior. Neither option is an environment variable or a role-port parameter.
-
-## Roadmap option
-
-`--roadmap VALUE` is a required argument on `orchestrator-launch` for a launched `run` alone, which the launcher forwards to `orchestrator run`: the ordinary `implement` and `test` commands take no roadmap option ([The command](../scenario-engine/reference.md#the-command)). Its meaning is stated in [named roadmaps](../shared-services/named-roadmaps.md#a-run-names-its-roadmap).
 
 ## Project lock
 

@@ -18,7 +18,7 @@ A task is decomposed precisely enough that the planner never guesses intent ([Ta
 The implement scenario needs `builder` in the person's scenario settings ([The scenario engine's settings — Roles](scenario-engine/settings.md#roles)).
 
 ```bash
-orchestrator run implement /path/to/project --roadmap ROADMAP.md
+orchestrator run implement /path/to/project --arg roadmap=ROADMAP
 ```
 
 The orchestrator holds two engines, and `run` is the scenario engine's. Its implement scenario takes the open tasks one after another and carries each to a commit:
@@ -35,7 +35,7 @@ The script engine's `orchestrator implement` carries a task through plan, plan r
 Test tasks live in a test roadmap, `ROADMAP_TESTS.md` or `roadmaps/<slug>-tests.md`, which has phases like any roadmap, each task decomposed like any task with the targets it covers named. A test run names it:
 
 ```bash
-orchestrator run test /path/to/project --roadmap ROADMAP_TESTS.md
+orchestrator run test /path/to/project --arg roadmap=ROADMAP_TESTS
 ```
 
 Their verification is a real test run, not a model's review ([The test scenario](scenario-engine/implement-scenario.md#the-test-scenario)); the script engine's `orchestrator test` is [Test mode](script-engine/test-mode.md).

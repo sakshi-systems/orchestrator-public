@@ -249,6 +249,36 @@ def test_a_name_that_cannot_be_a_path_is_malformed(tmp_path, field, bad):
 
 
 @pytest.mark.parametrize("field", ["owner", "folder"])
+@pytest.mark.parametrize("bad,word", [
+    ("a/b", "is not a single path component"),
+    ("max\x00", "holds a NUL character"),
+    ("max\ud800", "does not encode to the filesystem's encoding"),
+])
+def test_each_way_a_name_is_not_one_component_is_named_in_its_own_word(tmp_path, field, bad, word):
+    owner, folder = (bad, FOLDER) if field == "owner" else (OWNER, bad)
+    with pytest.raises(LocatorFault) as caught:
+        read_address(_identity(tmp_path, owner=owner, folder=folder))
+
+    text = str(caught.value)
+    assert "malformed or unsupported" in text
+    assert str(tmp_path) in text and repr(owner) in text and repr(folder) in text
+    assert f"{field} {word}" in text
+
+
+@pytest.mark.parametrize("field", ["owner", "folder"])
+@pytest.mark.parametrize("bad,word", [
+    ("a/b\x00", "is not a single path component"),
+    ("max\x00\ud800", "holds a NUL character"),
+])
+def test_a_name_failing_two_ways_is_named_by_the_first_of_them(tmp_path, field, bad, word):
+    owner, folder = (bad, FOLDER) if field == "owner" else (OWNER, bad)
+    with pytest.raises(LocatorFault) as caught:
+        read_address(_identity(tmp_path, owner=owner, folder=folder))
+
+    assert f"{field} {word}" in str(caught.value)
+
+
+@pytest.mark.parametrize("field", ["owner", "folder"])
 @pytest.mark.parametrize("bad", ["max\x00", "max\ud800"])
 def test_a_name_that_cannot_be_a_path_is_a_non_send_through_send(tmp_path, field, bad):
     from orchestrator.courier import send

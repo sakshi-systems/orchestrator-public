@@ -13,7 +13,7 @@ The record is a JSON file beside the task's plan, named by the plan's stem, unde
 - **`step`:** the boundary a task of the script engine has reached ([Steps](../script-engine/resume.md#steps)).
 - **The sessions:** `planner`, `implementer` and `code-reviewer`, each the identity of that role's own session. A role played by a head records the head's `<owner>/<folder>`, and nothing is continued from it, since the head's chat is its own. The plan reviewer's identity of each attempt is recorded for audit and never continued.
 - **`bases`:** the commit each repository of the run's tree was at when the task started, written once and read by every call of the task.
-- **`times`:** the time of each step by role and attempt, in whole seconds. Their sum is the stamp on the task's roadmap line when it lands.
+- **`elapsed`:** the time the task has taken, in whole seconds. The script engine writes it after its plan, after each plan review and after each verification, and a task that is resumed goes on counting from it. Its value is the stamp on the task's roadmap line when it lands.
 - **`escalation`:** the account of an escalation, when the task stopped on one.
 
 A record is written atomically: the update is merged into the existing record, written to a temporary file and moved into place. An unreadable file, malformed JSON or an invalid known field halts the run. Bad evidence is never replaced by an empty record. Unknown fields are kept.

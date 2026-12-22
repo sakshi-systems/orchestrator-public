@@ -4,6 +4,7 @@ files lie. No real codex or claude is ever reached."""
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -71,7 +72,8 @@ def _step(
         relpath=relpath,
         template=template or TEMPLATES_DIR / "closure.md",
         heads={"builder": (BUILDER, backend), "razor": (RAZOR, unused)},
-        arguments=arguments or {},
+        # The shipped template holds `{roadmap}`, which only a declared argument lets through.
+        arguments=arguments if arguments is not None else {"roadmap": Path(relpath).stem},
         instance=instance,
     )
 
@@ -215,6 +217,24 @@ def test_a_declared_argument_is_filled_into_the_template_with_its_own_value(tmp_
     text = _sent_text_with(project, {"base": "main", "head": "feature"})
 
     assert "Close against main from feature." in text
+
+
+def _command_on_line(filled: str, marker: str) -> str:
+    (line,) = [line for line in filled.splitlines() if marker in line]
+    start = line.index("`") + 1
+    return line[start:line.index("`", start)]
+
+
+def test_a_declared_roadmap_is_filled_into_the_template_with_the_declared_value(tmp_path):
+    project, _ = _owing_project(tmp_path, relpath="roadmaps/alice.md")
+    rig = Rig(project, "closures/alice", 3, PLAIN)
+
+    with pytest.raises(ClosureLeftUndisposedError):
+        _step(project, "roadmaps/alice.md", rig, arguments={"roadmap": "alice"})("builder", {"peer": "razor"})
+
+    (text,) = rig.sent_texts
+    show = shlex.split(_command_on_line(text, "orchestrator show"))
+    assert show[show.index("--roadmap") + 1] == "alice"
 
 
 def test_the_values_the_check_returns_fill_the_template_as_the_declared_ones_do(tmp_path):

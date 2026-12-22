@@ -30,7 +30,7 @@ There are three kinds of settings, each in its own place. The common settings ar
 |---------|--------|-------------|
 | `orchestrator implement /path/to/project` | Script engine | Plans and implements every pending task |
 | `orchestrator test /path/to/project` | Script engine | Writes tests for the tasks in `ROADMAP_TESTS.md` |
-| `orchestrator run SCENARIO /path/to/project --roadmap VALUE` | Scenario engine | Runs a declared scenario of steps |
+| `orchestrator run SCENARIO /path/to/project --arg NAME=VALUE` | Scenario engine | Runs a declared scenario of steps |
 | `orchestrator adopt /path/to/project` | The command line | Records the version of the surface a project is written for |
 
 The command and the project path are required: a bare `orchestrator` runs nothing and refuses, naming the commands, and a command without its path refuses, naming the missing argument ([The command line](docs/command-line.md)). [Test mode](docs/script-engine/test-mode.md) describes the second command, and [The scenario engine](docs/scenario-engine/scenario-engine.md) the declared files that `run` takes.

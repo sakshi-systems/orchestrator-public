@@ -73,13 +73,14 @@ def test_shipped_files_load(name):
         )
     else:
         assert scenario.steps == (Step("walk", name),)
+    assert scenario.arguments == ("roadmap",)
     _check_stop_pairs(path, scenario)
 
 
 def test_the_shipped_closure_template_carries_each_value_it_is_filled_with():
     values = {
         "phase": "4242",
-        "roadmap": "roadmaps/sentinel-roadmap.md",
+        "roadmap": "sentinel-roadmap",
         "project": "/sentinel/project",
         "peer": "repository: /sentinel/peer-repo, owner: sentinel-owner, folder: sentinel-folder",
     }
@@ -103,7 +104,7 @@ def _command_on_line(filled: str, marker: str) -> str:
 def test_the_closure_commands_carry_a_project_path_as_one_argument(project):
     values = {
         "phase": "4242",
-        "roadmap": "roadmaps/alice.md",
+        "roadmap": "alice",
         "project": project,
         "peer": "sentinel-peer",
     }
@@ -112,15 +113,16 @@ def test_the_closure_commands_carry_a_project_path_as_one_argument(project):
 
     show = shlex.split(_command_on_line(filled, "orchestrator show"))
     assert show[show.index("--project-dir") + 1] == project
-    assert show[show.index("--roadmap") + 1] == "roadmaps/alice.md"
+    assert show[show.index("--roadmap") + 1] == "alice"
     assert show[show.index("--phase") + 1] == "4242"
     dispose = shlex.split(_command_on_line(filled, "orchestrator dispose"))
     assert dispose[dispose.index("--project-dir") + 1] == project
+    assert dispose[dispose.index("--roadmap") + 1] == "alice"
 
 
 def test_the_peer_is_filled_as_prose_without_quoting():
     peer = "repository: /x y, owner: o, folder: f"
-    values = {"phase": "1", "roadmap": "roadmaps/a.md", "project": "/p", "peer": peer}
+    values = {"phase": "1", "roadmap": "a", "project": "/p", "peer": peer}
 
     filled = fill_template(TEMPLATES_DIR / "closure.md", values)
 

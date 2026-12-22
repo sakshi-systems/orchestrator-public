@@ -23,6 +23,19 @@ KINDS = {
     )
 }
 
+# A mapping of the test's own whose `close` reads the declared `roadmap`; its
+# `walk` is KINDS's and reads none, so it may stand first in a cycle row meant
+# to reach a later member.
+_READING_KINDS = {
+    **KINDS,
+    "close": StepKind(
+        values=None,
+        options={"peer": StepOption(None, True)},
+        outcomes=lambda step: {"done"},
+        argument="roadmap",
+    ),
+}
+
 
 def _write(tmp_path: Path, text: str) -> Path:
     path = tmp_path / "scenario.yaml"
@@ -30,10 +43,10 @@ def _write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def _refused(tmp_path: Path, text: str) -> str:
+def _refused(tmp_path: Path, text: str, kinds=KINDS) -> str:
     path = _write(tmp_path, text)
     with pytest.raises(ScenarioRefusal) as info:
-        load_scenario(path, KINDS)
+        load_scenario(path, kinds)
     first = str(info.value).splitlines()[0]
     assert str(path) in first
     return first
@@ -211,8 +224,48 @@ def test_until_is_checked_against_the_walks_own_outcomes(tmp_path):
 def test_until_closure_owed_loads_over_the_implement_walk(tmp_path):
     path = _write(
         tmp_path,
+        "arguments: [roadmap]\n"
         "steps:\n  - cycle: {until: closure-owed, steps: [{walk: implement, stop: closure-owed}]}\n",
     )
     assert load_scenario(path, _SCENARIO_KINDS).steps == (
         Cycle("closure-owed", (Step("walk", "implement", {"stop": "closure-owed"}),)),
     )
+
+
+@pytest.mark.parametrize(
+    ("kinds", "text", "where"),
+    [
+        (_SCENARIO_KINDS, "steps:\n  - walk: test\n", "steps[0].walk"),
+        (
+            _SCENARIO_KINDS,
+            "steps:\n  - close: builder\n    peer: razor\n",
+            "steps[0].close",
+        ),
+        (
+            _READING_KINDS,
+            "steps:\n  - cycle: {until: no-task, steps: [{walk: test}, {close: builder, peer: razor}]}\n",
+            "steps[0].cycle.steps[1].close",
+        ),
+    ],
+    ids=["top-level-walk", "top-level-close", "cycle-member-close"],
+)
+def test_a_step_whose_kind_reads_an_undeclared_argument_is_refused_naming_the_step(
+    tmp_path, kinds, text, where
+):
+    first = _refused(tmp_path, text, kinds)
+    assert f"{where}: the argument 'roadmap' is not declared" in first
+
+
+@pytest.mark.parametrize("kind", ["walk", "close"])
+def test_the_run_s_own_kinds_declare_the_roadmap_argument(kind):
+    assert _SCENARIO_KINDS[kind].argument == "roadmap"
+
+
+def test_a_kind_that_reads_no_argument_declares_none():
+    assert KINDS["walk"].argument is None
+
+
+def test_a_step_s_own_refusal_stands_before_the_undeclared_argument(tmp_path):
+    first = _refused(tmp_path, "steps:\n  - walk: deploy\n", _SCENARIO_KINDS)
+    assert "'deploy' is not allowed" in first
+    assert "'roadmap'" not in first

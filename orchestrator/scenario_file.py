@@ -3,17 +3,18 @@
 The file is one YAML 1.2 document. It is read with the safe loader and refused
 whole, through ScenarioRefusal, when it does not fit; no value is converted.
 The module holds no step kind of its own: the caller hands each kind's values,
-the options a step of it reads and the outcomes a step of it returns. `cycle`
-is the engine's own key. The behaviour is docs/features/scenario-engine.md; the
-values live in docs/reference/scenario-engine.md. The top level holds `steps`
-and an optional `arguments`; the name grammar and the engine's own names come
-from scenario_lookup.
+the options a step of it reads, the outcomes a step of it returns and the
+declared argument it reads. `cycle` is the engine's own key. The behaviour is
+docs/features/scenario-engine.md; the values live in
+docs/reference/scenario-engine.md. The top level holds `steps` and an optional
+`arguments`; the name grammar and the engine's own names come from
+scenario_lookup.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,11 +52,13 @@ class Step:
 class StepKind:
     """What the caller hands for one kind key: the values it allows (`None`
     allows any word: a non-empty string with no whitespace), the options a
-    step of it reads and the outcomes a step of it returns."""
+    step of it reads, the outcomes a step of it returns and the declared
+    argument it reads — the argument's name, `None` for a kind that reads none."""
 
     values: tuple[str, ...] | None
     options: Mapping[str, StepOption]
     outcomes: Callable[[Step], Collection[str]]
+    argument: str | None = None
 
 
 @dataclass(frozen=True)
@@ -281,11 +284,38 @@ def _load_arguments(path: Path, raw: object) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _check_kind_arguments(
+    path: Path,
+    steps: Sequence[Step | Cycle],
+    arguments: tuple[str, ...],
+    kinds: Mapping[str, StepKind],
+) -> None:
+    """Refuse a step whose kind reads a declared argument the scenario does not
+    declare, naming the step as the loader's other step refusals name it, and
+    the argument by the name the kind's declaration holds."""
+
+    def check(step: Step, where: str) -> None:
+        argument = kinds[step.kind].argument
+        if argument is not None and argument not in arguments:
+            raise refusal(
+                path, f"{where}.{step.kind}: the argument {argument!r} is not declared"
+            )
+
+    for i, item in enumerate(steps):
+        if isinstance(item, Cycle):
+            for j, member in enumerate(item.steps):
+                check(member, f"steps[{i}].cycle.steps[{j}]")
+        else:
+            check(item, f"steps[{i}]")
+
+
 def load_scenario(path: Path, kinds: Mapping[str, StepKind]) -> Scenario:
     """Load the scenario file at `path`, or raise ScenarioRefusal.
 
     `kinds` maps each kind key to its StepKind. The whole Scenario is returned
-    only after every check has passed.
+    only after every check has passed. A step whose kind reads a declared
+    argument is checked against the `arguments` last, so every refusal a
+    step's own keys or an `arguments` entry raise stands first.
     """
     data = _load_document(path)
 
@@ -314,4 +344,5 @@ def load_scenario(path: Path, kinds: Mapping[str, StepKind]) -> Scenario:
         for i, raw in enumerate(raw_steps)
     ]
     arguments = _load_arguments(path, data["arguments"]) if "arguments" in data else ()
+    _check_kind_arguments(path, steps, arguments, kinds)
     return Scenario(steps=tuple(steps), arguments=arguments)

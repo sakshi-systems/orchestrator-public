@@ -28,18 +28,16 @@ def roadmap_path_refusal(source: Path, value: object) -> SystemExit:
     )
 
 
-def validate_roadmap_path(value: object, source: Path | None) -> str:
-    """The one guard every roadmap name passes, wherever it was read from.
+def validate_roadmap_path(value: object, source: Path) -> str:
+    """The guard a roadmap path passes, in the form the settings take.
 
     A roadmap is named by its path relative to `.ai-factory`, one of
     ``ROADMAP.md``, ``ROADMAP_TESTS.md`` and ``roadmaps/<name>.md`` with
     `<name>` one non-empty path component. The value is normalized with
     ``str(Path(value))`` — the one place a roadmap value is normalized — and
     the normalized form is returned, so ``./ROADMAP.md`` comes back as
-    ``ROADMAP.md``. Any other value, a non-string included, is a SystemExit
-    naming the value as given: for a None `source`, the ``--roadmap`` option's
-    line, otherwise the person's file's line, which `roadmap_path_refusal`
-    holds.
+    ``ROADMAP.md``. Any other value, a non-string included, raises the line
+    `roadmap_path_refusal` spells for `source`, naming the value as given.
     """
     if isinstance(value, str):
         normalized = str(Path(value))
@@ -48,18 +46,13 @@ def validate_roadmap_path(value: object, source: Path | None) -> str:
         parts = Path(normalized).parts
         if len(parts) == 2 and parts[0] == "roadmaps" and parts[1].endswith(".md") and len(parts[1]) > len(".md"):
             return normalized
-    if source is None:
-        raise SystemExit(
-            f"Invalid '--roadmap' value: {value!r} "
-            "(must be ROADMAP.md, ROADMAP_TESTS.md or roadmaps/<name>.md)"
-        )
     raise roadmap_path_refusal(source, value)
 
 
 def is_tests_roadmap(relpath: str) -> bool:
     """Whether a roadmap is a test roadmap: ``ROADMAP_TESTS.md`` or a path
-    whose stem ends in ``-tests``. It reads the guard's normalized return and
-    normalizes nothing."""
+    whose stem ends in ``-tests``. It reads a roadmap's path relative to
+    `.ai-factory`, already in its final form, and normalizes nothing."""
     return relpath == "ROADMAP_TESTS.md" or Path(relpath).stem.endswith("-tests")
 
 

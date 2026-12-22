@@ -27,6 +27,7 @@ from orchestrator.config import OrchestratorConfig, load_config, role_runtimes
 from orchestrator.layout import (
     _artifact_subdir,
     _resolve_run_roadmap_relpath,
+    _roadmap_relpath,
     _tests_sibling,
 )
 from orchestrator.notify import Outcome
@@ -1050,7 +1051,7 @@ def test_guard_normalizes_the_dotted_default_alias_to_the_flat_namespace():
     """Should normalize './ROADMAP.md' to 'ROADMAP.md', so the dotted alias and
     the plain spelling select the same roadmap, flat artifact namespace and
     test sibling."""
-    relpath = validate_roadmap_path("./ROADMAP.md", None)
+    relpath = validate_roadmap_path("./ROADMAP.md", Path("run-settings/alice.json"))
     assert relpath == "ROADMAP.md"
     assert _artifact_subdir(relpath) is None
     assert _tests_sibling(relpath) == "ROADMAP_TESTS.md"
@@ -1058,7 +1059,7 @@ def test_guard_normalizes_the_dotted_default_alias_to_the_flat_namespace():
 
 def test_guard_normalizes_the_dotted_tests_alias_to_the_flat_namespace():
     """Should normalize the test pair's dotted alias the same way."""
-    relpath = validate_roadmap_path("./ROADMAP_TESTS.md", None)
+    relpath = validate_roadmap_path("./ROADMAP_TESTS.md", Path("run-settings/alice.json"))
     assert relpath == "ROADMAP_TESTS.md"
     assert _artifact_subdir(relpath) is None
 
@@ -1135,6 +1136,26 @@ def test_artifact_subdir_explicit_path_tests_sibling_uses_stem():
 def test_artifact_subdir_track_file_uses_stem():
     """Should key any other roadmap file (e.g. a track file) by its stem."""
     assert _artifact_subdir("ROADMAP.watch.md") == "ROADMAP.watch"
+
+
+# ---------------------------------------------------------------------------
+# _roadmap_relpath: a declared roadmap's name maps to its file
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, relpath",
+    [
+        ("ROADMAP", "ROADMAP.md"),
+        ("ROADMAP_TESTS", "ROADMAP_TESTS.md"),
+        ("alice", "roadmaps/alice.md"),
+        ("alice-tests", "roadmaps/alice-tests.md"),
+    ],
+)
+def test_roadmap_relpath_maps_a_declared_name_to_its_file(name, relpath):
+    """The default pair keeps its flat file; any other name is a roadmap under
+    roadmaps/, a named test roadmap's slug among them."""
+    assert _roadmap_relpath(name) == relpath
 
 
 # ---------------------------------------------------------------------------
@@ -3991,15 +4012,19 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP.md", args=()):
+def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP", args=(), from_start=False):
+    """Run `name` through `cli()`; `roadmap` names the declared `roadmap`
+    argument's value and is given as any declared argument is, before `args`."""
     argv = [
         "orchestrator", "run", name, str(env.project),
         "--completion-file", str(proof or env.proof), "--invocation-id", COMPLETION_ID,
     ]
     if roadmap is not None:
-        argv += ["--roadmap", roadmap]
+        argv += ["--arg", f"roadmap={roadmap}"]
     for text in args:
         argv += ["--arg", text]
+    if from_start:
+        argv += ["--from-start"]
     monkeypatch.setattr(sys, "argv", argv)
     return main_module.cli()
 
@@ -4009,6 +4034,11 @@ def _write_scenario(env, name, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
+
+
+# A scenario the tests write with a walk or a close step declares `roadmap`, as
+# the shipped ones do: the kinds read the declared argument.
+_DECLARE_ROADMAP = "arguments: [roadmap]\n"
 
 
 def _head_roles(env):
@@ -4031,7 +4061,7 @@ def _head_roles(env):
 
 def test_run_scenario_stop_in_first_walk_starts_no_second_walk(completion_env, monkeypatch, capsys):
     env = completion_env
-    _write_scenario(env, "two", "steps:\n  - walk: implement\n  - walk: implement\n")
+    _write_scenario(env, "two", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n  - walk: implement\n")
     roadmap = _completion_roadmap(env, content="- [ ] **First** — one\n- [ ] **Second** — two\n")
 
     def stop(project, task, mode):
@@ -4050,7 +4080,7 @@ def test_run_scenario_stop_in_first_walk_starts_no_second_walk(completion_env, m
 
 def test_run_scenario_notices_a_project_file_shadowing_a_shipped_one(completion_env, monkeypatch, capsys):
     env = completion_env
-    path = _write_scenario(env, "implement", "steps:\n  - walk: implement\n")
+    path = _write_scenario(env, "implement", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n")
     _completion_roadmap(env)
     _scenario_cli(env, monkeypatch, "implement")
     out = capsys.readouterr().out
@@ -4085,11 +4115,45 @@ def test_run_scenario_refusal_starts_nothing(completion_env, monkeypatch, capsys
     _assert_completion(env, "FAIL")
 
 
+@pytest.mark.parametrize(
+    ("body", "where"),
+    [
+        ("steps:\n  - walk: implement\n", "steps[0].walk"),
+        ("steps:\n  - close: builder\n    peer: razor\n", "steps[0].close"),
+    ],
+    ids=["walk", "close"],
+)
+def test_run_scenario_reading_an_undeclared_roadmap_is_refused_before_the_configuration(
+    completion_env, monkeypatch, capsys, body, where
+):
+    env = completion_env
+    path = _write_scenario(env, "undeclared", body)
+    loaded = []
+    monkeypatch.setattr(main_module, "load_common_settings", lambda *a, **kw: loaded.append(1))
+    monkeypatch.setattr(main_module, "load_config", lambda *a, **kw: loaded.append(1))
+
+    def _no_runtime(*args, **kwargs):
+        pytest.fail("a runtime was built for a refused scenario")
+
+    monkeypatch.setattr(main_module, "HeadAgentBackend", _no_runtime)
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "undeclared", roadmap=None)
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        f"The scenario file is refused: {path}: {where}: the argument 'roadmap' is not declared"
+    ]
+    assert loaded == []
+    assert env.events == []
+    _assert_completion(env, "FAIL")
+
+
 @pytest.mark.parametrize("mode", ["implement", "test"])
 @pytest.mark.parametrize("stopped", [False, True])
 def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch, capsys, mode, stopped):
     env = completion_env
-    named_roadmap = "ROADMAP_TESTS.md" if mode == "test" else "ROADMAP.md"
+    named_roadmap = "ROADMAP_TESTS" if mode == "test" else "ROADMAP"
     roadmap = _completion_roadmap(env, mode, content="- [ ] **First** — one\n- [ ] **Second** — two\n")
     if mode == "implement":
         env.scenario_settings = _head_roles(env)
@@ -4123,7 +4187,7 @@ def test_run_shipped_scenario_proof_follows_the_walk(completion_env, monkeypatch
 @pytest.mark.parametrize("ending", ["ends-well", "stopped", "ends-abnormally"])
 def test_run_proof_follows_the_scenarios_end_not_a_walks_exhaustion(completion_env, monkeypatch, ending):
     env = completion_env
-    _write_scenario(env, "plain", "steps:\n  - walk: implement\n")
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n")
     _completion_roadmap(env)
 
     def scenario_ends(scenario, kinds, record, start):
@@ -4149,25 +4213,27 @@ def _record_paths(monkeypatch):
     return paths
 
 
-def test_run_scenario_keys_one_record_for_two_spellings_of_a_roadmap(completion_env, monkeypatch):
+def test_run_scenario_keys_two_records_for_two_roadmaps(completion_env, monkeypatch):
     env = completion_env
-    _write_scenario(env, "plain", "steps:\n  - walk: implement\n")
-    _completion_roadmap(env)
+    _write_scenario(env, "one", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n")
+    _write_named_roadmap(env.project, "alice")
+    _write_named_roadmap(env.project, "bob")
     paths = _record_paths(monkeypatch)
-    _scenario_cli(env, monkeypatch, "plain", roadmap="./ROADMAP.md")
-    _scenario_cli(env, monkeypatch, "plain", roadmap="ROADMAP.md")
+    _scenario_cli(env, monkeypatch, "one", roadmap="alice")
+    _scenario_cli(env, monkeypatch, "one", roadmap="bob")
     assert len(paths) == 2
-    assert paths[0] == paths[1]
-    assert paths[0].parts[-2:] == ("plain", "ROADMAP.md.json")
+    assert paths[0] != paths[1]
+    assert paths[0].parts[-2:] == ("one", "alice.json")
+    assert paths[1].parts[-2:] == ("one", "bob.json")
 
 
 def test_run_scenario_keys_the_record_by_the_arguments_in_declared_order(completion_env, monkeypatch):
     env = completion_env
-    _write_scenario(env, "two-args", "arguments: [first, second]\nsteps:\n  - walk: implement\n")
+    _write_scenario(env, "two-args", "arguments: [first, second, roadmap]\nsteps:\n  - walk: implement\n")
     _completion_roadmap(env)
     paths = _record_paths(monkeypatch)
     _scenario_cli(env, monkeypatch, "two-args", args=["second=b", "first=a"])
-    assert [path.parts[-4:] for path in paths] == [("two-args", "a", "b", "ROADMAP.md.json")]
+    assert [path.parts[-4:] for path in paths] == [("two-args", "a", "b", "ROADMAP.json")]
 
 
 def _start_points(monkeypatch):
@@ -4178,11 +4244,11 @@ def _start_points(monkeypatch):
 
 
 def _kept_record(env, scenario):
-    """The record `run` keys for `scenario` over the default roadmap."""
-    return RunRecord(env.project, scenario, (), "ROADMAP.md")
+    """The record `run` keys for `scenario` given the default roadmap's name."""
+    return RunRecord(env.project, scenario, ("ROADMAP",))
 
 
-_TWO_WALKS = "steps:\n  - walk: implement\n  - walk: implement\n"
+_TWO_WALKS = _DECLARE_ROADMAP + "steps:\n  - walk: implement\n  - walk: implement\n"
 
 
 def test_run_scenario_with_a_kept_record_starts_at_its_position(completion_env, monkeypatch):
@@ -4195,11 +4261,28 @@ def test_run_scenario_with_a_kept_record_starts_at_its_position(completion_env, 
     assert starts == [StartPoint(1, None)]
 
 
+def test_run_scenario_given_from_start_removes_the_kept_record_and_starts_at_the_top(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_WALKS)
+    _completion_roadmap(env)
+    _kept_record(env, "two").write(["1-implement"])
+    # The record's existence is read as the engine is handed it: the engine
+    # removes the record at a normal end, which a read after the call could
+    # not tell apart from the removal.
+    handed = []
+    monkeypatch.setattr(
+        main_module, "run_scenario",
+        lambda scenario, kinds, record, start: handed.append((start, record.path.exists())),
+    )
+    _scenario_cli(env, monkeypatch, "two", from_start=True)
+    assert handed == [(StartPoint(0, None), False)]
+
+
 @pytest.mark.parametrize(
     "text, top",
     [
         (_TWO_WALKS, StartPoint(0, None)),
-        ("steps:\n  - cycle:\n      until: no-task\n      steps:\n        - walk: implement\n", StartPoint(0, 0)),
+        (_DECLARE_ROADMAP + "steps:\n  - cycle:\n      until: no-task\n      steps:\n        - walk: implement\n", StartPoint(0, 0)),
     ],
     ids=["plain-first", "cycle-first"],
 )
@@ -4257,32 +4340,32 @@ def _recording_process(env, captured):
 
 def test_run_scenario_roadmap_option_names_the_walks_roadmap(completion_env, monkeypatch):
     env = completion_env
-    _write_scenario(env, "one", "steps:\n  - walk: implement\n")
+    _write_scenario(env, "one", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n")
     _write_named_roadmap(env.project, "alice")
     captured = []
     _recording_process(env, captured)
-    assert _scenario_cli(env, monkeypatch, "one", roadmap="roadmaps/alice.md") is None
+    assert _scenario_cli(env, monkeypatch, "one", roadmap="alice") is None
     assert captured == ["roadmaps/alice.md"]
     _assert_completion(env, "SUCCESS")
 
 
 def test_run_scenario_test_walk_walks_the_named_test_roadmap(completion_env, monkeypatch):
     env = completion_env
-    _write_scenario(env, "tests", "steps:\n  - walk: test\n")
+    _write_scenario(env, "tests", _DECLARE_ROADMAP + "steps:\n  - walk: test\n")
     _write_named_roadmap(env.project, "alice-tests")
     captured = []
     _recording_process(env, captured)
-    assert _scenario_cli(env, monkeypatch, "tests", roadmap="roadmaps/alice-tests.md") is None
+    assert _scenario_cli(env, monkeypatch, "tests", roadmap="alice-tests") is None
     assert captured == ["roadmaps/alice-tests.md"]
 
 
 def test_run_scenario_test_walk_walks_roadmap_tests_as_named(completion_env, monkeypatch):
     env = completion_env
-    _write_scenario(env, "tests", "steps:\n  - walk: test\n")
+    _write_scenario(env, "tests", _DECLARE_ROADMAP + "steps:\n  - walk: test\n")
     (env.project / ".ai-factory" / "ROADMAP_TESTS.md").write_text("- [ ] **Task** — one\n")
     captured = []
     _recording_process(env, captured)
-    assert _scenario_cli(env, monkeypatch, "tests", roadmap="ROADMAP_TESTS.md") is None
+    assert _scenario_cli(env, monkeypatch, "tests", roadmap="ROADMAP_TESTS") is None
     assert captured == ["ROADMAP_TESTS.md"]
 
 
@@ -4290,7 +4373,7 @@ def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(c
     env = completion_env
     env.scenario_settings = _head_roles(env)
     monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
-    _write_scenario(env, "closing", "steps:\n  - walk: implement\n  - close: builder\n    peer: razor\n")
+    _write_scenario(env, "closing", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n  - close: builder\n    peer: razor\n")
     _write_named_roadmap(env.project, "alice")
     captured, closed = [], []
     _recording_process(env, captured)
@@ -4303,7 +4386,7 @@ def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(c
             return "done"
 
     monkeypatch.setattr(main_module, "CloseStep", RecordingClose)
-    assert _scenario_cli(env, monkeypatch, "closing", roadmap="roadmaps/alice.md") is None
+    assert _scenario_cli(env, monkeypatch, "closing", roadmap="alice") is None
     assert captured == ["roadmaps/alice.md"]
     assert closed == captured
     assert env.events[:2] == ["register:codex"] * 2  # one registration per close head, before the walk
@@ -4311,22 +4394,12 @@ def test_run_scenario_roadmap_option_reaches_the_close_step_and_the_walk_alike(c
     assert env.events.count("register:claude") == 1  # the walk's roles
 
 
-def test_run_scenario_walks_the_roadmap_the_guard_returns(completion_env, monkeypatch):
-    env = completion_env
-    _write_scenario(env, "one", "steps:\n  - walk: implement\n")
-    _completion_roadmap(env, content="- [ ] **Task** — one\n")
-    captured = []
-    _recording_process(env, captured)
-    assert _scenario_cli(env, monkeypatch, "one", roadmap="./ROADMAP.md") is None
-    assert captured == ["ROADMAP.md"]
-
-
-@pytest.mark.parametrize("value", ["my", "alice", "", "..", "a/b"])
+@pytest.mark.parametrize("value", ["", "..", "a/b"])
 def test_run_scenario_roadmap_value_outside_the_set_is_refused_naming_it_before_the_configuration(
     completion_env, monkeypatch, capsys, value,
 ):
     env = completion_env
-    _write_scenario(env, "one", "steps:\n  - walk: implement\n")
+    _write_scenario(env, "one", _DECLARE_ROADMAP + "steps:\n  - walk: implement\n")
     loaded = []
     monkeypatch.setattr(main_module, "load_common_settings", lambda *a, **kw: loaded.append(1))
     monkeypatch.setattr(main_module, "load_config", lambda *a, **kw: loaded.append(1))
@@ -4337,13 +4410,13 @@ def test_run_scenario_roadmap_value_outside_the_set_is_refused_naming_it_before_
     assert captured.out == ""
     lines = captured.err.splitlines()
     assert len(lines) == 1
-    assert "Invalid '--roadmap' value" in lines[0] and repr(value) in lines[0]
+    assert repr(value) in lines[0] and "is not a single path component" in lines[0]
     assert loaded == []
     assert env.events == []
 
 
 @pytest.mark.parametrize("with_project", [True, False])
-def test_run_without_roadmap_refuses_naming_it(tmp_path, monkeypatch, capsys, with_project):
+def test_run_without_the_declared_roadmap_refuses_naming_it(tmp_path, monkeypatch, capsys, with_project):
     project = tmp_path / "target"
     project.mkdir()
     for name in ("load_common_settings", "load_config", "run_implement", "_write_completion_proof"):
@@ -4356,8 +4429,10 @@ def test_run_without_roadmap_refuses_naming_it(tmp_path, monkeypatch, capsys, wi
     captured = capsys.readouterr()
     assert captured.out == ""
     first_line = captured.err.splitlines()[0]
-    assert "--roadmap" in first_line
-    if not with_project:
+    if with_project:
+        # The shipped scenario declares `roadmap`; a declared name given no value is refused.
+        assert "'roadmap'" in first_line and "given no value" in first_line
+    else:
         assert "project_dir" in first_line
 
 
@@ -4365,21 +4440,26 @@ def test_run_close_step_with_unresolvable_roadmap_reports_halted(completion_env,
     env = completion_env
     env.scenario_settings = _head_roles(env)
     monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    # A kept record the missing file never lets the run leave: given --from-start,
+    # the run would remove it, and the halt rises from the kind build before that.
+    record = RunRecord(env.project, "implement", ("missing",))
+    record.write(["0-cycle", "0-implement"])
     with pytest.raises(SystemExit) as caught:
-        _scenario_cli(env, monkeypatch, "implement", roadmap="roadmaps/missing.md")
+        _scenario_cli(env, monkeypatch, "implement", roadmap="missing", from_start=True)
     assert caught.value.code == 0
     assert env.reports == [Outcome.HALTED]
     out = capsys.readouterr().out
     assert "HALTED" in out
     assert "The roadmap does not exist: .ai-factory/roadmaps/missing.md" in out
     assert "A head could not be reached" not in out
+    assert record.path.exists()  # the halt comes before the record is removed
     assert env.events == ["register:codex"] * 2  # the heads alone: the halt comes before any walk
     _assert_completion(env, "FAIL")
 
 
 def _refused_close_run(env, monkeypatch, capsys):
     """Run a close scenario whose roles are refused; return the one stderr line."""
-    path = _write_scenario(env, "closing", "steps:\n  - close: builder\n    peer: razor\n")
+    path = _write_scenario(env, "closing", _DECLARE_ROADMAP + "steps:\n  - close: builder\n    peer: razor\n")
 
     def _no_runtime(*args, **kwargs):
         pytest.fail("a runtime was built for a refused scenario")

@@ -5,9 +5,9 @@ path; `rollback` takes a task back to a position `show` listed for it;
 a closure's deposit of each deferred observation's disposition — so a client
 reaches a run's data through the interface alone.
 
-The behaviour is docs/features/run-data.md; the values — the commands'
+The behaviour is docs/shared-services/run-data.md; the values — the commands'
 arguments, the JSON's fields, the positions and the refusals — are
-docs/reference/run-data.md.
+docs/shared-services/reference/run-data.md.
 """
 
 from __future__ import annotations
@@ -39,7 +39,8 @@ from .dispositions import merge_items, read_record, record_path
 from .errors import RunDataRefusal
 from .exchange import remove_task
 from .iteration_ref import remove_iteration_refs
-from .layout import _artifact_subdir
+from .layout import _artifact_subdir, _roadmap_relpath
+from .locator import is_single_component
 from .observations import collect_entries
 from .ports import Repository
 from .protocol import (
@@ -51,12 +52,12 @@ from .protocol import (
     select_task_group,
 )
 from .repositories import find_run_tree
-from .roadmap import Task, find_task, is_tests_roadmap, parse_roadmap, validate_roadmap_path
+from .roadmap import Task, find_task, is_tests_roadmap, parse_roadmap
 
 # The version of the JSON the commands print: a field added keeps it, and any
 # change to or removal of a command, a field, a token or a refusal takes the
 # next.
-RUN_DATA_VERSION = 3
+RUN_DATA_VERSION = 4
 
 # The positions a task can be taken back to, in the order `show` lists them.
 _START = "start"
@@ -144,12 +145,16 @@ def refuse(exception: BaseException) -> NoReturn:
 
 def _command_roadmap(project_dir: Path, roadmap: str) -> tuple[str, Path]:
     """The roadmap a command over a run's data addresses, from its required
-    ``--roadmap`` value alone — no settings are read: the value is one of
-    ``ROADMAP.md``, ``ROADMAP_TESTS.md`` or ``roadmaps/<name>.md``, relative to
-    `.ai-factory`, and any other value is refused by the guard with a
-    SystemExit naming it. Returns the roadmap's path under `.ai-factory`, as
-    the guard returns it, and its file."""
-    relpath = validate_roadmap_path(roadmap, None)
+    ``--roadmap`` value alone — no settings are read: the value is the
+    roadmap's name, ``ROADMAP``, ``ROADMAP_TESTS`` or a named roadmap's slug.
+    A value outside the form and a file that does not exist are each refused.
+    Returns the roadmap's path under `.ai-factory` and its file."""
+    if not is_single_component(roadmap):
+        raise RunDataRefusal(
+            f"Invalid '--roadmap' value: {roadmap!r} "
+            f"(must be ROADMAP, ROADMAP_TESTS or a named roadmap's slug)"
+        )
+    relpath = _roadmap_relpath(roadmap)
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.is_file():
         raise RunDataRefusal(f"The roadmap does not exist: .ai-factory/{relpath}")
@@ -161,13 +166,11 @@ def show(project_dir: Path, *, roadmap: str, task: str | None = None, phase: str
     task or phase as one JSON object, UTF-8 through the standard output, its
     `version` first and its keys in the order the reference gives them.
 
-    `roadmap` is the required ``--roadmap`` value, a path of the set the guard
-    names, relative to `.ai-factory`; `task` is the task's ``N.M``
-    or split child's ``N.M.k``, or a flat task's title, and `phase` a
-    phase's number as written — exactly one of the two. Refuses through
-    RunDataRefusal, HaltError or the SystemExit of the roadmap path's check
-    (a value outside the set), which the dispatch
-    prints as its first line on standard error with status 1.
+    `roadmap` is the required ``--roadmap`` value, the roadmap's name; `task`
+    is the task's ``N.M`` or split child's ``N.M.k``, or a flat task's title,
+    and `phase` a phase's number as written — exactly one of the two. Refuses
+    through RunDataRefusal or HaltError, which the dispatch prints as its
+    first line on standard error with status 1.
     """
     if task is not None:
         if phase is not None:
@@ -233,14 +236,11 @@ def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, positi
     """The `rollback` command: take the addressed task back to the position
     `show` listed for it and print `version` and `position`.
 
-    `roadmap` is the required ``--roadmap`` value, a path of the set the guard
-    names, relative to `.ai-factory`; `task` is the task's ``N.M``
-    or split child's ``N.M.k``, or a flat task's title, and `position`
-    one of the tokens `show` lists.
-    Refuses through RunDataRefusal, HaltError or the SystemExit of the
-    roadmap path's check (a value outside the set),
-    which the dispatch prints as its first line on standard error with
-    status 1.
+    `roadmap` is the required ``--roadmap`` value, the roadmap's name; `task`
+    is the task's ``N.M`` or split child's ``N.M.k``, or a flat task's title,
+    and `position` one of the tokens `show` lists. Refuses through
+    RunDataRefusal or HaltError, which the dispatch prints as its first line
+    on standard error with status 1.
 
     The order is the record first for every position but `start`, then the
     artifacts; `start` goes on to the task's iteration refs and the sidecar
@@ -282,18 +282,17 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     """The `sweep` command: remove the run's artifacts of every task the
     roadmap lists under the addressed phase, and print `version` and `phase`.
 
-    `roadmap` is the required ``--roadmap`` value, a path of the set the guard
-    names, relative to `.ai-factory`; `phase` is the phase's number
-    as written, the tasks past a ``---STOP---`` marker among them. Every task
-    of the phase must be done: a task whose line is not checked is named by
-    its address and nothing is removed, so the artifacts of a task in flight
-    are never taken. Of each task of the phase, every finished group of its
-    slug in the roadmap's segment goes; a group no line of the roadmap names
-    stays, and so does a group an earlier attempt left unfinished. The
-    directories a sweep empties stay, and the roadmap's own files are never
-    touched. Refuses through RunDataRefusal, HaltError or the SystemExit of
-    the roadmap path's check (a value outside the set), which the dispatch
-    prints as its first line on standard error with status 1.
+    `roadmap` is the required ``--roadmap`` value, the roadmap's name; `phase`
+    is the phase's number as written, the tasks past a ``---STOP---`` marker
+    among them. Every task of the phase must be done: a task whose line is
+    not checked is named by its address and nothing is removed, so the
+    artifacts of a task in flight are never taken. Of each task of the phase,
+    every finished group of its slug in the roadmap's segment goes; a group
+    no line of the roadmap names stays, and so does a group an earlier
+    attempt left unfinished. The directories a sweep empties stay, and the
+    roadmap's own files are never touched. Refuses through RunDataRefusal or
+    HaltError, which the dispatch prints as its first line on standard error
+    with status 1.
     """
     if phase is None:
         raise RunDataRefusal("A phase is required: sweep --phase N")
@@ -335,31 +334,36 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     _print_object({"version": RUN_DATA_VERSION, "phase": number})
 
 
-def dispose(project_dir: Path) -> None:
+def dispose(project_dir: Path, *, roadmap: str) -> None:
     """The `dispose` command: take the closure's deposit from standard input —
     the disposition of each deferred observation it names, in the shape
     `show` reports it, as UTF-8 JSON — and keep it in the orchestrator's own
     record, one per task, printing `version` and `disposed`, the entries the
     deposit named.
 
-    The command takes no configuration and reads no roadmap: each entry is
-    resolved by the plan reviews and reviews of every group of the project,
-    an entry id naming its own task, and a routed target is kept as the head
-    names it — where a routed remark went is the head's judgment, and no
-    target is opened to judge it. The whole deposit is checked before any
+    `roadmap` is the required ``--roadmap`` value, the roadmap's name. The
+    command takes no configuration, and each entry is resolved by the plan
+    reviews and reviews of every group of the roadmap's segment, and a routed
+    target is kept as the head names it — where a routed remark went is the
+    head's judgment, and no target is opened to judge it. The whole deposit
+    is checked before any
     record is written, and a deposit that names an entry already disposed
     the same way changes nothing, so a head resuming its closure re-sends
     the deposit without harm. Refuses through RunDataRefusal or HaltError,
     which the dispatch prints as its first line on standard error with
     status 1.
     """
+    # The roadmap is resolved before the deposit is read, so a value outside
+    # the name's form or a missing file refuses before standard input is
+    # consumed.
+    relpath, _ = _command_roadmap(project_dir, roadmap)
     items = _deposit_items(_read_deposit())
     entries: list[str] = []
     for entry, _kind, _target in items:
         if entry in entries:
             raise RunDataRefusal(f"The deposit names an entry twice: {entry!r}")
         entries.append(entry)
-    known = _entry_groups(project_dir)
+    known = _entry_groups(project_dir, _artifact_subdir(relpath))
     for entry, _kind, _target in items:
         if not isinstance(entry, str) or entry not in known:
             raise RunDataRefusal(f"The deposit names an entry no task holds: {entry!r}")
@@ -463,33 +467,29 @@ def _target_form(target: object) -> bool:
     return False
 
 
-def _entry_groups(project_dir: Path) -> dict[str, tuple[str | None, str]]:
-    """Every entry id the project's reviews hold, mapped to its task's group
-    — (segment, stem) — over the plan reviews and reviews of every group of
-    the project: the command takes no roadmap, so an entry id names its own
-    task."""
-    plans = project_dir / ".ai-factory" / PLANS_DIRNAME
-    if not plans.is_dir():
+def _entry_groups(project_dir: Path, segment: str | None) -> dict[str, tuple[str | None, str]]:
+    """Every entry id the segment holds, mapped to its task's group —
+    (segment, stem) — over the plan reviews and reviews of every group of
+    the one directory the segment names."""
+    directory = artifact_dir(project_dir, PLANS_DIRNAME, segment)
+    if not directory.is_dir():
         return {}
-    directories: list[tuple[str | None, Path]] = [(None, plans)]
-    directories.extend((child.name, child) for child in sorted(plans.iterdir()) if child.is_dir())
     known: dict[str, tuple[str | None, str]] = {}
-    for segment, directory in directories:
-        for plan in directory.glob("*.md"):
-            if plan.is_dir():
-                continue
-            seq, separator, slug = plan.stem.partition("-")
-            if not (separator and seq.isascii() and seq.isdigit() and slug):
-                continue
-            rounds: list[tuple[str, int, str]] = []
-            for step, dirname, pattern in (
-                ("plan-review", PLAN_REVIEWS_DIRNAME, plan_review_pattern(seq, slug)),
-                ("review", REVIEWS_DIRNAME, review_pattern(seq, slug)),
-            ):
-                for number, path in _rounds(artifact_dir(project_dir, dirname, segment), pattern):
-                    rounds.append((step, number, _read_artifact(path)))
-            for entry in collect_entries(segment, plan.stem, rounds):
-                known.setdefault(entry["entry"], (segment, plan.stem))
+    for plan in directory.glob("*.md"):
+        if plan.is_dir():
+            continue
+        seq, separator, slug = plan.stem.partition("-")
+        if not (separator and seq.isascii() and seq.isdigit() and slug):
+            continue
+        rounds: list[tuple[str, int, str]] = []
+        for step, dirname, pattern in (
+            ("plan-review", PLAN_REVIEWS_DIRNAME, plan_review_pattern(seq, slug)),
+            ("review", REVIEWS_DIRNAME, review_pattern(seq, slug)),
+        ):
+            for number, path in _rounds(artifact_dir(project_dir, dirname, segment), pattern):
+                rounds.append((step, number, _read_artifact(path)))
+        for entry in collect_entries(segment, plan.stem, rounds):
+            known.setdefault(entry["entry"], (segment, plan.stem))
     return known
 
 

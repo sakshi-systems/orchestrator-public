@@ -248,8 +248,12 @@ SCENARIO = "implement-roadmap"
 
 
 @pytest.mark.parametrize("options,expected_options", [
-    (["--roadmap", "ROADMAP.md", "--arg", "phase=116", "--arg", "name=a b"],
-     ["--roadmap", "ROADMAP.md", "--arg", "phase=116", "--arg", "name=a b"]),
+    (["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b"],
+     ["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b"]),
+    (["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b", "--from-start"],
+     ["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b", "--from-start"]),
+    (["--from-start", "--arg", "roadmap=ROADMAP", "--arg", "phase=116"],
+     ["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--from-start"]),
 ])
 def test_run_launches_detached_without_a_tell(monkeypatch, tmp_path, capsys, options, expected_options):
     git_target(tmp_path / "target")
@@ -334,33 +338,14 @@ def test_script_modes_keep_flags_before_or_after_the_mode(monkeypatch, tmp_path,
                              "--invocation-id", INVOCATION]]
 
 
-def test_run_launch_without_roadmap_is_refused(monkeypatch, tmp_path, capsys):
-    popen_calls = []
-    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(
-        Popen=lambda *a, **k: popen_calls.append(a), DEVNULL=subprocess.DEVNULL,
-        STDOUT=subprocess.STDOUT, SubprocessError=subprocess.SubprocessError,
-    ))
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
-    monkeypatch.setenv("COLUMNS", "80")
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, "run", SCENARIO, "T")
-    out, err = capsys.readouterr()
-    assert exc.value.code == 2
-    assert out == ""
-    assert "--roadmap" in err.splitlines()[0]
-    assert "the following arguments are required: --roadmap" in err
-    assert popen_calls == []
-    assert not (tmp_path / "home/.local/state/orchestrator/invocations").exists()
-
-
 @pytest.mark.parametrize("args", [
     ["implement", "T", "--roadmap", "ROADMAP.md", "--thread", THREAD],
     ["test", "T", "--roadmap", "ROADMAP.md", "--thread", THREAD],
     ["implement", "T", "--arg", "n=v", "--thread", THREAD],
     ["test", "T", "--arg", "n=v", "--thread", THREAD],
     ["implement", "T"],
-    ["--thread", THREAD, "run", "S", "T", "--roadmap", "ROADMAP.md"],
-    ["run", "S", "T", "--roadmap", "ROADMAP.md", "--thread", THREAD],
+    ["--thread", THREAD, "run", "S", "T", "--arg", "roadmap=ROADMAP"],
+    ["run", "S", "T", "--arg", "roadmap=ROADMAP", "--thread", THREAD],
 ])
 def test_launcher_refuses_misplaced_options(monkeypatch, tmp_path, capsys, args):
     popen_calls = []
@@ -378,7 +363,7 @@ def test_launcher_refuses_misplaced_options(monkeypatch, tmp_path, capsys, args)
 @pytest.mark.parametrize("launch", [
     ["implement", "--thread", THREAD],
     ["test", "--thread", THREAD],
-    ["run", "implement", "--roadmap", "ROADMAP.md"],
+    ["run", "implement", "--arg", "roadmap=ROADMAP"],
 ], ids=["implement", "test", "run"])
 def test_a_project_not_at_the_install_s_surface_is_refused_before_anything_is_created(
         monkeypatch, tmp_path, capsys, launch):
