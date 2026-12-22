@@ -256,7 +256,7 @@ def _command_lines(project):
         "show": ["show", "--project-dir", p, "--roadmap", "ROADMAP", "--phase", "1"],
         "rollback": ["rollback", "--project-dir", p, "--roadmap", "ROADMAP", "1.1", "start"],
         "sweep": ["sweep", "--project-dir", p, "--roadmap", "ROADMAP", "--phase", "1"],
-        "dispose": ["dispose", "--project-dir", p, "--roadmap", "ROADMAP"],
+        "dispose": ["dispose", "--project-dir", p],
     }
 
 

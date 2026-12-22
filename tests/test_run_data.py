@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 ALPHA = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "task": {
     "address": "1.1",
     "title": "1.1 — Alpha",
@@ -128,7 +128,7 @@ ALPHA = r"""{
 BETA = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "task": {
     "address": "1.2",
     "title": "1.2 — Beta",
@@ -236,7 +236,7 @@ BETA = r"""{
 GAMMA = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "task": {
     "address": "1.3",
     "title": "1.3 — Gamma",
@@ -284,7 +284,7 @@ GAMMA = r"""{
 DELTA = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "task": {
     "address": "1.4",
     "title": "1.4 — Delta",
@@ -300,7 +300,7 @@ DELTA = r"""{
 ZETA = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "task": {
     "address": "2.2",
     "title": "2.2 — Zeta",
@@ -316,7 +316,7 @@ ZETA = r"""{
 PHASE_ONE = r"""{
   "version": 4,
   "scope": "phase",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "phase": 1,
   "tasks": [
     {
@@ -462,7 +462,7 @@ PHASE_ONE = r"""{
 PHASE_TWO = r"""{
   "version": 4,
   "scope": "phase",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "phase": 2,
   "tasks": [
     {
@@ -486,7 +486,7 @@ PHASE_TWO = r"""{
 COVER = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP_TESTS.md",
+  "roadmap": "ROADMAP_TESTS",
   "task": {
     "address": "Cover Alpha",
     "title": "Cover Alpha",
@@ -547,7 +547,7 @@ COVER = r"""{
 ETA = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "roadmaps/named.md",
+  "roadmap": "named",
   "task": {
     "address": "7.1",
     "title": "7.1 — Eta",
@@ -608,7 +608,7 @@ ETA = r"""{
 MIGRATION = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP_TESTS.md",
+  "roadmap": "ROADMAP_TESTS",
   "task": {
     "address": "2.0 migration notes",
     "title": "2.0 migration notes",
@@ -625,7 +625,7 @@ MIGRATION = r"""{
 GAMMA_AGAIN = r"""{
   "version": 4,
   "scope": "task",
-  "roadmap": "ROADMAP.md",
+  "roadmap": "ROADMAP",
   "task": {
     "address": "1.3",
     "title": "1.3 — Gamma",

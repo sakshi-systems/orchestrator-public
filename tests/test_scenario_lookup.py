@@ -117,7 +117,6 @@ def test_the_closure_commands_carry_a_project_path_as_one_argument(project):
     assert show[show.index("--phase") + 1] == "4242"
     dispose = shlex.split(_command_on_line(filled, "orchestrator dispose"))
     assert dispose[dispose.index("--project-dir") + 1] == project
-    assert dispose[dispose.index("--roadmap") + 1] == "alice"
 
 
 def test_the_peer_is_filled_as_prose_without_quoting():

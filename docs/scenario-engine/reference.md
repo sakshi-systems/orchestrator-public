@@ -12,7 +12,7 @@ orchestrator run SCENARIO project_dir [--arg NAME=VALUE ...] [--from-start]
 |---|---|
 | `SCENARIO` | The scenario's name, one path component without `.yaml` |
 | `project_dir` | The project, required |
-| `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component. A scenario that walks a roadmap declares `roadmap`, given its name ([A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap)) |
+| `--arg NAME=VALUE` | The value of an argument the scenario declares, once for each; `VALUE` is one non-empty path component. A scenario holding `walk` or `close` declares `roadmap`, given its name ([A run names its roadmap](../shared-services/named-roadmaps.md#a-run-names-its-roadmap)) |
 | `--from-start` | Removes the kept record of the run's key and starts at the top ([Where a run stands](scenario-engine.md#where-a-run-stands)) |
 
 `--completion-file` and `--invocation-id`, supplied together, have the meaning the launcher's reference gives them ([Ordinary CLI proof options](../launcher/reference.md#ordinary-cli-proof-options)); what a `run`'s proof says is in [How the end is proved](../launcher/launcher.md#how-the-end-is-proved).
@@ -84,11 +84,10 @@ A restart runs every command where the position stands, and what a repeat finds 
 The record the engine keeps of a run ([Where a run stands](scenario-engine.md#where-a-run-stands)) is one JSON file, written by replacing it whole through a temporary sibling, so a reader never meets half of it. It lies under the state root beside `exchanges`:
 
 ```text
-~/.local/state/orchestrator/runs/<digest>/<scenario>/<declared value>[/<declared value>...].json
-~/.local/state/orchestrator/runs/<digest>/<scenario>.json
+~/.local/state/orchestrator/runs/<digest>/<scenario>[/<declared value>...]/record.json
 ```
 
-`<digest>` is the project's digest of [The exchange directory](../shared-services/reference/head-exchange.md#the-exchange-directory) and `<scenario>` the top scenario's name; the declared values stand in declared order, each one path component, the last closed with `.json`. A scenario that declares no argument has its file directly under the digest, named by the scenario.
+`<digest>` is the project's digest of [The exchange directory](../shared-services/reference/head-exchange.md#the-exchange-directory) and `<scenario>` the top scenario's name; the declared values stand in declared order below it, each a directory, and the file's name is fixed, `record.json`.
 
 The file's `position` is the path of steps from the top scenario down, as [The files](../shared-services/reference/head-exchange.md#the-files) names a call's path, each segment of the path one string of a list.
 

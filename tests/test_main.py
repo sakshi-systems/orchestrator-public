@@ -4223,8 +4223,8 @@ def test_run_scenario_keys_two_records_for_two_roadmaps(completion_env, monkeypa
     _scenario_cli(env, monkeypatch, "one", roadmap="bob")
     assert len(paths) == 2
     assert paths[0] != paths[1]
-    assert paths[0].parts[-2:] == ("one", "alice.json")
-    assert paths[1].parts[-2:] == ("one", "bob.json")
+    assert paths[0].parts[-3:] == ("one", "alice", "record.json")
+    assert paths[1].parts[-3:] == ("one", "bob", "record.json")
 
 
 def test_run_scenario_keys_the_record_by_the_arguments_in_declared_order(completion_env, monkeypatch):
@@ -4233,7 +4233,7 @@ def test_run_scenario_keys_the_record_by_the_arguments_in_declared_order(complet
     _completion_roadmap(env)
     paths = _record_paths(monkeypatch)
     _scenario_cli(env, monkeypatch, "two-args", args=["second=b", "first=a"])
-    assert [path.parts[-4:] for path in paths] == [("two-args", "a", "b", "ROADMAP.json")]
+    assert [path.parts[-5:] for path in paths] == [("two-args", "a", "b", "ROADMAP", "record.json")]
 
 
 def _start_points(monkeypatch):

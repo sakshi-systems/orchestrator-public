@@ -54,9 +54,6 @@ from .protocol import (
 from .repositories import find_run_tree
 from .roadmap import Task, find_task, is_tests_roadmap, parse_roadmap
 
-# The version of the JSON the commands print: a field added keeps it, and any
-# change to or removal of a command, a field, a token or a refusal takes the
-# next.
 RUN_DATA_VERSION = 4
 
 # The positions a task can be taken back to, in the order `show` lists them.
@@ -191,9 +188,9 @@ def show(project_dir: Path, *, roadmap: str, task: str | None = None, phase: str
         under_phase = [entry for entry in listed.tasks if entry.phase == number]
         if not under_phase:
             raise RunDataRefusal(f"No phase {number} in the roadmap")
-        shown = phase_object(project_dir, relpath, number, under_phase)
+        shown = phase_object(project_dir, relpath, roadmap, number, under_phase)
     else:
-        shown = _task_object(project_dir, relpath, find_task(listed.tasks, task))
+        shown = _task_object(project_dir, relpath, roadmap, find_task(listed.tasks, task))
     _print_object(shown)
 
 
@@ -334,36 +331,31 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     _print_object({"version": RUN_DATA_VERSION, "phase": number})
 
 
-def dispose(project_dir: Path, *, roadmap: str) -> None:
+def dispose(project_dir: Path) -> None:
     """The `dispose` command: take the closure's deposit from standard input —
     the disposition of each deferred observation it names, in the shape
     `show` reports it, as UTF-8 JSON — and keep it in the orchestrator's own
     record, one per task, printing `version` and `disposed`, the entries the
     deposit named.
 
-    `roadmap` is the required ``--roadmap`` value, the roadmap's name. The
-    command takes no configuration, and each entry is resolved by the plan
-    reviews and reviews of every group of the roadmap's segment, and a routed
-    target is kept as the head names it — where a routed remark went is the
-    head's judgment, and no target is opened to judge it. The whole deposit
-    is checked before any
+    The command takes no configuration and reads no roadmap: each entry is
+    resolved by the plan reviews and reviews of every group of the project,
+    an entry id naming its own task, and a routed target is kept as the head
+    names it — where a routed remark went is the head's judgment, and no
+    target is opened to judge it. The whole deposit is checked before any
     record is written, and a deposit that names an entry already disposed
     the same way changes nothing, so a head resuming its closure re-sends
     the deposit without harm. Refuses through RunDataRefusal or HaltError,
     which the dispatch prints as its first line on standard error with
     status 1.
     """
-    # The roadmap is resolved before the deposit is read, so a value outside
-    # the name's form or a missing file refuses before standard input is
-    # consumed.
-    relpath, _ = _command_roadmap(project_dir, roadmap)
     items = _deposit_items(_read_deposit())
     entries: list[str] = []
     for entry, _kind, _target in items:
         if entry in entries:
             raise RunDataRefusal(f"The deposit names an entry twice: {entry!r}")
         entries.append(entry)
-    known = _entry_groups(project_dir, _artifact_subdir(relpath))
+    known = _entry_groups(project_dir)
     for entry, _kind, _target in items:
         if not isinstance(entry, str) or entry not in known:
             raise RunDataRefusal(f"The deposit names an entry no task holds: {entry!r}")
@@ -467,29 +459,32 @@ def _target_form(target: object) -> bool:
     return False
 
 
-def _entry_groups(project_dir: Path, segment: str | None) -> dict[str, tuple[str | None, str]]:
-    """Every entry id the segment holds, mapped to its task's group —
+def _entry_groups(project_dir: Path) -> dict[str, tuple[str | None, str]]:
+    """Every entry id the project holds, mapped to its task's group —
     (segment, stem) — over the plan reviews and reviews of every group of
-    the one directory the segment names."""
-    directory = artifact_dir(project_dir, PLANS_DIRNAME, segment)
-    if not directory.is_dir():
+    the project: the command takes no roadmap."""
+    plans = artifact_dir(project_dir, PLANS_DIRNAME, None)
+    if not plans.is_dir():
         return {}
+    directories: list[tuple[str | None, Path]] = [(None, plans)]
+    directories.extend((child.name, child) for child in sorted(plans.iterdir()) if child.is_dir())
     known: dict[str, tuple[str | None, str]] = {}
-    for plan in directory.glob("*.md"):
-        if plan.is_dir():
-            continue
-        seq, separator, slug = plan.stem.partition("-")
-        if not (separator and seq.isascii() and seq.isdigit() and slug):
-            continue
-        rounds: list[tuple[str, int, str]] = []
-        for step, dirname, pattern in (
-            ("plan-review", PLAN_REVIEWS_DIRNAME, plan_review_pattern(seq, slug)),
-            ("review", REVIEWS_DIRNAME, review_pattern(seq, slug)),
-        ):
-            for number, path in _rounds(artifact_dir(project_dir, dirname, segment), pattern):
-                rounds.append((step, number, _read_artifact(path)))
-        for entry in collect_entries(segment, plan.stem, rounds):
-            known.setdefault(entry["entry"], (segment, plan.stem))
+    for segment, directory in directories:
+        for plan in directory.glob("*.md"):
+            if plan.is_dir():
+                continue
+            seq, separator, slug = plan.stem.partition("-")
+            if not (separator and seq.isascii() and seq.isdigit() and slug):
+                continue
+            rounds: list[tuple[str, int, str]] = []
+            for step, dirname, pattern in (
+                ("plan-review", PLAN_REVIEWS_DIRNAME, plan_review_pattern(seq, slug)),
+                ("review", REVIEWS_DIRNAME, review_pattern(seq, slug)),
+            ):
+                for number, path in _rounds(artifact_dir(project_dir, dirname, segment), pattern):
+                    rounds.append((step, number, _read_artifact(path)))
+            for entry in collect_entries(segment, plan.stem, rounds):
+                known.setdefault(entry["entry"], (segment, plan.stem))
     return known
 
 
@@ -611,7 +606,7 @@ def _attempt_implemented(project_dir: Path, relpath: str, group: TaskGroup, sess
     return bool(_rounds(answers, implementer_answer_pattern(group.seq, group.slug)))
 
 
-def _task_object(project_dir: Path, relpath: str, task: Task) -> dict:
+def _task_object(project_dir: Path, relpath: str, roadmap: str, task: Task) -> dict:
     """A task's object: where it stands, each step of its run with every
     round's text, its escalation where it stopped on one, its deferred
     observations with their dispositions, and the positions a rollback may
@@ -622,7 +617,7 @@ def _task_object(project_dir: Path, relpath: str, task: Task) -> dict:
     return {
         "version": RUN_DATA_VERSION,
         "scope": "task",
-        "roadmap": relpath,
+        "roadmap": roadmap,
         "task": {
             "address": task.number if task.number is not None else task.title,
             "title": task.title,
@@ -635,9 +630,10 @@ def _task_object(project_dir: Path, relpath: str, task: Task) -> dict:
     }
 
 
-def phase_object(project_dir: Path, relpath: str, phase: int, tasks: list[Task]) -> dict:
-    """A phase's object: every task the roadmap lists under the phase heading,
-    each with its standing, its escalation and its deferred observations."""
+def _listed_tasks(project_dir: Path, relpath: str, tasks: list[Task]) -> list[dict]:
+    """The phase's per-task listing: each task's address, title and state, its
+    escalation where it stopped on one, and its deferred observations with
+    their dispositions, in the order the roadmap lists the tasks."""
     listed = []
     for task in tasks:
         group = locate_task(project_dir, relpath, task)
@@ -650,10 +646,17 @@ def phase_object(project_dir: Path, relpath: str, phase: int, tasks: list[Task])
             "escalation": _escalation(sessions, rounds),
             "observations": _observations(project_dir, _artifact_subdir(relpath), group, rounds),
         })
+    return listed
+
+
+def phase_object(project_dir: Path, relpath: str, roadmap: str, phase: int, tasks: list[Task]) -> dict:
+    """A phase's object: every task the roadmap lists under the phase heading,
+    each with its standing, its escalation and its deferred observations."""
+    listed = _listed_tasks(project_dir, relpath, tasks)
     return {
         "version": RUN_DATA_VERSION,
         "scope": "phase",
-        "roadmap": relpath,
+        "roadmap": roadmap,
         "phase": phase,
         "tasks": listed,
     }
@@ -672,13 +675,13 @@ def _phase_tasks(project_dir: Path, relpath: str) -> dict[int, list[Task]]:
     return grouped
 
 
-def _undisposed(project_dir: Path, relpath: str, phase: int, tasks: list[Task]) -> list[str]:
+def _undisposed(project_dir: Path, relpath: str, tasks: list[Task]) -> list[str]:
     """The entry ids of the phase's deferred observations that have no
-    disposition, over the phase object's tasks and observations in order."""
-    shown = phase_object(project_dir, relpath, phase, tasks)
+    disposition, over the listed tasks of the phase and their observations in
+    `show`'s order."""
     return [
         entry["entry"]
-        for listed in shown["tasks"]
+        for listed in _listed_tasks(project_dir, relpath, tasks)
         for entry in listed["observations"]
         if entry["disposition"] is None
     ]
@@ -686,9 +689,9 @@ def _undisposed(project_dir: Path, relpath: str, phase: int, tasks: list[Task]) 
 
 def undisposed_entries(project_dir: Path, relpath: str, phase: int) -> list[str]:
     """The entry ids of the phase's deferred observations that have no
-    disposition, in the phase object's order; empty where the phase has no
-    tasks."""
-    return _undisposed(project_dir, relpath, phase, _phase_tasks(project_dir, relpath).get(phase, []))
+    disposition, over the listed tasks of the phase and their observations in
+    `show`'s order; empty where the phase has no tasks."""
+    return _undisposed(project_dir, relpath, _phase_tasks(project_dir, relpath).get(phase, []))
 
 
 def owed_phase(project_dir: Path, relpath: str) -> int | None:
@@ -704,7 +707,7 @@ def owed_phase(project_dir: Path, relpath: str) -> int | None:
     A missing roadmap file is the caller's to handle.
     """
     for phase, tasks in _phase_tasks(project_dir, relpath).items():
-        if all(task.done for task in tasks) and _undisposed(project_dir, relpath, phase, tasks):
+        if all(task.done for task in tasks) and _undisposed(project_dir, relpath, tasks):
             return phase
     return None
 

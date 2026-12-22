@@ -15,7 +15,7 @@ from orchestrator.run_record import RunRecord
 
 @pytest.mark.parametrize(
     "arguments, parts",
-    [((), ("review.json",)), (("a1b2", "c3d4"), ("review", "a1b2", "c3d4.json"))],
+    [((), ("review", "record.json")), (("a1b2", "c3d4"), ("review", "a1b2", "c3d4", "record.json"))],
     ids=["no-declared-value", "two-declared-values"],
 )
 def test_the_record_lies_under_the_project_the_scenario_and_the_declared_values(tmp_path, arguments, parts):

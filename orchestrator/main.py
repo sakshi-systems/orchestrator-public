@@ -686,7 +686,6 @@ def cli() -> None:
     dispose_parser = subparsers.add_parser("dispose", help="Record the dispositions of a closure's deposit read from standard input")
     dispose_parser.error = _refuse_usage
     dispose_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
-    dispose_parser.add_argument("--roadmap", required=True, help=_ROADMAP_HELP)
 
     adopt_parser = subparsers.add_parser(
         "adopt",
@@ -749,7 +748,7 @@ def cli() -> None:
 
     if args.command == "dispose":
         try:
-            dispose(project_dir, roadmap=args.roadmap)
+            dispose(project_dir)
         except (RunDataRefusal, HaltError) as e:
             refuse(e)
         return

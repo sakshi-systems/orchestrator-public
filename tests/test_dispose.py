@@ -59,8 +59,6 @@ def _show(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def _dispose(root: Path, payload: bytes, *arguments: str, cwd: Path = REPO) -> subprocess.CompletedProcess[bytes]:
-    if "--roadmap" not in arguments:
-        arguments = ("--roadmap", "ROADMAP", *arguments)
     return _command(root, "dispose", payload, *arguments, cwd=cwd)
 
 
@@ -119,16 +117,16 @@ def _records(project: Path) -> dict[str, bytes]:
     }
 
 
-def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes, *arguments: str) -> None:
-    result = _dispose(project.parent, payload, "--project-dir", str(project), *arguments)
+def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes) -> None:
+    result = _dispose(project.parent, payload, "--project-dir", str(project))
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert result.stdout.decode("utf-8") == json.dumps(
         {"version": 4, "disposed": expected_entries}, ensure_ascii=False, indent=2,
     ) + "\n"
 
 
-def _assert_refused(project: Path, line: str, payload: bytes, *arguments: str) -> None:
-    result = _dispose(project.parent, payload, "--project-dir", str(project), *arguments)
+def _assert_refused(project: Path, line: str, payload: bytes) -> None:
+    result = _dispose(project.parent, payload, "--project-dir", str(project))
     assert result.returncode == 1
     assert result.stdout == b""
     assert result.stderr == f"{line}\n".encode("utf-8")
@@ -248,7 +246,7 @@ def test_a_deposit_under_a_named_roadmap_writes_the_segment_s_record(tmp_path):
     entry = _entry_of(project.parent, *ETA_OBSERVATION, *arguments)
     assert _disposition_of(project.parent, *ETA_OBSERVATION, *arguments) is None
 
-    _assert_disposed(project, [entry], _deposit(_item(entry, "dismissed")), "--roadmap", "named")
+    _assert_disposed(project, [entry], _deposit(_item(entry, "dismissed")))
 
     record = json.loads((project / ".ai-factory" / "dispositions" / "named" / "01-7-1-eta.json").read_text(encoding="utf-8"))
     assert record == {entry: {"kind": "dismissed"}}
@@ -425,21 +423,6 @@ def test_an_entry_no_task_holds_refuses(tmp_path):
     # An entry that is no name at all is an entry no task holds.
     _assert_refused(project, "The deposit names an entry no task holds: ['not a name']",
                     b'{"version": 4, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
-    assert _records(project) == before
-
-
-def test_an_entry_of_another_roadmap_is_refused_with_nothing_written(tmp_path):
-    project = _project(tmp_path)
-    # `_records` reads `dispositions/` recursively, so a write under
-    # `dispositions/named/` would show among the records.
-    entry = _entry_of(project.parent, *ETA_OBSERVATION, "--roadmap", "named", "--project-dir", str(project), "7.1")
-    before = _records(project)
-
-    _assert_refused(
-        project,
-        f"The deposit names an entry no task holds: {entry!r}",
-        _deposit(_item(entry, "dismissed")),
-    )
     assert _records(project) == before
 
 

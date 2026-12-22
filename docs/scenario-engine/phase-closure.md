@@ -19,7 +19,7 @@ The template `closure.md` is the message. It is a trigger, not instructions. It 
 - how its entries are read through `orchestrator show --phase`, naming the project and the roadmap by `--project-dir` and `--roadmap`;
 - the project and the roadmap the run walks;
 - the team that comes with the builder;
-- the answer awaited: every entry disposed through `orchestrator dispose`, with the same project and roadmap named, or `ESCALATION`.
+- the answer awaited: every entry disposed through `orchestrator dispose`, with the same project named, or `ESCALATION`.
 
 How the heads read the entries, dispose of them and reconcile their readings is their skills' lens. A project's own `closure.md` changes how its team closes a phase, never the engine ([Templates and placeholders](reference.md#templates-and-placeholders)).
 

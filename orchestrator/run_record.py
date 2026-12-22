@@ -13,18 +13,20 @@ from .errors import HaltError
 from .exchange import project_digest
 
 _ROOT = Path.home() / ".local/state/orchestrator/runs"
+_RECORD_NAME = "record.json"
 
 
 class RunRecord:
     """The record of one key: the project, the scenario and the values of its
     declared arguments in declared order. The file lies at
-    `<digest>/<scenario>/<declared values>.json`, the last value closed with
-    `.json`; a scenario that declares no argument has its file at
-    `<digest>/<scenario>.json`."""
+    `<digest>/<scenario>/<declared value>[/<declared value>...]/record.json`,
+    every declared value a directory in declared order and the file's name
+    fixed; a scenario that declares no argument has its record at
+    `<digest>/<scenario>/record.json`."""
 
     def __init__(self, project_dir: Path, scenario: str, arguments: Iterable[str]) -> None:
         parts = (project_digest(project_dir), scenario, *arguments)
-        self.path = _ROOT.joinpath(*parts[:-1], f"{parts[-1]}.json")
+        self.path = _ROOT.joinpath(*parts, _RECORD_NAME)
 
     def read(self) -> list[str] | None:
         """The position the record holds, or `None` where the key has no file.
