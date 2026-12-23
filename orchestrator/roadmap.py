@@ -81,6 +81,12 @@ class Task:
         return found.group(1) if found else None
 
     @property
+    def address(self) -> str:
+        """The address a task is named by: its number or, with none, its
+        title."""
+        return self.number if self.number is not None else self.title
+
+    @property
     def phase(self) -> int | None:
         """The ``N`` of the section heading ``Phase N —`` the task sits under,
         or None where the section names no phase."""
@@ -144,18 +150,15 @@ def find_task(tasks: list[Task], address: str) -> Task:
     or a flat task's title as its line gives it.
 
     Raises RunDataRefusal where no line of the roadmap matches the address,
-    and where a flat title stands on more than one line, naming each line's
-    number as the file counts them.
+    and where the address, a number or a flat title, stands on more than one
+    line, naming each line's number as the file counts them.
     """
-    for task in tasks:
-        if task.number == address:
-            return task
-    titled = [task for task in tasks if task.number is None and task.title == address]
-    if len(titled) > 1:
-        lines = ", ".join(str(task.line_number + 1) for task in titled)
+    matched = [task for task in tasks if task.address == address]
+    if len(matched) > 1:
+        lines = ", ".join(str(task.line_number + 1) for task in matched)
         raise RunDataRefusal(f"Task {address!r} stands on more than one line of the roadmap: lines {lines}")
-    if titled:
-        return titled[0]
+    if matched:
+        return matched[0]
     raise RunDataRefusal(f"No task {address!r} in the roadmap")
 
 
@@ -173,11 +176,25 @@ def _find_task_line(lines: list[str], task: Task) -> int | None:
 
 
 def mark_done(path: Path, task: Task, elapsed_secs: int | None = None) -> None:
-    """Mark a task as completed in ROADMAP.md."""
+    """Mark a task as completed in ROADMAP.md.
+
+    The unchecked line of the task's title is marked, else the task's own line.
+    A task whose line is marked already is left as it is, neither stamped nor
+    rewritten.
+    """
     lines = path.read_text().splitlines()
     idx = _find_task_line(lines, task)
     if idx is None:
+        # Before the fall back to the task's line number: a stale one must not
+        # mark another task.
+        for line in lines:
+            m = CHECKBOX_RE.match(line.strip())
+            if m and m.group(1) == "x" and m.group(2).strip() == task.title:
+                return
         idx = task.line_number
+        m = CHECKBOX_RE.match(lines[idx].strip())
+        if m and m.group(1) == "x":
+            return
     line = lines[idx]
     new_line = line.replace("- [ ]", "- [x]", 1)
     if elapsed_secs is not None:

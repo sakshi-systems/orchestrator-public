@@ -21,8 +21,10 @@ from typing import NamedTuple, NoReturn
 from .artifact_layout import (
     DISPOSITIONS_DIRNAME,
     PLAN_REVIEWS_DIRNAME,
+    PLAN_STEP,
     PLANS_DIRNAME,
     REVIEWS_DIRNAME,
+    TASK_STEPS,
     TEST_RUNS_DIRNAME,
     artifact_dir,
     disposition_name,
@@ -52,7 +54,7 @@ from .protocol import (
     select_task_group,
 )
 from .repositories import find_run_tree
-from .roadmap import Task, find_task, is_tests_roadmap, parse_roadmap
+from .roadmap import Task, find_task, parse_roadmap
 
 RUN_DATA_VERSION = 4
 
@@ -79,8 +81,9 @@ _DROPS_CODE_REVIEWER = (_PLAN_REVIEW, _VERIFY, _IMPLEMENT)
 # an iteration, or the verify that read it failed and waits to run again.
 _IMPLEMENTED_STEP_PREFIXES = ("implemented:", "review_failed:", "test_run_failed:")
 
-# The role of each step, in the spelling the configuration gives it — the
-# names the `roles` object keys take.
+# The role of each step of a script engine's record, in the spelling the
+# configuration gives it — the names the `roles` object keys take. A scenario
+# engine's record names its role itself.
 _ROLE_OF_STEP = {
     "plan": "planner",
     "plan-review": "plan_reviewer",
@@ -213,10 +216,14 @@ def positions_of(project_dir: Path, relpath: str, task: Task, group: TaskGroup |
     record holds the planner; `verify` where the plan exists and the
     attempt has implemented, read from the records alone; `implement` where
     the record holds no planner. A task that is done and a task no attempt
-    has begun list none."""
+    has begun list none. The positions past `start` are the script engine's,
+    read from its own fields: a record that names an engine lists `start`
+    alone."""
     if group is None or task.done:
         return []
     sessions = _read_sessions(group.plan_path)
+    if "engine" in sessions:
+        return [_START]
     positions: list[str] = []
     positions.append(_START)
     plan_exists = group.plan_path.is_file()
@@ -239,17 +246,18 @@ def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, positi
     RunDataRefusal or HaltError, which the dispatch prints as its first line
     on standard error with status 1.
 
-    The order is the record first for every position but `start`, then the
-    artifacts; `start` goes on to the task's iteration refs and the sidecar
-    last. Each step states the end state, so a command repeated after a
-    crash finishes what the crash left: `positions_of` still lists the
+    The exchange files of the task's calls go first under every position.
+    Then the record and the artifacts follow for every position but `start`;
+    `start` removes the artifacts, then the task's iteration refs, and the
+    sidecar last. Each step states the end state, so a command repeated after
+    a crash finishes what the crash left: `positions_of` still lists the
     position until its last step is done."""
     if task is None or position is None:
         raise RunDataRefusal("A task and a position are required: rollback TASK POSITION")
     relpath, roadmap_path = _command_roadmap(project_dir, roadmap)
     listed = parse_roadmap(roadmap_path, keep_after_breakpoint=True)
     addressed = find_task(listed.tasks, task)
-    address = addressed.number if addressed.number is not None else addressed.title
+    address = addressed.address
     if addressed.done:
         raise RunDataRefusal(f"Task '{address}' is done: it takes no position")
     group = locate_task(project_dir, relpath, addressed)
@@ -261,11 +269,16 @@ def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, positi
             f"Position '{position}' is not one task '{address}' can take: "
             + (", ".join(positions) if positions else "none")
         )
+    # The calls go before the record changes: a crash after the removal makes
+    # a pending call go out again, while a record rewritten first would leave
+    # the old call standing at the new position, its answer taken for the new
+    # call's.
+    remove_task(project_dir, group.plan_path, task_call_prefixes(group.plan_path.stem))
     if position == _START:
         _remove_artifacts(project_dir, relpath, group, _START)
-        # The removal's own warning line — a remote that cannot be reached —
-        # goes to standard error for this command, so standard output holds
-        # the one JSON object and nothing else.
+        # The removal's own warning line goes to standard error for this
+        # command, so standard output holds the one JSON object and nothing
+        # else.
         with contextlib.redirect_stdout(sys.stderr):
             remove_iteration_refs(project_dir, find_run_tree(project_dir), group.plan_path)
         _delete_sidecar(group.plan_path)
@@ -305,10 +318,7 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
         raise RunDataRefusal(f"No phase {number} in the roadmap")
     not_done = [entry for entry in under_phase if not entry.done]
     if not_done:
-        addresses = ", ".join(
-            entry.number if entry.number is not None else entry.title
-            for entry in not_done
-        )
+        addresses = ", ".join(entry.address for entry in not_done)
         raise RunDataRefusal(f"Phase {number} holds a task that is not done: {addresses}")
     plans_dir = artifact_dir(project_dir, PLANS_DIRNAME, _artifact_subdir(relpath))
     to_sweep: list[Path] = []
@@ -548,44 +558,27 @@ def _remove_artifacts(project_dir: Path, relpath: str, group: TaskGroup, positio
         group.plan_path.unlink(missing_ok=True)
 
 
-def _verify_listing(relpath: str, seq: str, slug: str) -> tuple[str, str]:
-    """The verify artifacts a run of the roadmap writes for a task — the
-    artifact directory's name and the listing pattern of its files — a review,
-    or a test run where the roadmap is a run's test sibling, the sibling
-    spelling the artifact segment itself derives from: a sweep of one roadmap
-    never removes the verify artifacts of the other kind its segment may
-    hold."""
-    if is_tests_roadmap(relpath):
-        return (TEST_RUNS_DIRNAME, test_run_pattern(seq, slug))
-    return (REVIEWS_DIRNAME, review_pattern(seq, slug))
-
-
 def _sweep_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[Repository, ...]) -> None:
-    """Remove one finished group's run: every plan review, the implementer's
-    answers, the verify artifacts of the roadmap's kind and the disposition
-    record, then the plan, the task's exchange files and its iteration refs —
-    in each repository of `tree`, the run's own tree — whose failures only
-    warn, as they do where a task lands — and the sidecar
-    last, so the group stops existing only once every other step has stated
-    its end state and a sweep repeated after a crash finishes what the crash
-    left. A file that does not exist is not an error."""
+    """Remove one finished group's run: the rounds of every step of the table
+    of a task's steps, reviews and test runs alike whatever the roadmap's name,
+    and the disposition record, then the task's exchange files and its
+    iteration refs — in each repository of `tree`, the run's own tree — whose
+    failures only warn, as they do where a task lands — and the sidecar last,
+    so the group stops existing only once every other step has stated its end
+    state and a sweep repeated after a crash finishes what the crash left. A
+    file that does not exist is not an error."""
     segment = _artifact_subdir(relpath)
     seq, slug = plan_path.stem.split("-", 1)
-    verify_dirname, verify_pattern = _verify_listing(relpath, seq, slug)
     listings: list[tuple[str, str]] = [
-        (PLAN_REVIEWS_DIRNAME, plan_review_pattern(seq, slug)),
-        (REVIEWS_DIRNAME, implementer_answer_pattern(seq, slug)),
-        (verify_dirname, verify_pattern),
-        (DISPOSITIONS_DIRNAME, disposition_name(seq, slug)),
+        (files.dirname, files.pattern(seq, slug)) for files in TASK_STEPS.values()
     ]
+    listings.append((DISPOSITIONS_DIRNAME, disposition_name(seq, slug)))
     for dirname, pattern in listings:
         for path in artifact_dir(project_dir, dirname, segment).glob(pattern):
             path.unlink(missing_ok=True)
-    plan_path.unlink(missing_ok=True)
     remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))
-    # The removal's own warning line — a remote that cannot be reached — goes
-    # to standard error for this command, so standard output holds the one
-    # JSON object and nothing else.
+    # The removal's own warning line goes to standard error for this command,
+    # so standard output holds the one JSON object and nothing else.
     with contextlib.redirect_stdout(sys.stderr):
         remove_iteration_refs(project_dir, tree, plan_path)
     sidecar_path(plan_path).unlink(missing_ok=True)
@@ -619,7 +612,7 @@ def _task_object(project_dir: Path, relpath: str, roadmap: str, task: Task) -> d
         "scope": "task",
         "roadmap": roadmap,
         "task": {
-            "address": task.number if task.number is not None else task.title,
+            "address": task.address,
             "title": task.title,
             "state": _state(task, group, sessions),
         },
@@ -640,7 +633,7 @@ def _listed_tasks(project_dir: Path, relpath: str, tasks: list[Task]) -> list[di
         sessions = _read_sessions(group.plan_path) if group is not None else {}
         _, rounds = _group_rounds(project_dir, relpath, group) if group is not None else ([], [])
         listed.append({
-            "address": task.number if task.number is not None else task.title,
+            "address": task.address,
             "title": task.title,
             "state": _state(task, group, sessions),
             "escalation": _escalation(sessions, rounds),
@@ -662,7 +655,7 @@ def phase_object(project_dir: Path, relpath: str, roadmap: str, phase: int, task
     }
 
 
-def _phase_tasks(project_dir: Path, relpath: str) -> dict[int, list[Task]]:
+def phase_tasks(project_dir: Path, relpath: str) -> dict[int, list[Task]]:
     """The roadmap's tasks grouped by the phase they sit under, the phases in
     the order they first appear; a task under a section that names no phase is
     left out. The roadmap is read with everything past a ``---STOP---``
@@ -673,43 +666,6 @@ def _phase_tasks(project_dir: Path, relpath: str) -> dict[int, list[Task]]:
         if task.phase is not None:
             grouped.setdefault(task.phase, []).append(task)
     return grouped
-
-
-def _undisposed(project_dir: Path, relpath: str, tasks: list[Task]) -> list[str]:
-    """The entry ids of the phase's deferred observations that have no
-    disposition, over the listed tasks of the phase and their observations in
-    `show`'s order."""
-    return [
-        entry["entry"]
-        for listed in _listed_tasks(project_dir, relpath, tasks)
-        for entry in listed["observations"]
-        if entry["disposition"] is None
-    ]
-
-
-def undisposed_entries(project_dir: Path, relpath: str, phase: int) -> list[str]:
-    """The entry ids of the phase's deferred observations that have no
-    disposition, over the listed tasks of the phase and their observations in
-    `show`'s order; empty where the phase has no tasks."""
-    return _undisposed(project_dir, relpath, _phase_tasks(project_dir, relpath).get(phase, []))
-
-
-def owed_phase(project_dir: Path, relpath: str) -> int | None:
-    """The first phase, in the order the phases first appear in the roadmap,
-    that owes a closure, or None where none does.
-
-    A phase owes a closure when every one of its tasks is done and at least
-    one of its deferred observations has no disposition. The roadmap is read
-    with ``keep_after_breakpoint=True``, so a phase half run to a
-    ``---STOP---`` breakpoint, whose later tasks are still open, is not
-    counted as done. A wholly done phase owes a closure whatever its age. A
-    phase with an open task is skipped without its observations being read.
-    A missing roadmap file is the caller's to handle.
-    """
-    for phase, tasks in _phase_tasks(project_dir, relpath).items():
-        if all(task.done for task in tasks) and _undisposed(project_dir, relpath, tasks):
-            return phase
-    return None
 
 
 def _observations(project_dir: Path, segment: str | None, group: TaskGroup | None, rounds: list[tuple[str, int, Path, str]]) -> list[dict]:
@@ -734,15 +690,22 @@ def _observations(project_dir: Path, segment: str | None, group: TaskGroup | Non
     return listed
 
 
+def _stands_escalated(sessions: dict) -> bool:
+    """Whether the record says its task stopped on an escalation: it holds
+    `escalation`, or its step is `escalated`, which stands with no account in
+    some records."""
+    return "escalation" in sessions or sessions.get("step") == "escalated"
+
+
 def _state(task: Task, group: TaskGroup | None, sessions: dict) -> str:
     """Where a task stands: done where its roadmap line is checked, escalated
-    where the selected group's record says so, underway where a group exists,
-    unstarted otherwise."""
+    where the selected group's record holds `escalation` or its step is
+    `escalated`, underway where a group exists, unstarted otherwise."""
     if task.done:
         return "done"
     if group is None:
         return "unstarted"
-    if sessions.get("step") == "escalated":
+    if _stands_escalated(sessions):
         return "escalated"
     return "underway"
 
@@ -757,16 +720,14 @@ def _group_rounds(project_dir: Path, relpath: str, group: TaskGroup) -> tuple[li
     vocabulary's own names."""
     segment = _artifact_subdir(relpath)
     seq, slug = group.seq, group.slug
-    kinds: list[tuple[str, list[tuple[int, Path]]]] = [
-        ("plan", [(1, group.plan_path)] if group.plan_path.is_file() else []),
-        ("plan-review", _rounds(artifact_dir(project_dir, PLAN_REVIEWS_DIRNAME, segment), plan_review_pattern(seq, slug))),
-        ("implement", _rounds(artifact_dir(project_dir, REVIEWS_DIRNAME, segment), implementer_answer_pattern(seq, slug))),
-        ("review", _rounds(artifact_dir(project_dir, REVIEWS_DIRNAME, segment), review_pattern(seq, slug))),
-        ("test-run", _rounds(artifact_dir(project_dir, TEST_RUNS_DIRNAME, segment), test_run_pattern(seq, slug))),
-    ]
     steps: list[dict] = []
     rounds: list[tuple[str, int, Path, str]] = []
-    for name, found in kinds:
+    for name, files in TASK_STEPS.items():
+        if name == PLAN_STEP:
+            # The plan's name carries no round, so it is not listed as the others are.
+            found = [(1, group.plan_path)] if group.plan_path.is_file() else []
+        else:
+            found = _rounds(artifact_dir(project_dir, files.dirname, segment), files.pattern(seq, slug))
         if not found:
             continue
         entries = []
@@ -793,15 +754,19 @@ def _rounds(directory: Path, pattern: str) -> list[tuple[int, Path]]:
 
 
 def _escalation(sessions: dict, rounds: list[tuple[str, int, Path, str]]) -> dict | None:
-    """The escalation the selected group's record names, where the group
-    stopped on one — None everywhere else, older escalating artifacts
-    included.
+    """The escalation the selected group's record names, where the record
+    holds `escalation` or its step is `escalated` — None everywhere else, older
+    escalating artifacts included.
 
     The record holds ``<role>: <excerpt> (<path>)``; the round whose file name
     the path names is the stop, wherever an artifact of an earlier round
     carries the marker as well. Where the record names no path, the first
-    round in run order whose last lines carry the marker is the stop."""
-    if sessions.get("step") != "escalated":
+    round in run order whose last lines carry the marker is the stop.
+
+    Where the record holds `engine`, the role is the one that stands first in
+    ``escalation``, as the scenario names it; otherwise it is the role of the
+    stop's step."""
+    if not _stands_escalated(sessions):
         return None
     named = _recorded_artifact_name(sessions.get("escalation"))
     if named is not None:
@@ -809,7 +774,7 @@ def _escalation(sessions: dict, rounds: list[tuple[str, int, Path, str]]) -> dic
     for name, number, _, text in rounds:
         if _has_escalation(text):
             return {
-                "role": _ROLE_OF_STEP[name],
+                "role": sessions["escalation"].split(":", 1)[0] if "engine" in sessions else _ROLE_OF_STEP[name],
                 "step": name,
                 "round": number,
                 "text": _escalation_section(text),

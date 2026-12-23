@@ -1,8 +1,10 @@
 {
   "roles": {
-    "planner": {"runtime": "claude", "model": "opus", "effort": "high"},
-    "plan-reviewer": {"runtime": "claude", "model": "opus", "effort": "high"},
-    "implementer": {"runtime": "claude", "model": "sonnet", "effort": "high"},
-    "code-reviewer": {"runtime": "claude", "model": "opus", "effort": "high"}
-  }
+    "planner": {"runtime": "claude", "model": "opus", "effort": "high", "session": "scenario"},
+    "plan-reviewer": {"runtime": "claude", "model": "opus", "effort": "high", "session": "attempt"},
+    "implementer": {"runtime": "claude", "model": "sonnet", "effort": "high", "session": "scenario"},
+    "code-reviewer": {"runtime": "claude", "model": "opus", "effort": "high", "session": "scenario"}
+  },
+  "teams": {},
+  "bounds": {"plan-review": 3, "build": 3}
 }

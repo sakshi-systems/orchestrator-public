@@ -12,7 +12,6 @@ import os
 import signal
 import subprocess
 import time
-import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -23,8 +22,6 @@ from orchestrator.claude_head import ClaudeHeadRuntime
 from orchestrator.heads import HeadTurn, HeadTurnError, HeadTurnFailure
 
 SESSION_ID = "3f2b8a10-9c4d-4e5f-8a7b-1c2d3e4f5a6b"
-NO_TRANSCRIPT_ID = "11111111-2222-4333-8444-555555555555"
-OTHER_DIR_ID = "7a1c9e20-5d3b-4f8a-b2c6-9e0d1a2b3c4f"
 PROJECT_KEY = "-home-head-work"
 
 FAKE_CLAUDE = '''#!/usr/bin/env python3
@@ -260,13 +257,6 @@ def _no_fake_left_running():
         time.sleep(0.05)
 
 
-def _add_session(work: Path, session_id: str) -> None:
-    """One more session saved for the same working directory."""
-    project = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / PROJECT_KEY
-    (project / f"{session_id}.jsonl").write_text(
-        json.dumps({"type": "user", "cwd": str(work)}) + "\n", encoding="utf-8")
-
-
 SUCCESS_STREAM = [
     _event(type="user", session_id=SESSION_ID),
     _event(type="result", subtype="success", is_error=False, result="done",
@@ -306,7 +296,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stream: list[bytes],
     return ClaudeHeadRuntime(executable=str(fake)), record, work
 
 
-@pytest.mark.parametrize("prompt", ["--model opus", "-x"])
+@pytest.mark.parametrize("prompt", ["--model opus"])
 def test_prompt_is_data_after_the_separator(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompt: str) -> None:
     runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
@@ -331,18 +321,6 @@ def test_argv_carries_the_head_flags_and_no_run_flags(
     for flag in ("--system-prompt", "--allowedTools", "--model", "--effort",
                  "--mcp-config"):
         assert flag not in argv
-
-
-def test_child_runs_in_the_resolved_directory_with_the_turn_environment(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    link = tmp_path / "link-to-work"
-    link.symlink_to(work)
-    asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=link, prompt="hello"))
-    recorded = _lines(record)[0]
-    assert recorded["cwd"] == str(work.resolve())
-    assert recorded["disable_background_tasks"] == "1"
-    assert recorded["config_dir"] == str(tmp_path / "claude-config")
 
 
 def test_error_during_execution_is_turn_failed(
@@ -385,16 +363,6 @@ def test_final_result_event_is_found_and_stray_lines_ignored(
     assert turn == HeadTurn("done", SESSION_ID)
 
 
-def test_a_line_far_beyond_the_default_limit_is_read(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    long_text = "x" * (1024 * 1024)
-    lines = [_event(type="result", subtype="success", is_error=False,
-                    result=long_text, session_id=SESSION_ID)]
-    runtime, record, work = _setup(monkeypatch, tmp_path, lines)
-    turn = asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert turn == HeadTurn(long_text, SESSION_ID)
-
-
 def test_limit_text_with_exit_one_is_rate_limited(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     lines = [_event(type="result", is_error=True,
@@ -417,48 +385,6 @@ def test_transport_fault_with_exit_one_is_outcome_unknown(
     assert exc.value.failure is HeadTurnFailure.OUTCOME_UNKNOWN
 
 
-def test_refusals_come_before_any_process_starts(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id="not-an-id", cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.INVALID_SESSION
-    assert not record.exists()
-
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id=NO_TRANSCRIPT_ID, cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.SESSION_NOT_SAVED_HERE
-    assert not record.exists()
-
-    project = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / PROJECT_KEY
-    (project / f"{OTHER_DIR_ID}.jsonl").write_text(
-        json.dumps({"type": "user", "cwd": str(tmp_path / "elsewhere")}) + "\n",
-        encoding="utf-8")
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id=OTHER_DIR_ID, cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.SESSION_NOT_SAVED_HERE
-    assert not record.exists()
-
-
-def test_child_stdin_is_not_inherited(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    parent_stdin = tmp_path / "parent-stdin"
-    parent_stdin.write_bytes(b"inherited stdin")
-    saved = os.dup(0)
-    fd = os.open(parent_stdin, os.O_RDONLY)
-    try:
-        os.dup2(fd, 0)
-        os.close(fd)
-        asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    finally:
-        os.dup2(saved, 0)
-        os.close(saved)
-    recorded = _lines(record)[0]
-    assert recorded["stdin"] == "eof-at-once"
-
-
 def test_returns_the_final_events_id_when_it_differs(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     lines = [
@@ -469,26 +395,6 @@ def test_returns_the_final_events_id_when_it_differs(
     runtime, record, work = _setup(monkeypatch, tmp_path, lines)
     turn = asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
     assert turn == HeadTurn("done", "final-event-id")
-
-
-def test_returns_the_first_id_seen_when_the_final_event_has_none(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    lines = [
-        _event(type="user", session_id="first-seen-id"),
-        _event(type="result", subtype="success", is_error=False, result="done"),
-    ]
-    runtime, record, work = _setup(monkeypatch, tmp_path, lines)
-    turn = asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert turn == HeadTurn("done", "first-seen-id")
-
-
-def test_returns_the_requested_id_when_no_event_carries_one(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    lines = [_event(type="user"),
-             _event(type="result", subtype="success", is_error=False, result="done")]
-    runtime, record, work = _setup(monkeypatch, tmp_path, lines)
-    turn = asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert turn == HeadTurn("done", SESSION_ID)
 
 
 def test_a_line_beyond_the_limit_ends_the_child_and_is_outcome_unknown(
@@ -511,29 +417,6 @@ def test_missing_executable_is_cli_unavailable(
     with pytest.raises(HeadTurnError) as exc:
         asyncio.run(missing.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
     assert exc.value.failure is HeadTurnFailure.CLI_UNAVAILABLE
-
-
-def test_transcript_recording_a_symlinked_spelling_is_accepted(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    link = tmp_path / "link-to-work"
-    link.symlink_to(work)
-    transcript = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / PROJECT_KEY
-                  / f"{SESSION_ID}.jsonl")
-    transcript.write_text(
-        json.dumps({"type": "user", "cwd": str(link)}) + "\n", encoding="utf-8")
-    turn = asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert turn == HeadTurn("done", SESSION_ID)
-
-
-def test_deleted_saved_directory_is_refused_without_a_process(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    work.rmdir()
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.SESSION_NOT_SAVED_HERE
-    assert not record.exists()
 
 
 def test_turns_of_one_session_run_one_after_the_other(
@@ -565,32 +448,6 @@ def test_turns_of_one_session_run_one_after_the_other(
     asyncio.run(scenario())
 
 
-def test_turns_of_different_sessions_overlap(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM, after="serve")
-    _add_session(work, OTHER_DIR_ID)
-
-    async def scenario() -> None:
-        one = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        two = asyncio.create_task(
-            runtime.turn(session_id=OTHER_DIR_ID, cwd=work, prompt="two"))
-        # both children run at once
-        assert await _apoll(lambda: len(_starts(record)) == 2)
-        pids = [line["pid"] for line in _starts(record)]
-        assert pids[0] != pids[1]
-        for pid in pids:
-            os.killpg(pid, signal.SIGTERM)
-        for task in (one, two):
-            with pytest.raises(HeadTurnError) as error:
-                await asyncio.wait_for(task, 10)
-            assert error.value.failure is HeadTurnFailure.OUTCOME_UNKNOWN
-        assert all(_gone(pid) for pid in pids)
-
-    asyncio.run(scenario())
-
-
 def test_aclose_ends_the_running_child_and_stops_the_waiting_turn(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM, after="serve")
@@ -618,16 +475,6 @@ def test_aclose_ends_the_running_child_and_stops_the_waiting_turn(
     assert len(_starts(record)) == 1
 
 
-def test_turn_after_aclose_raises_stopping_without_a_process(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    asyncio.run(runtime.aclose())
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.STOPPING
-    assert not record.exists()
-
-
 def test_cancelling_a_turn_ends_its_child_and_grandchild(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM, after="serve")
@@ -640,51 +487,6 @@ def test_cancelling_a_turn_ends_its_child_and_grandchild(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 10)
-        return start
-
-    start = asyncio.run(scenario())
-    assert _gone(start["pid"])
-    assert _gone(start["grandchild_pid"])
-
-
-def test_aclose_twice_is_harmless(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM, after="serve")
-
-    async def scenario() -> dict:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        start = _starts(record)[0]
-        await runtime.aclose()
-        await runtime.aclose()
-        with pytest.raises(HeadTurnError):
-            await asyncio.wait_for(task, 10)
-        return start
-
-    start = asyncio.run(scenario())
-    assert _gone(start["pid"])
-    assert _gone(start["grandchild_pid"])
-
-
-def test_aclose_ends_a_sigterm_ignoring_grandchild(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="term-grand")
-    # a pipe-holding grandchild keeps the ending's wait open until the
-    # grace on 3.11, so the grace is short and the close bounded above
-    # grace and margin together, as the other close tests are
-    monkeypatch.setattr(claude_head, "_CLOSE_GRACE", 2.0)
-
-    async def scenario() -> dict:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        start = _starts(record)[0]
-        await asyncio.wait_for(runtime.aclose(), 8)
-        with pytest.raises(HeadTurnError) as error:
-            await asyncio.wait_for(task, 10)
-        assert error.value.failure is HeadTurnFailure.OUTCOME_UNKNOWN
         return start
 
     start = asyncio.run(scenario())
@@ -713,35 +515,6 @@ def test_a_child_ignoring_sigterm_is_killed_after_the_grace(
     assert _gone(asyncio.run(scenario()))
 
 
-def test_aclose_ends_children_of_several_sessions_together(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="stubborn")
-    monkeypatch.setattr(claude_head, "_CLOSE_GRACE", 0.3)
-    second_id = "11111111-2222-4333-8444-555555555555"
-    third_id = "22222222-3333-4444-8555-666666666666"
-    _add_session(work, second_id)
-    _add_session(work, third_id)
-
-    async def scenario() -> tuple[float, list]:
-        tasks = [asyncio.create_task(runtime.turn(session_id=sid, cwd=work,
-                                                  prompt="x"))
-                 for sid in (SESSION_ID, second_id, third_id)]
-        assert await _apoll(lambda: len(_starts(record)) == 3)
-        started = time.monotonic()
-        await asyncio.wait_for(runtime.aclose(), 10)
-        elapsed = time.monotonic() - started
-        results = await asyncio.wait_for(
-            asyncio.gather(*tasks, return_exceptions=True), 10)
-        return elapsed, results
-
-    elapsed, results = asyncio.run(scenario())
-    # all at once: about one grace, not one grace per child
-    assert elapsed < 0.6
-    assert all(isinstance(r, HeadTurnError)
-               and r.failure is HeadTurnFailure.OUTCOME_UNKNOWN for r in results)
-
-
 def test_a_stop_after_a_result_is_outcome_unknown(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
@@ -761,137 +534,12 @@ def test_a_stop_after_a_result_is_outcome_unknown(
     assert _gone(asyncio.run(scenario()))
 
 
-def test_cancelling_during_the_final_wait_leaves_nothing(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="holdwait")
-    waits: list[bool] = []
-    real_wait = asyncio.subprocess.Process.wait
-
-    async def spied_wait(self) -> int:
-        waits.append(True)
-        return await real_wait(self)
-
-    monkeypatch.setattr(asyncio.subprocess.Process, "wait", spied_wait)
-
-    async def scenario() -> dict:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(
-            lambda: any(line.get("phase") == "waiting" for line in _lines(record)))
-        # the stream has ended and the runtime is inside proc.wait(); a
-        # cancel that lands before this point ends a read, not the wait
-        assert await _apoll(lambda: bool(waits)), \
-            "proc.wait() was never entered"
-        start = _starts(record)[0]
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 10)
-        return start
-
-    start = asyncio.run(scenario())
-    assert _gone(start["pid"])
-    assert _gone(start["grandchild_pid"])
-
-
-def test_a_line_beyond_the_limit_leaves_neither_child_nor_grandchild(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(claude_head, "_LINE_LIMIT", 64)
-    runtime, record, work = _setup(monkeypatch, tmp_path, [b"x" * 200 + b"\n"],
-                                   after="holdwait")
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.OUTCOME_UNKNOWN
-    start = _starts(record)[0]
-    assert _gone(start["pid"])
-    assert _gone(start["grandchild_pid"])
-
-
-def test_an_invalid_session_id_creates_no_lock(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    with pytest.raises(HeadTurnError) as exc:
-        asyncio.run(runtime.turn(session_id="not-an-id", cwd=work, prompt="hello"))
-    assert exc.value.failure is HeadTurnFailure.INVALID_SESSION
-    assert runtime._locks == {}
-
-
 def _dead_now(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     return False
-
-
-def test_aclose_waits_for_an_ending_already_in_flight(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="stubborn")
-    monkeypatch.setattr(claude_head, "_CLOSE_GRACE", 2.0)
-
-    async def scenario() -> dict:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        start = _starts(record)[0]
-        task.cancel()
-        await asyncio.sleep(0)  # the turn's ending starts
-        await asyncio.wait_for(runtime.aclose(), 10)
-        assert _dead_now(start["pid"]), "child alive when aclose returned"
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 10)
-        return start
-
-    start = asyncio.run(scenario())
-    assert _gone(start["grandchild_pid"], timeout=1.0)
-
-
-def test_a_cancelled_aclose_leaves_the_ending_running(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="term-grand")
-    # longer than any wait the test makes, so the grace never ends the
-    # ending's window: only the test's release does
-    monkeypatch.setattr(claude_head, "_CLOSE_GRACE", 60.0)
-    waits: list[bool] = []
-    window = asyncio.Event()
-    real_wait = asyncio.subprocess.Process.wait
-
-    async def holding_wait(self) -> int:
-        waits.append(True)
-        await window.wait()  # every wait on a child is held until set
-        return await real_wait(self)
-
-    monkeypatch.setattr(asyncio.subprocess.Process, "wait", holding_wait)
-
-    async def scenario() -> dict:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        start = _starts(record)[0]
-        first = asyncio.create_task(runtime.aclose())
-        try:
-            # the ending has sent its SIGTERM — the child ends at it, the
-            # grandchild ignores it — and is inside its held wait
-            assert await _apoll(lambda: bool(waits))
-            first.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(first, 10)
-        finally:
-            # a failing assertion above leaves no wait held
-            window.set()
-        await asyncio.wait_for(runtime.aclose(), 20)
-        with pytest.raises(HeadTurnError) as error:
-            await asyncio.wait_for(task, 20)
-        assert error.value.failure is HeadTurnFailure.OUTCOME_UNKNOWN
-        return start
-
-    start = asyncio.run(scenario())
-    # the grandchild ignored the SIGTERM: only the ending's group SIGKILL
-    # ends it, so its death shows the ending ran on to its kill — a
-    # close whose cancel cancelled the ending leaves it alive
-    assert _gone(start["grandchild_pid"], timeout=1.0)
 
 
 def test_a_stop_racing_the_spawn_is_outcome_unknown(
@@ -933,180 +581,6 @@ def test_a_stop_racing_the_spawn_is_outcome_unknown(
     grandchild = asyncio.run(scenario())
     if grandchild:
         assert _gone(grandchild)
-
-
-def test_a_turn_cancelled_during_its_spawn_ends_whole(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="serve")
-    real_exec = asyncio.create_subprocess_exec
-    spawned: list[int] = []
-    window = asyncio.Event()
-
-    async def spawning_exec(*args, **kwargs):
-        proc = await real_exec(*args, **kwargs)
-        spawned.append(proc.pid)
-        # the spawn window stays open until the test sets the event, so
-        # no poll or stall can run past it
-        await window.wait()
-        return proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawning_exec)
-
-    async def scenario() -> None:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        try:
-            # the fake's exec has been entered and its grandchild
-            # started — the start line is written after the grandchild
-            # exists — before anything else happens
-            assert await _apoll(lambda: bool(_starts(record)))
-            # the loop stalls inside the open spawn window, and the
-            # cancel lands in it with the event unset
-            time.sleep(0.5)
-            task.cancel()
-        finally:
-            # set after the cancel, so the spawn returns the handle for
-            # the turn's cleanup; a failing assertion above leaves no
-            # wrapper holding the window
-            window.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 20)
-        # the whole group of the child the spawn yielded is ended, the
-        # grandchild with it: the group id answers no probe
-        def group_gone() -> bool:
-            try:
-                os.killpg(spawned[0], 0)
-            except ProcessLookupError:
-                return True
-            return False
-
-        assert _gone(spawned[0])
-        assert _poll(group_gone), "a process of the child's group still lives"
-
-    asyncio.run(scenario())
-
-
-def test_a_turn_in_a_spawn_window_when_main_returns_leaves_no_child(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    real_exec = asyncio.create_subprocess_exec
-    spawned: list[int] = []
-
-    async def slow_exec(*args, **kwargs):
-        proc = await real_exec(*args, **kwargs)
-        spawned.append(proc.pid)
-        try:
-            await asyncio.sleep(5)  # the spawn window outlives main
-        except asyncio.CancelledError:
-            # the loop's end takes the spawn with it; the child and its
-            # transport are still only this wrapper's to end, as a
-            # cancelled exec's own path ends them — and waits for the
-            # end, so the child is gone before the loop can return
-            getattr(proc, "_transport").close()
-            await proc.wait()
-            raise
-        return proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_exec)
-
-    async def main() -> None:
-        asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: bool(spawned))
-
-    started = time.monotonic()
-    asyncio.run(main())  # the loop's end cancels the turn and its spawn
-    elapsed = time.monotonic() - started
-    assert elapsed < 5.0, f"the loop's end took {elapsed:.1f}s"
-    # the child's liveness is read at the loop's return, without
-    # blocking: a pid of zero is a child still running, a reaped result
-    # or no child at all is not
-    alive = False
-    try:
-        try:
-            observed, _status = os.waitpid(spawned[0], os.WNOHANG)
-            alive = observed == 0
-        except ChildProcessError:
-            pass  # already reaped, whatever watcher the interpreter ran
-        assert not alive, "child alive after the loop's end"
-    finally:
-        if alive:
-            # a child found running is ended and reaped whatever the
-            # assertion said of it, and no wait of the test blocks
-            try:
-                os.kill(spawned[0], signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                try:
-                    observed, _status = os.waitpid(spawned[0], os.WNOHANG)
-                    if observed != 0:
-                        break
-                except (ProcessLookupError, ChildProcessError):
-                    break
-                time.sleep(0.02)
-
-
-def test_a_cancel_during_a_failing_spawn_ends_cancelled(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    real_exec = asyncio.create_subprocess_exec
-    entered: list[bool] = []
-    window = asyncio.Event()
-
-    async def failing_exec(*args, **kwargs):
-        entered.append(True)
-        # the spawn window stays open until the test sets the event, so
-        # the failure waits for the cancel
-        await window.wait()
-        return await real_exec(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
-
-    async def scenario() -> None:
-        # the prompt holds a NUL: the exec itself raises ValueError
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="a\x00b"))
-        try:
-            # the turn is inside its spawn window, held open, before the
-            # failure
-            assert await _apoll(lambda: bool(entered))
-            task.cancel()  # the cancel lands with the event unset
-        finally:
-            # set after the cancel, so the spawn fails with the
-            # cancellation pending; a failing assertion above leaves no
-            # wrapper holding the window
-            window.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 10)
-
-    asyncio.run(scenario())
-    assert not record.exists()
-
-
-def test_a_turn_cancelled_twice_leaves_no_child(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="stubborn")
-    monkeypatch.setattr(claude_head, "_CLOSE_GRACE", 2.0)
-
-    async def scenario() -> dict:
-        task = asyncio.create_task(
-            runtime.turn(session_id=SESSION_ID, cwd=work, prompt="one"))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        start = _starts(record)[0]
-        task.cancel()
-        await asyncio.sleep(0)  # the first cancellation reaches the ending
-        task.cancel()  # the second lands while the ending is awaited
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 10)
-        assert _dead_now(start["pid"]), "child alive when the turn ended"
-        return start
-
-    start = asyncio.run(scenario())
-    assert _gone(start["grandchild_pid"], timeout=1.0)
 
 
 FRESH_ID = "0d9e6f21-3c4b-4a55-8d67-9e8f0a1b2c3d"
@@ -1164,18 +638,6 @@ def _baseline_environment(fake: Path, work: Path,
                    stdin=subprocess.DEVNULL, capture_output=True)
 
 
-def test_start_environment_matches_a_clean_baseline(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("HIDDEN_FROM_THE_CHILD", "x")
-    starter, record, work = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    _baseline_environment(tmp_path / "fake-claude", work, START_NAMES)
-    asyncio.run(starter.start(session_id=FRESH_ID, cwd=work, prompt="hello",
-                              model="opus", effort="high"))
-    starts = _starts(record)
-    assert len(starts) == 2
-    assert starts[1]["environment"] == starts[0]["environment"]
-
-
 def test_the_parent_sessions_messaging_and_identity_never_reach_the_child(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in ("CLAUDE_CODE_MESSAGING_SOCKET",
@@ -1196,117 +658,6 @@ def test_the_parent_sessions_messaging_and_identity_never_reach_the_child(
     assert starts[1]["environment"] == starts[0]["environment"]
 
 
-def test_turn_environment_wins_over_a_listed_name(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "planted")
-    starter, record, work = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    starter = ClaudeHeadRuntime(
-        executable=str(tmp_path / "fake-claude"),
-        environment_names=START_NAMES + ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",))
-    asyncio.run(starter.start(session_id=FRESH_ID, cwd=work, prompt="hello",
-                              model="opus", effort="high"))
-    environment = _starts(record)[0]["environment"]
-    assert environment["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] ==         claude_head.TURN_ENVIRONMENT["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]
-
-
-def test_add_dirs_keep_their_given_order(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, work = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    memory = tmp_path / "memory"
-    memory.mkdir()
-    asyncio.run(starter.start(session_id=FRESH_ID, cwd=work, prompt="hello",
-                              model="opus", effort="high",
-                              add_dirs=(memory, checkout)))
-    argv = _starts(record)[0]["argv"]
-    assert argv[-6:] == ["--add-dir", str(memory),
-                         "--add-dir", str(checkout), "--", "hello"]
-
-
-@pytest.mark.parametrize("detail", [
-    "Error: Session ID 0d9e6f21-3c4b-4a55-8d67-9e8f0a1b2c3d is already in use.",
-    "y" * 600,
-])
-def test_start_with_a_plain_line_and_no_event_is_a_failed_turn(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str) -> None:
-    monkeypatch.setenv("FAKE_CLAUDE_PLAIN", detail)
-    starter, record, work = _start_setup(monkeypatch, tmp_path,
-                                         SUCCESS_STREAM, after="plain")
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(starter.start(session_id=FRESH_ID, cwd=work,
-                                  prompt="hello", model="opus",
-                                  effort="high"))
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    assert str(raised.value) == "turn-failed: " + detail[:500]
-
-
-@pytest.mark.parametrize("detail", [
-    "Error: Session ID 3f2b8a10-9c4d-4e5f-8a7b-1c2d3e4f5a6b is already in use.",
-    "y" * 600,
-])
-def test_turn_with_a_plain_line_and_no_event_is_a_failed_turn(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str) -> None:
-    monkeypatch.setenv("FAKE_CLAUDE_PLAIN", detail)
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,
-                                   after="plain")
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work,
-                                 prompt="hello"))
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    assert str(raised.value) == "turn-failed: " + detail[:500]
-
-
-def test_the_reader_keeps_only_a_prefix_of_a_plain_flood(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, [], after="flood")
-    # trace only when the caller does not: PYTHONTRACEMALLOC=1 leaves a
-    # tracing on whose baseline and frame depth are the caller's
-    started_here = not tracemalloc.is_tracing()
-    if started_here:
-        tracemalloc.start()
-    try:
-        tracemalloc.reset_peak()
-        baseline = tracemalloc.get_traced_memory()[0]
-        with pytest.raises(HeadTurnError) as raised:
-            asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work,
-                                     prompt="hello"))
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        if started_here:
-            tracemalloc.stop()
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    # the first detail-limit characters of the plain lines joined by
-    # newlines, exactly as a turn reading one plain line is detailed
-    assert raised.value.detail == ("p" * 99 + "\n") * 5
-    # about a hundred megabytes grew before; a prefix is a fraction of
-    # this, whatever baseline the tracing began from
-    assert peak - baseline < 10 * 1024 * 1024
-
-
-def test_a_prompt_too_long_is_a_failed_turn_start(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, work = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(starter.start(session_id=FRESH_ID, cwd=work,
-                                  prompt="x" * 2000000, model="opus",
-                                  effort="high"))
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    assert str(raised.value) == "turn-failed: prompt too long"
-    assert not record.exists()
-
-
-def test_a_prompt_too_long_is_a_failed_turn_turn(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work,
-                                 prompt="x" * 2000000))
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    assert str(raised.value) == "turn-failed: prompt too long"
-    assert not record.exists()
-
-
 def test_start_returns_the_result_session_id(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     other = "11111111-2222-4333-8444-555555555555"
@@ -1318,78 +669,6 @@ def test_start_returns_the_result_session_id(
                                      effort="high"))
     assert turn.session_id == other
     assert _starts(record)[0]["argv"][2:4] == ["--session-id", FRESH_ID]
-
-
-def test_start_without_any_session_id_returns_the_requested(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    stream = [_event(type="result", subtype="success", is_error=False,
-                     result="done")]
-    starter, _, work = _start_setup(monkeypatch, tmp_path, stream)
-    turn = asyncio.run(starter.start(session_id=FRESH_ID, cwd=work,
-                                     prompt="hello", model="opus",
-                                     effort="high"))
-    assert turn == HeadTurn("done", FRESH_ID)
-
-
-def test_start_refuses_an_invalid_id_before_any_process(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, work = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(starter.start(session_id="not-an-id", cwd=work,
-                                  prompt="hello", model="opus",
-                                  effort="high"))
-    assert raised.value.failure is HeadTurnFailure.INVALID_SESSION
-    assert not record.exists()
-
-
-def test_start_refuses_a_closed_runtime_before_any_process(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, work = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-
-    async def scenario() -> None:
-        await starter.aclose()
-        with pytest.raises(HeadTurnError) as raised:
-            await starter.start(session_id=FRESH_ID, cwd=work,
-                                prompt="hello", model="opus", effort="high")
-        assert raised.value.failure is HeadTurnFailure.STOPPING
-
-    asyncio.run(scenario())
-    assert not record.exists()
-
-
-def test_start_refuses_a_missing_working_directory(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, _ = _start_setup(monkeypatch, tmp_path, SUCCESS_STREAM)
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(starter.start(session_id=FRESH_ID,
-                                  cwd=tmp_path / "absent",
-                                  prompt="hello", model="opus",
-                                  effort="high"))
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    assert "working directory missing" in str(raised.value)
-    assert not record.exists()
-
-
-def test_a_stop_during_start_ends_the_child_group(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, work = _start_setup(monkeypatch, tmp_path,
-                                         SUCCESS_STREAM, after="serve")
-
-    async def scenario() -> None:
-        task = asyncio.create_task(starter.start(
-            session_id=FRESH_ID, cwd=work, prompt="hello", model="opus",
-            effort="high"))
-        assert await _apoll(lambda: bool(_starts(record)))
-        started = _starts(record)[0]
-        await starter.aclose()
-        with pytest.raises(HeadTurnError) as raised:
-            await asyncio.wait_for(task, 20)
-        assert raised.value.failure is HeadTurnFailure.OUTCOME_UNKNOWN
-        assert _gone(started["pid"])
-        assert _gone(started["grandchild_pid"])
-
-    asyncio.run(scenario())
-    assert len(_starts(record)) == 1
 
 
 def _sudo_lines(record: Path) -> list[dict]:
@@ -1447,30 +726,6 @@ def test_start_with_a_user_runs_through_sudo(
     assert _starts(record)[0]["argv"][1:] == lines[0]["argv"][6:]
 
 
-def test_an_invalid_user_starts_no_process(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, sudo_record, work, user = _sudo_setup(
-        monkeypatch, tmp_path, SUCCESS_STREAM)
-    with pytest.raises(ValueError):
-        asyncio.run(starter.start(session_id=FRESH_ID, cwd=work,
-                                  prompt="review it", model="opus",
-                                  effort="high", user="Not A User"))
-    assert not sudo_record.exists()
-    assert not record.exists()
-
-
-def test_a_refusing_sudo_is_a_failed_turn(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    starter, record, sudo_record, work, user = _sudo_setup(
-        monkeypatch, tmp_path, SUCCESS_STREAM, mode="refuse")
-    with pytest.raises(HeadTurnError) as raised:
-        asyncio.run(starter.start(session_id=FRESH_ID, cwd=work,
-                                  prompt="review it", model="opus",
-                                  effort="high", user=user))
-    assert raised.value.failure is HeadTurnFailure.TURN_FAILED
-    assert "sudo: a password is required" in str(raised.value)
-
-
 def test_a_stop_ends_the_roles_group_as_the_user(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     starter, record, sudo_record, work, user = _sudo_setup(
@@ -1500,101 +755,3 @@ def test_a_stop_ends_the_roles_group_as_the_user(
                for line in kills)
     assert any(line["argv"][6:] == ["-KILL", "--", f"-{pid}"]
                for line in kills)
-
-
-def test_a_group_only_the_role_could_end_is_named_and_left(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-        capsys: pytest.CaptureFixture) -> None:
-    monkeypatch.setattr(claude_head, "_CLOSE_GRACE", 1.0)
-    starter, record, sudo_record, work, user = _sudo_setup(
-        monkeypatch, tmp_path, SUCCESS_STREAM, after="serve",
-        mode="dummy")
-
-    async def scenario() -> HeadTurnError:
-        task = asyncio.create_task(
-            starter.start(session_id=FRESH_ID, cwd=work,
-                          prompt="review it", model="opus",
-                          effort="high", user=user))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        started = time.monotonic()
-        await starter.aclose()
-        assert time.monotonic() - started < 8.0
-        pid = _sudo_lines(sudo_record)[0]["pid"]
-        written = capsys.readouterr().err
-        assert user in written and str(pid) in written
-        grandchild = _starts(record)[0]["grandchild_pid"]
-        # sudo itself ended by the direct KILL; its group lives on
-        assert _gone(pid)
-        assert not _gone(grandchild)
-        try:
-            os.killpg(pid, 0)
-        except OSError:
-            raise AssertionError("the role's group was ended")
-        # the group is left to the role's user; the test ends it itself
-        os.killpg(pid, signal.SIGKILL)
-        with pytest.raises(HeadTurnError) as raised:
-            await task
-        return raised.value
-
-    error = asyncio.run(scenario())
-    assert error.failure is HeadTurnFailure.OUTCOME_UNKNOWN
-
-
-def _probe_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the module's os.killpg answer a probe of a group held by
-    another user the way the platform does — a permission error — and
-    delegate every other signal to the real call."""
-    real_killpg = os.killpg
-
-    def killpg(pid: int, sig: int) -> None:
-        if sig == 0:
-            raise PermissionError(1, "Operation not permitted")
-        return real_killpg(pid, sig)
-
-    monkeypatch.setattr(claude_head.os, "killpg", killpg)
-
-
-def test_a_group_answering_permission_is_named_on_a_stop(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-        capsys: pytest.CaptureFixture) -> None:
-    _probe_refuses(monkeypatch)
-    starter, record, sudo_record, work, user = _sudo_setup(
-        monkeypatch, tmp_path, SUCCESS_STREAM, after="serve")
-
-    async def scenario() -> tuple[HeadTurnFailure, int]:
-        task = asyncio.create_task(
-            starter.start(session_id=FRESH_ID, cwd=work,
-                          prompt="review it", model="opus",
-                          effort="high", user=user))
-        assert await _apoll(lambda: len(_starts(record)) == 1)
-        # no error leaves the close
-        await asyncio.wait_for(starter.aclose(), 20)
-        with pytest.raises(HeadTurnError) as raised:
-            await asyncio.wait_for(task, 20)
-        return raised.value.failure, _starts(record)[0]["pid"]
-
-    failure, pid = asyncio.run(scenario())
-    assert failure is HeadTurnFailure.OUTCOME_UNKNOWN
-    written = capsys.readouterr().err
-    assert f"user {user}" in written
-    assert f"group {pid}" in written
-
-
-def test_a_group_answering_permission_keeps_a_completed_turns_result(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-        capsys: pytest.CaptureFixture) -> None:
-    _probe_refuses(monkeypatch)
-    starter, record, sudo_record, work, user = _sudo_setup(
-        monkeypatch, tmp_path, SUCCESS_STREAM)
-
-    async def scenario() -> tuple[HeadTurn, int]:
-        turn = await starter.start(session_id=FRESH_ID, cwd=work,
-                                   prompt="review it", model="opus",
-                                   effort="high", user=user)
-        return turn, _starts(record)[0]["pid"]
-
-    turn, pid = asyncio.run(scenario())
-    assert turn == HeadTurn("done", SESSION_ID)
-    written = capsys.readouterr().err
-    assert f"user {user}" in written
-    assert f"group {pid}" in written

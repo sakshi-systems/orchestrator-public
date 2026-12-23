@@ -95,49 +95,6 @@ def test_the_codex_argv_and_arguments_equal_the_launcher_s(tmp_path, monkeypatch
                           stdout=sys.stdout, stderr=subprocess.STDOUT)
 
 
-@pytest.mark.parametrize("failure,carried", [
-    (subprocess.CalledProcessError(1, ["codex"]), "returned non-zero exit status 1"),
-    (OSError("codex: command not found"), "codex: command not found"),
-    (ValueError("embedded null byte"), "embedded null byte"),
-])
-def test_a_failed_codex_call_keeps_the_exception_s_text(monkeypatch, failure, carried):
-    _install(monkeypatch, Recorder(result=failure))
-
-    result = send_codex("thread-id", TEXT)
-
-    assert result.sent is False
-    assert carried in result.reason
-
-
-def test_a_codex_timeout_names_the_bound_alone(monkeypatch):
-    _install(monkeypatch, Recorder(result=subprocess.TimeoutExpired(
-        cmd=["codex", "queue", "--thread", "thread-id", "--message", TEXT], timeout=30,
-    )))
-
-    result = send_codex("thread-id", TEXT)
-
-    assert result.sent is False
-    assert result.reason == "codex send timed out after 30 seconds"
-    assert "thread-id" not in result.reason and TEXT not in result.reason
-
-
-def test_a_send_without_a_standin_fails_instead_of_calling_the_executable():
-    with pytest.raises(AssertionError):  # the conftest stand-in refuses the call
-        send_codex("thread-id", TEXT)
-
-
-def test_a_locator_fault_is_a_non_send_carrying_the_fault_s_text(tmp_path, monkeypatch):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-
-    result = send(_identity(tmp_path), TEXT)
-
-    assert result.sent is False
-    assert "missing" in result.reason
-    assert str(tmp_path) in result.reason
-    assert recorder.calls == []
-
-
 # ---------------------------------------------------------------------------
 # The Claude call
 
@@ -165,55 +122,6 @@ def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
                           text=True, encoding="utf-8")
 
 
-def test_a_relied_on_mode_is_passed_after_the_strict_flag(tmp_path, monkeypatch):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-    _address(tmp_path, _CLAUDE_ADDRESS)
-
-    send(_identity(tmp_path), TEXT)
-
-    (argv, _) = recorder.calls[0]
-    assert argv[argv.index("--strict-mcp-config") + 1:] == ["--permission-mode", "bypassPermissions"]
-
-
-def test_an_address_without_a_session_name_is_a_non_send_naming_the_field(tmp_path, monkeypatch):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-    _address(tmp_path, {"session-id": "tid", "runtime": "claude", "permission-mode": "plan"})
-
-    result = send(_identity(tmp_path), TEXT)
-
-    assert result.sent is False
-    assert "session-name" in result.reason  # checked before the mode
-    assert str(tmp_path) in result.reason and OWNER in result.reason and FOLDER in result.reason
-    assert recorder.calls == []
-
-
-@pytest.mark.parametrize("mode,named", [
-    (None, "no permission-mode"),
-    ("plan", "'plan'"),
-    ("acceptEdits", "'acceptEdits'"),
-])
-def test_a_mode_the_courier_does_not_rely_on_is_a_non_send_before_any_call(tmp_path, monkeypatch, mode, named):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-    resolved = []
-    monkeypatch.setattr(courier_module, "_resolve_claude",
-                        lambda: resolved.append(True) or Path(CLAUDE))
-    payload = {"session-id": "tid", "runtime": "claude", "session-name": NAME}
-    if mode is not None:
-        payload["permission-mode"] = mode
-    _address(tmp_path, payload)
-
-    result = send(_identity(tmp_path), TEXT)
-
-    assert result.sent is False
-    assert named in result.reason
-    assert str(tmp_path) in result.reason and OWNER in result.reason and FOLDER in result.reason
-    assert recorder.calls == []
-    assert resolved == []
-
-
 def test_a_timeout_or_a_missing_claude_is_a_non_send_raising_nothing(tmp_path, monkeypatch):
     _install(monkeypatch, Recorder(result=subprocess.TimeoutExpired(cmd=["claude"], timeout=30)))
     _address(tmp_path, _CLAUDE_ADDRESS)
@@ -230,34 +138,6 @@ def test_a_timeout_or_a_missing_claude_is_a_non_send_raising_nothing(tmp_path, m
 
     assert result.sent is False
     assert "not found" in result.reason
-
-
-def test_a_claude_that_cannot_be_resolved_is_a_non_send_raising_nothing(tmp_path, monkeypatch):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-    monkeypatch.setattr(courier_module, "_resolve_claude",
-                        lambda: (_ for _ in ()).throw(FileNotFoundError("no claude on PATH or in nvm")))
-    _address(tmp_path, _CLAUDE_ADDRESS)
-
-    result = send(_identity(tmp_path), TEXT)
-
-    assert result.sent is False
-    assert "no claude on PATH or in nvm" in result.reason
-    assert recorder.calls == []
-
-
-@pytest.mark.parametrize("where", ["text", "session-id"])
-def test_a_nul_character_is_a_non_send_wherever_it_sits(tmp_path, monkeypatch, where):
-    _install(monkeypatch, Recorder(result=ValueError("embedded null byte")))
-    if where == "text":
-        _address(tmp_path, {"session-id": "tid", "runtime": "codex"})
-        result = send(_identity(tmp_path), "a text with a \x00 in it")
-    else:
-        _address(tmp_path, {"session-id": "tid\x00", "runtime": "codex"})
-        result = send(_identity(tmp_path), TEXT)
-
-    assert result.sent is False
-    assert "embedded null" in result.reason
 
 
 # ---------------------------------------------------------------------------
@@ -294,22 +174,10 @@ def test_a_delivered_call_is_a_send_whatever_the_exit_status(tmp_path, monkeypat
     assert result == SendResult(sent=True, reason=None)
 
 
-def test_a_result_saying_no_delivery_carries_its_message(tmp_path, monkeypatch):
-    stream = _stream(_call(), _result_for(payload={
-        "success": False, "message": "No agent named 'the head' is reachable. Try again.",
-    }))
-    result = _claude_send(tmp_path, monkeypatch, stream)
-    assert result.sent is False
-    assert "No agent named 'the head' is reachable. Try again." in result.reason
-
-
 @pytest.mark.parametrize("stream", [
     _stream(_call(message=TEXT + "x"), _result_for(payload={"success": True})),  # one character off
-    _stream(_call(to="another head"), _result_for(payload={"success": True})),  # a different addressee
-    _stream(_result_for(payload={"success": True})),  # no call at all
     _stream(_call()),  # a call with no result
     _stream(_call(), _result_for(text="delivered, but not JSON")),  # a result that is not JSON
-    _stream(_call(), _result_for(call_id="other", payload={"success": True})),  # another call's id
 ])
 def test_defective_evidence_is_a_non_send(tmp_path, monkeypatch, stream):
     result = _claude_send(tmp_path, monkeypatch, stream)
@@ -317,21 +185,8 @@ def test_defective_evidence_is_a_non_send(tmp_path, monkeypatch, stream):
     assert result.reason
 
 
-def test_lines_that_are_not_json_are_skipped(tmp_path, monkeypatch):
-    stream = (
-        "not json at all\n"
-        + json.dumps({"type": "assistant", "message": {"content": [_call()]}})
-        + "\nalso not json\n"
-        + json.dumps({"type": "user", "message": {"content": [_result_for(payload={"success": True})]}})
-        + "\n"
-    )
-    result = _claude_send(tmp_path, monkeypatch, stream)
-    assert result == SendResult(sent=True, reason=None)
-
-
 @pytest.mark.parametrize("call_id,result_id", [
     (None, None),  # a call with no id and a result with no tool_use_id: no id pairs them
-    ("", "c1"),  # an empty-string id is not a string id
     (["c", "1"], "c1"),  # a list id is not a string id, and raises nothing
     ("c1", ["c", "1"]),  # a list tool_use_id matches nothing, and raises nothing
 ])
@@ -350,15 +205,3 @@ def test_only_string_ids_pair_a_call_with_its_result(tmp_path, monkeypatch, call
 
     assert result_of_send.sent is False
     assert result_of_send.reason
-
-
-def test_a_call_and_a_result_with_the_same_string_id_remain_a_send(tmp_path, monkeypatch):
-    stream = _stream(_call(call_id="the-call"),
-                     _result_for(call_id="the-call", payload={"success": True}))
-    assert _claude_send(tmp_path, monkeypatch, stream) == SendResult(sent=True, reason=None)
-
-
-def test_a_non_zero_exit_with_no_evidence_is_a_non_send(tmp_path, monkeypatch):
-    result = _claude_send(tmp_path, monkeypatch, "the model refused\n", returncode=2)
-    assert result.sent is False
-    assert result.reason

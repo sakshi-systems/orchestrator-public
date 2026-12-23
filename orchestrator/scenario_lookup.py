@@ -8,34 +8,47 @@ component, or that matches no file, is refused through ScenarioRefusal. The
 declares. The behaviour is docs/scenario-engine/scenario-engine.md; the values
 live in docs/scenario-engine/reference.md.
 
-The closure template is found the same way, the project's own copy in
+A template is found the same way, by its name, the project's own copy in
 `.ai-factory/scenarios/templates/` before the shipped one, and filled over the
-closed set of placeholders, each value quoted for the shell except `peer`; a
-missing file and a placeholder outside the set
-are refused through ScenarioRefusal. One function checks the template, used
-both at a run's start and at the fill. The set and its values are
-docs/scenario-engine/reference.md#templates-and-placeholders. The
-placeholder grammar and the engine's own names live here, and the scenario
-loader reads them from here.
+closed set of placeholders its caller holds, each value quoted for the shell
+except the prose one, `team`; a name that is not a single path
+component, a missing file and a placeholder outside the set are refused through
+ScenarioRefusal. One function checks a template, used both at a run's start and
+at the fill. The sets and their values are
+docs/scenario-engine/reference.md#templates-and-placeholders. The placeholder
+grammar and the engine's own names, which neither a declared argument nor a
+step's `name` may take, live here, and the scenario loader reads them from here.
+
+A text a step names is found by its name too: the project's
+`.ai-factory/scenarios/texts/<name>.md`, then the shipped prompt of that name,
+then `<name>/SKILL.md` in the skills folder. It is what the file holds without a
+leading frontmatter block, of which nothing is read. It is no template: nothing
+in it is filled and no placeholder in it is checked. A name that is not a single
+path component, a name no place holds and a file that cannot be read are refused
+through ScenarioRefusal.
 """
 
 from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import ScenarioRefusal
-from .locator import is_single_component
+from .instructions import SHARED_PROMPTS_DIR
+from .locator import HeadIdentity, is_single_component
 
 SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 TEMPLATES_DIR = SCENARIOS_DIR / "templates"
 
-PLACEHOLDERS = ("phase", "project", "peer")
+# The engine's own names, which neither a declared argument nor a step's name
+# may take; the loader refuses the names the step kinds print as well. Each
+# template's closed set is its caller's own.
+PLACEHOLDERS = ("phase", "project", "team")
 # Placeholders filled as prose; every other one stands inside a shell command.
-_PROSE_PLACEHOLDERS = frozenset({"peer"})
+_PROSE_PLACEHOLDERS = frozenset({"team"})
 # The grammar of a placeholder name, written once: the template regex and the
 # name check share it.
 _NAME_PATTERN = "[a-z]+"
@@ -53,6 +66,16 @@ class ResolvedScenario:
 
     path: Path
     shadows: bool
+
+
+@dataclass(frozen=True)
+class ResolvedText:
+    """A text a step names: the name it resolved to, the file it came from and
+    what that file holds without a leading frontmatter block."""
+
+    name: str
+    path: Path
+    text: str
 
 
 def check_arguments(
@@ -115,64 +138,112 @@ def resolve_scenario(name: str, project_dir: Path) -> ResolvedScenario:
     )
 
 
-def resolve_template(project_dir: Path) -> Path:
-    """Resolve the closure template, or raise ScenarioRefusal.
+def resolve_template(project_dir: Path, name: str) -> Path:
+    """Resolve the template `name`, or raise ScenarioRefusal.
 
-    The project's `.ai-factory/scenarios/templates/closure.md` wins over the
+    The name is used as written, suffix included, and is one path component.
+    The project's `.ai-factory/scenarios/templates/<name>` wins over the
     shipped file.
     """
-    project_file = (
-        project_dir / ".ai-factory" / "scenarios" / "templates" / "closure.md"
-    )
-    shipped_file = TEMPLATES_DIR / "closure.md"
+    if not is_single_component(name):
+        raise ScenarioRefusal(
+            f"The template name is refused: {name!r}: not a single path component"
+        )
+    project_file = project_dir / ".ai-factory" / "scenarios" / "templates" / name
+    shipped_file = TEMPLATES_DIR / name
     if project_file.is_file():
         return project_file
     if shipped_file.is_file():
         return shipped_file
     raise ScenarioRefusal(
-        f"The closure template resolves to no file: "
+        f"The template {name!r} resolves to no file: "
         f"looked in {project_file} and {shipped_file}"
     )
 
 
-def check_template(path: Path, arguments: Sequence[str] = ()) -> str:
+def text_name(entry: str, arguments: Mapping[str, str]) -> str:
+    """The name an entry of a step's `texts` stands for: the value of a declared
+    argument where the whole entry is that argument in braces, else the entry
+    as written."""
+    match = _PLACEHOLDER_RE.fullmatch(entry)
+    if match is not None and match.group(1) in arguments:
+        return arguments[match.group(1)]
+    return entry
+
+
+def _without_frontmatter(text: str) -> str:
+    """`text` without its leading frontmatter block: the first line `---` through
+    the next line `---`. A text with no such first line, or one that never
+    closes, is returned as it is."""
+    lines = text.split("\n")
+    if lines[0] != "---" or "---" not in lines[1:]:
+        return text
+    return "\n".join(lines[lines.index("---", 1) + 1 :])
+
+
+def resolve_text(project_dir: Path, skills_folder: Path, name: str, where: str) -> ResolvedText:
+    """Resolve the text `name` and read it, or raise ScenarioRefusal.
+
+    The name is one path component. The first file that exists wins: the
+    project's `.ai-factory/scenarios/texts/<name>.md`, the shipped prompt,
+    `<skills_folder>/<name>/SKILL.md`. The text is what the file holds without a
+    leading frontmatter block. `where` is the place of the entry that names it,
+    and stands on the one line of every refusal.
+    """
+    if not is_single_component(name):
+        raise ScenarioRefusal(f"{where}: the text {name!r} is not a single path component")
+    project_file = project_dir / ".ai-factory" / "scenarios" / "texts" / f"{name}.md"
+    shipped_file = SHARED_PROMPTS_DIR / f"{name}.md"
+    skill_file = skills_folder / name / "SKILL.md"
+    for path in (project_file, shipped_file, skill_file):
+        try:
+            if path.is_file():
+                return ResolvedText(name, path, _without_frontmatter(path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ScenarioRefusal(
+                f"{where}: the text {name!r} cannot be read from {path}: {exc}"
+            ) from exc
+    raise ScenarioRefusal(
+        f"{where}: the text {name!r} resolves to no file: "
+        f"looked in {project_file}, {shipped_file} and {skill_file}"
+    )
+
+
+def check_template(path: Path, closed_set: Collection[str]) -> str:
     """Read the template at `path` and return its text, or raise ScenarioRefusal.
 
     A placeholder is a lowercase word in braces; any other brace content is
-    plain text. A word outside the closed set, the engine's three names plus
-    the declared `arguments`, is refused, naming the word.
+    plain text. A word outside `closed_set`, the whole set the caller holds,
+    is refused, naming the word.
     """
     text = path.read_text(encoding="utf-8")
-    allowed = (*PLACEHOLDERS, *arguments)
     for match in _PLACEHOLDER_RE.finditer(text):
         word = match.group(1)
-        if word not in allowed:
+        if word not in closed_set:
             raise ScenarioRefusal(
-                f"The closure template {path} holds a placeholder "
+                f"The template {path} holds a placeholder "
                 f"outside the closed set: {{{word}}}"
             )
     return text
 
 
+def head_as_prose(identity: HeadIdentity) -> str:
+    """A head's identity as a template holds it:
+    `repository: <path>, owner: <owner>, folder: <folder>`."""
+    return f"repository: {identity.repository}, owner: {identity.owner}, folder: {identity.folder}"
+
+
 def fill_template(path: Path, values: Mapping[str, str]) -> str:
     """Read the template at `path` and fill its placeholders from `values`.
 
-    A word outside the closed set is refused before anything is replaced, as
-    `check_template` refuses it. `values` holds the three engine fields plus
-    each declared argument, so its keys are exactly the closed set. The three
-    engine fields:
+    The keys of `values` are the closed set: a word outside them is refused
+    before anything is replaced, as `check_template` refuses it.
 
-    - `phase`: the phase's number;
-    - `project`: the project's absolute path;
-    - `peer`: `repository: <path>, owner: <owner>, folder: <folder>`.
-
-    Every value but `peer` is quoted for a POSIX shell with `shlex.quote`,
-    because the template places it in a command the head runs; an ordinary
-    value comes out unchanged. `peer` is prose and is filled as it stands.
-
-    A key missing from `values` is a caller's bug and raises KeyError.
+    Every value but a prose one is quoted for a POSIX shell with `shlex.quote`,
+    because the template places it in a command the callee runs; an ordinary
+    value comes out unchanged. `team` is prose and is filled as it stands.
     """
-    text = check_template(path, tuple(values))
+    text = check_template(path, values.keys())
 
     def fill(match: re.Match[str]) -> str:
         word = match.group(1)

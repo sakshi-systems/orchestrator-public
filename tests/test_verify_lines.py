@@ -3,22 +3,16 @@ writes an artifact."""
 
 from pathlib import Path
 
-import pytest
-
+from orchestrator import landing as landing_module
 from orchestrator import pipeline as pipeline_module
 from orchestrator.agents import REVIEW_VERIFY, TEST_RUN_VERIFY
 from orchestrator.config import OrchestratorConfig
-from orchestrator.errors import PipelineStopError
-from orchestrator.implementer_result import WorkingTreeResult
 from orchestrator.pipeline import IMPLEMENT_MODE, TEST_MODE, process_task
 from orchestrator.ports import Repository
 from orchestrator.roles import AgentRole
 from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 
 SLUG = "slug"
-PLAN_NAME = f"01-{SLUG}.md"
-
-
 def _git(project: Path, *args: str, cwd: Path | None = None) -> None:
     import subprocess
 
@@ -41,10 +35,6 @@ def _project(tmp_path: Path) -> tuple[Path, Path]:
     _git(project, "config", "user.name", "Test")
     _git(project, "add", "tracked.txt")
     _git(project, "commit", "-m", "initial")
-    origin = project.parent / f"{project.name}-origin.git"
-    _git(project.parent, "init", "-q", "--bare", "-b", "main", str(origin))
-    _git(project, "remote", "add", "origin", str(origin))
-    _git(project, "push", "-q", "origin", "HEAD:refs/heads/main")
     return project, outside
 
 
@@ -61,9 +51,9 @@ def _neutralize(monkeypatch, *, commit) -> None:
     if commit:
         def _no_commit(*a, **k):
             raise AssertionError("commit must not run")
-        monkeypatch.setattr(pipeline_module, "commit_task", _no_commit)
+        monkeypatch.setattr(landing_module, "commit_task", _no_commit)
     else:
-        monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
+        monkeypatch.setattr(landing_module, "commit_task", lambda *a, **k: None)
 
 
 def _config() -> OrchestratorConfig:
@@ -99,52 +89,9 @@ def test_review_pass_line_names_the_review_file(tmp_path, monkeypatch, capsys):
     project, _outside = _project(tmp_path)
 
     process_task(project, _TaskStub(), 1, _config(), IMPLEMENT_MODE,
-                 backend=_run_backend(implement=project / "implemented.txt"), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
+                 backend=_run_backend(implement=project / "implemented.txt"), alerts=common_settings(), tree=(Repository(directory=project, folder=None),))
     lines = capsys.readouterr().out.splitlines()
 
     review = project / ".ai-factory" / "reviews" / "01-slug-review-1.md"
     assert review.exists()
     assert f">>> REVIEW PASSED — see {review}" in lines
-
-
-def test_test_run_pass_line_names_the_test_output_file(tmp_path, monkeypatch, capsys):
-    _neutralize(monkeypatch, commit=False)
-    project, outside = _project(tmp_path)
-    (outside / "ROADMAP_TESTS.md").write_text("# Work\n\n- [ ] **Some task** — Some description\n")
-
-    process_task(project, _TaskStub(), 1, _config(), TEST_MODE, backend=_run_backend(), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
-    lines = capsys.readouterr().out.splitlines()
-
-    test_output = project / ".ai-factory" / "test-runs" / "01-slug-test-1.txt"
-    assert test_output.exists()
-    assert f">>> TESTS PASSED — see {test_output}" in lines
-
-
-def test_review_fail_line_names_the_review_file(tmp_path, monkeypatch, capsys):
-    _neutralize(monkeypatch, commit=False)
-    project, _outside = _project(tmp_path)
-
-    with pytest.raises(PipelineStopError):
-        process_task(project, _TaskStub(), 1, _config(), IMPLEMENT_MODE,
-                     backend=_run_backend(review_text="Actual findings.", implement=project / "implemented.txt"),
-                     alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
-    lines = capsys.readouterr().out.splitlines()
-
-    review = project / ".ai-factory" / "reviews" / "01-slug-review-1.md"
-    assert review.exists()
-    assert f">>> Review found issues — see {review}" in lines
-
-
-def test_test_run_fail_line_names_the_test_output_file(tmp_path, monkeypatch, capsys):
-    _neutralize(monkeypatch, commit=False)
-    project, outside = _project(tmp_path)
-    (outside / "ROADMAP_TESTS.md").write_text("# Work\n\n- [ ] **Some task** — Some description\n")
-
-    with pytest.raises(PipelineStopError):
-        process_task(project, _TaskStub(), 1, _config(), TEST_MODE,
-                     backend=_run_backend(test_command="exit 1"), alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
-    lines = capsys.readouterr().out.splitlines()
-
-    test_output = project / ".ai-factory" / "test-runs" / "01-slug-test-1.txt"
-    assert test_output.exists()
-    assert f">>> Tests failed — see {test_output}" in lines

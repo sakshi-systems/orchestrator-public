@@ -1,0 +1,14 @@
+# test-build: the implementer writes the tests and the plan's test command runs, until it passes
+arguments: [roadmap]
+steps:
+  - cycle:
+      until: TEST_PASS
+      bound: build
+      steps:
+        - role: implementer
+          template: implementer.md
+          texts: [implementer]
+          name: answer
+          keeps: implement
+        - command: run-test-command     # runs the test command of the task's plan; its output is the implementer's verdict on the next pass
+          name: verdict

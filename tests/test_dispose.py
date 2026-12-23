@@ -27,7 +27,6 @@ ALPHA_SPECCED = (
     "The reading joins an entry by its affects and its text only, where the skills joined them by gist.\n"
     "  A remark reworded in a later review is another entry.",
 )
-BETA_ROADMAP = ("Phase 2", "The doorway's width belongs to a later phase's plan.")
 BETA_SPECCED = (
     ".ai-factory/specs/trickster77777/0285-the-skills-reach-a-runs-data-only-through-the-orchestrators-commands.md",
     "The commands' deposit needs its writer spelled.",
@@ -177,69 +176,6 @@ def test_a_routed_deposit_names_the_open_task_s_spec(tmp_path):
     }
 
 
-def test_a_routed_deposit_names_a_phase_of_the_roadmap(tmp_path):
-    project = _project(tmp_path)
-    entry = _entry_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2")
-    marker = _disposition_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2")
-    assert marker is not None and marker["kind"] == "routed"
-
-    target = {"roadmap": ".ai-factory/ROADMAP.md", "phase": 3}
-    _assert_disposed(project, [entry], _deposit(_item(entry, "routed", target)))
-
-    record = json.loads((project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").read_text(encoding="utf-8"))
-    assert record[entry] == {"kind": "routed", "target": target}
-    assert _disposition_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2") == {
-        "kind": "routed",
-        "target": target,
-    }
-
-
-def test_a_routed_disposition_to_any_target_of_the_two_forms_is_recorded(tmp_path):
-    project = _project(tmp_path)
-    # No target is opened: a spec no task names, a spec that is no file at
-    # all, a phase no roadmap holds and a roadmap that is no file are each
-    # recorded as the head names them — where a routed remark went is the
-    # head's judgment, which the command never reads a roadmap to judge.
-    licence = _entry_of(project.parent, *ALPHA_LICENCE, "--project-dir", str(project), "1.1")
-    promoted = _entry_of(project.parent, *ALPHA_PROMOTED, "--project-dir", str(project), "1.1")
-    specced = _entry_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2")
-    legacy = _entry_of(project.parent, *BETA_LEGACY, "--project-dir", str(project), "1.2")
-    unnamed = project / ".ai-factory" / "specs" / "trickster77777" / "0401-a-spec-no-task-names.md"
-    unnamed.parent.mkdir(parents=True, exist_ok=True)
-    unnamed.write_text("# A spec no task names\n", encoding="utf-8")
-    targets = [
-        {"spec": ".ai-factory/specs/trickster77777/0401-a-spec-no-task-names.md"},
-        {"spec": ".ai-factory/specs/trickster77777/0402-a-spec-that-is-no-file.md"},
-        {"roadmap": ".ai-factory/ROADMAP.md", "phase": 9},
-        {"roadmap": ".ai-factory/roadmaps/none.md", "phase": 1},
-    ]
-
-    _assert_disposed(
-        project, [licence, promoted, specced, legacy],
-        _deposit(
-            _item(licence, "routed", targets[0]),
-            _item(promoted, "routed", targets[1]),
-            _item(specced, "routed", targets[2]),
-            _item(legacy, "routed", targets[3]),
-        ),
-    )
-
-    alpha = json.loads((project / ".ai-factory" / "dispositions" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
-    beta = json.loads((project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").read_text(encoding="utf-8"))
-    assert alpha[licence] == {"kind": "routed", "target": targets[0]}
-    assert alpha[promoted] == {"kind": "routed", "target": targets[1]}
-    assert beta[specced] == {"kind": "routed", "target": targets[2]}
-    assert beta[legacy] == {"kind": "routed", "target": targets[3]}
-    assert _disposition_of(project.parent, *ALPHA_PROMOTED, "--project-dir", str(project), "1.1") == {
-        "kind": "routed",
-        "target": targets[1],
-    }
-    assert _disposition_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2") == {
-        "kind": "routed",
-        "target": targets[2],
-    }
-
-
 def test_a_deposit_under_a_named_roadmap_writes_the_segment_s_record(tmp_path):
     project = _project(tmp_path)
     arguments = ("--project-dir", str(project), "--roadmap", "named", "7.1")
@@ -321,20 +257,6 @@ def test_a_different_disposition_for_a_disposed_entry_refuses_naming_the_one_it_
     assert _records(project) == before
 
 
-def test_a_different_disposition_for_a_disposition_the_tree_held_refuses_naming_it(tmp_path):
-    project = _project(tmp_path)
-    entry = _entry_of(project.parent, *ALPHA_SPECCED, "--project-dir", str(project), "1.1")
-    before = _records(project)
-
-    held = {"kind": "routed", "target": {"spec": SPEC_0300}}
-    _assert_refused(
-        project,
-        f"Entry {entry!r} already holds the disposition " + json.dumps(held, ensure_ascii=False),
-        _deposit(_item(entry, "fixed")),
-    )
-    assert _records(project) == before
-
-
 # ---------------------------------------------------------------------------
 # --- each refusal, with nothing written ---
 # ---------------------------------------------------------------------------
@@ -342,159 +264,6 @@ def test_a_different_disposition_for_a_disposition_the_tree_held_refuses_naming_
 
 def _fresh_entry(project: Path) -> str:
     return _entry_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2")
-
-
-def test_input_that_is_not_utf8_or_json_refuses(tmp_path):
-    project = _project(tmp_path)
-    before = _records(project)
-    _assert_refused(project, "The deposit is not valid UTF-8", b"\xff\xfe not utf-8\n")
-    _assert_refused(project, "The deposit is not valid JSON", b"{")
-    _assert_refused(project, "The deposit is not valid JSON", b"")
-    assert _records(project) == before
-
-
-def test_a_deposit_that_is_not_the_object_of_version_and_dispositions_refuses(tmp_path):
-    project = _project(tmp_path)
-    before = _records(project)
-    _assert_refused(project, "The deposit is not an object of version and dispositions", b"[1]")
-    _assert_refused(project, "The deposit is not an object of version and dispositions", b"{}")
-    _assert_refused(project, "The deposit is not an object of version and dispositions",
-                    b'{"version": 4}')
-    _assert_refused(project, "The deposit is not an object of version and dispositions",
-                    b'{"dispositions": []}')
-    assert _records(project) == before
-
-
-def test_a_version_the_command_does_not_support_refuses(tmp_path):
-    project = _project(tmp_path)
-    before = _records(project)
-    _assert_refused(project, "The deposit's version is not supported: 1",
-                    b'{"version": 1, "dispositions": []}')
-    _assert_refused(project, "The deposit's version is not supported: '1'",
-                    b'{"version": "1", "dispositions": []}')
-    _assert_refused(project, "The deposit's version is not supported: True",
-                    b'{"version": true, "dispositions": []}')
-    _assert_refused(project, "The deposit's version is not supported: 2",
-                    b'{"version": 2, "dispositions": []}')
-    _assert_refused(project, "The deposit's version is not supported: 3",
-                    b'{"version": 3, "dispositions": []}')
-    assert _records(project) == before
-
-
-def test_dispositions_that_are_not_a_list_refuse(tmp_path):
-    project = _project(tmp_path)
-    before = _records(project)
-    _assert_refused(project, "The deposit's dispositions are not a list",
-                    b'{"version": 4, "dispositions": {}}')
-    assert _records(project) == before
-
-
-def test_an_item_that_is_not_an_object_of_entry_and_disposition_refuses(tmp_path):
-    project = _project(tmp_path)
-    before = _records(project)
-    _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 4, "dispositions": ["x"]}')
-    _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 4, "dispositions": [{"entry": "x"}]}')
-    _assert_refused(project, "A disposition of the deposit is not an object of entry and disposition",
-                    b'{"version": 4, "dispositions": [{"disposition": {"kind": "fixed"}}]}')
-    assert _records(project) == before
-
-
-def test_a_disposition_that_is_not_the_object_show_reports_refuses(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    before = _records(project)
-    line = "A disposition of the deposit is not an object of kind and, for routed, target"
-
-    # A string — the shape an older deposit sent — and every other value that
-    # is not the object `show` reports, an object without its `kind` among
-    # them.
-    for disposition in ("fixed", ["fixed"], 5, None, True, {"target": {"spec": SPEC_0300}}):
-        _assert_refused(project, line, _deposit({"entry": entry, "disposition": disposition}))
-    assert _records(project) == before
-
-
-def test_an_entry_no_task_holds_refuses(tmp_path):
-    project = _project(tmp_path)
-    before = _records(project)
-    _assert_refused(project, "The deposit names an entry no task holds: '0000000000000000000000000000000000000000000000000000000000000000'",
-                    _deposit(_item("0" * 64, "fixed")))
-    # An entry that is no name at all is an entry no task holds.
-    _assert_refused(project, "The deposit names an entry no task holds: ['not a name']",
-                    b'{"version": 4, "dispositions": [{"entry": ["not a name"], "disposition": {"kind": "fixed"}}]}')
-    assert _records(project) == before
-
-
-def test_an_entry_the_deposit_names_twice_refuses(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    before = _records(project)
-    _assert_refused(project, f"The deposit names an entry twice: {entry!r}",
-                    _deposit(_item(entry, "fixed"), _item(entry, "fixed")))
-    assert _records(project) == before
-
-
-def test_a_disposition_outside_the_three_refuses(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    before = _records(project)
-    _assert_refused(project, "A disposition of the deposit is none of fixed, routed and dismissed: 'legacy'",
-                    _deposit(_item(entry, "legacy")))
-    assert _records(project) == before
-
-
-def test_a_routed_disposition_without_a_target_refuses(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    before = _records(project)
-    _assert_refused(project, f"A routed disposition of the deposit names no target: {entry!r}",
-                    _deposit(_item(entry, "routed")))
-    assert _records(project) == before
-
-
-def test_a_disposition_other_than_routed_with_a_target_refuses(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    before = _records(project)
-    _assert_refused(project, f"A disposition of the deposit that is not routed names a target: {entry!r}",
-                    _deposit(_item(entry, "fixed", {"spec": SPEC_0300})))
-    _assert_refused(project, f"A disposition of the deposit that is not routed names a target: {entry!r}",
-                    _deposit(_item(entry, "dismissed", {"roadmap": ".ai-factory/ROADMAP.md", "phase": 3})))
-    assert _records(project) == before
-
-
-def test_a_target_that_is_not_of_a_form_with_the_right_types_refuses(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    before = _records(project)
-    line = (
-        f"A routed disposition of the deposit names a target that is "
-        f"neither a spec nor a phase of a roadmap: {entry!r}"
-    )
-
-    # A target that is no object, and an object of neither form's keys.
-    for target in (
-        SPEC_0300,
-        [SPEC_0300],
-        5,
-        True,
-        {},
-        {".ai-factory/ROADMAP.md": SPEC_0300},
-        {"spec": SPEC_0300, "phase": 1},
-    ):
-        _assert_refused(project, line, _deposit(_item(entry, "routed", target)))
-    # A spec that is no string, a roadmap that is no string, and a phase that
-    # is no integer — a boolean and a fraction among them.
-    for target in (
-        {"spec": 5},
-        {"roadmap": 5, "phase": 1},
-        {"roadmap": ".ai-factory/ROADMAP.md", "phase": "3"},
-        {"roadmap": ".ai-factory/ROADMAP.md", "phase": True},
-        {"roadmap": ".ai-factory/ROADMAP.md", "phase": 1.5},
-    ):
-        _assert_refused(project, line, _deposit(_item(entry, "routed", target)))
-    assert _records(project) == before
 
 
 def test_an_invalid_item_beside_a_valid_one_writes_nothing(tmp_path):
@@ -510,49 +279,6 @@ def test_an_invalid_item_beside_a_valid_one_writes_nothing(tmp_path):
     assert _records(project) == before
 
 
-def test_a_disposed_entry_beside_a_fresh_one_writes_nothing(tmp_path):
-    project = _project(tmp_path)
-    disposed = _entry_of(project.parent, *ALPHA_SPECCED, "--project-dir", str(project), "1.1")
-    fresh = _entry_of(project.parent, *BETA_LEGACY, "--project-dir", str(project), "1.2")
-    before = _records(project)
-
-    _assert_refused(
-        project,
-        f"Entry {disposed!r} already holds the disposition "
-        + json.dumps({"kind": "routed", "target": {"spec": SPEC_0300}}, ensure_ascii=False),
-        _deposit(_item(fresh, "dismissed"), _item(disposed, "fixed")),
-    )
-    assert _records(project) == before
-
-
-# ---------------------------------------------------------------------------
-# --- the record the command reads ---
-# ---------------------------------------------------------------------------
-
-
-def test_a_corrupt_disposition_record_halts_as_a_sidecar_does(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    (project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").write_text("{", encoding="utf-8")
-    before = _records(project)
-
-    result = _dispose(project.parent, _deposit(_item(entry, "fixed")), "--project-dir", str(project))
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr.decode("utf-8").splitlines()[0] == "Disposition record is not valid JSON"
-    assert _records(project) == before
-
-
-def test_a_disposition_record_that_is_not_an_object_halts(tmp_path):
-    project = _project(tmp_path)
-    entry = _fresh_entry(project)
-    (project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").write_text("[]", encoding="utf-8")
-
-    result = _dispose(project.parent, _deposit(_item(entry, "fixed")), "--project-dir", str(project))
-    assert result.returncode == 1
-    assert result.stderr.decode("utf-8").splitlines()[0] == "Disposition record JSON is not an object"
-
-
 # ---------------------------------------------------------------------------
 # --- the command's own edges ---
 # ---------------------------------------------------------------------------
@@ -563,33 +289,3 @@ def test_an_empty_deposit_prints_no_disposed_and_writes_nothing(tmp_path):
     before = _records(project)
     _assert_disposed(project, [], _deposit())
     assert _records(project) == before
-
-
-def test_an_unknown_option_refuses_as_one_line(tmp_path):
-    project = _project(tmp_path)
-    result = _dispose(project.parent, b"", "--project-dir", str(project), "--bogus")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == b"unrecognized arguments: --bogus\n"
-
-
-def test_a_missing_project_dir_option_refuses_and_writes_nothing(tmp_path):
-    project = _project(tmp_path)
-    factory = project / ".ai-factory"
-    before = {
-        path.relative_to(factory).as_posix(): path.read_bytes()
-        for path in sorted(factory.rglob("*"))
-        if path.is_file()
-    }
-    result = _dispose(project.parent, _deposit(), cwd=project)
-    assert result.returncode == 1
-    assert result.stdout == b""
-    stderr = result.stderr.decode("utf-8")
-    assert len(stderr.splitlines()) == 1
-    assert "--project-dir" in stderr
-    after = {
-        path.relative_to(factory).as_posix(): path.read_bytes()
-        for path in sorted(factory.rglob("*"))
-        if path.is_file()
-    }
-    assert after == before

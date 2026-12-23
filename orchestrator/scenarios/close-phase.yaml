@@ -1,0 +1,6 @@
+# close-phase: a phase's last task has landed; its deferred observations are closed
+arguments: [roadmap]
+steps:
+  - role: builder                       # comes with the closure's team from the settings
+    template: closure.md
+  - command: commit                     # commits the dispositions in the project's memory before the next pass

@@ -42,3 +42,4 @@ orchestrator.json
 
 # Clones of the sources we follow, beside their tracked files in upstream/
 upstream/*/
+.ai-factory

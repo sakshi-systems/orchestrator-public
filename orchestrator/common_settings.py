@@ -5,6 +5,7 @@ base and its loader."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -44,8 +45,8 @@ USAGE_INTERVAL_KEY = "usage_interval_seconds"
 USAGE_KEYS = (*USAGE_THRESHOLD_KEYS, USAGE_INTERVAL_KEY)
 
 # What the machine's base holds, and all it holds: the instances a role may
-# name, the notification credentials, the event types, the usage thresholds
-# and the interval between the watcher's readings.
+# name, the notification credentials, the event types, the skills folder, the
+# usage thresholds and the interval between the watcher's readings.
 # Every other key found in it is refused: `heads` and the run keys naming the
 # file or files they belong in, and any other key as unknown.
 COMMON_KEYS = (
@@ -53,18 +54,20 @@ COMMON_KEYS = (
     "telegram_bot_token",
     "telegram_chat_id",
     "telegram_alerts",
+    "skills_folder",
     *USAGE_KEYS,
 )
 
 
 @dataclass
 class CommonSettings:
-    """The machine's base: the Hermes instances a role may name, the notification settings, the usage thresholds and the interval between the usage watcher's readings."""
+    """The machine's base: the Hermes instances a role may name, the notification settings, the skills folder, the usage thresholds and the interval between the usage watcher's readings."""
 
     hermes_instances: dict[str, dict[str, object]]
     telegram_bot_token: str | None
     telegram_chat_id: str | None
     telegram_alerts: list[str]
+    skills_folder: Path
     usage_threshold_5h: float
     usage_threshold_weekly: float
     usage_interval_seconds: float
@@ -187,6 +190,19 @@ def heads_refusal(found_in: Path, project_dir: Path | None, user_slug: str | Non
 _HERMES_INSTANCE_FIELDS = ("server", "port", "key_file")
 
 
+def _is_this_machine(server: str) -> bool:
+    """Whether `server` is `localhost` or an IPv4 loopback address, read from its text alone.
+
+    IPv6 is refused because the Hermes adapter writes `http://{server}:{port}` with no brackets.
+    """
+    if server == "localhost":
+        return True
+    try:
+        return ipaddress.IPv4Address(server).is_loopback
+    except ValueError:
+        return False
+
+
 def _validate_hermes_instances(block: object, path: Path) -> dict[str, dict[str, object]]:
     """Validate the machine's instance map; the key material is never read here."""
     if not isinstance(block, dict):
@@ -207,6 +223,12 @@ def _validate_hermes_instances(block: object, path: Path) -> dict[str, dict[str,
                     f"Invalid 'hermes_instances' instance {name!r} field {field_name!r} in {path}: "
                     f"{entry[field_name]!r} (must be a non-empty string)"
                 )
+        value = entry["server"]
+        if not _is_this_machine(value):
+            raise SystemExit(
+                f"Invalid 'hermes_instances' instance {name!r} field 'server' in {path}: "
+                f"{value!r} (must be this machine: 'localhost' or an IPv4 loopback address)"
+            )
         port = entry["port"]
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise SystemExit(
@@ -214,6 +236,26 @@ def _validate_hermes_instances(block: object, path: Path) -> dict[str, dict[str,
                 f"{port!r} (must be an integer from 1 to 65535)"
             )
     return block
+
+
+def _validate_skills_folder(value: object, path: Path) -> Path:
+    """The folder `skills_folder` names, a leading `~` or `~/` being the home directory.
+
+    Whether the folder exists is not asked.
+    """
+    refusal = (
+        f"Invalid 'skills_folder' in {path}: {value!r} "
+        "(must be a string, a path the filesystem can name, and absolute once a leading '~' is expanded)"
+    )
+    if not isinstance(value, str) or not is_path_text(value):
+        raise SystemExit(refusal)
+    if value == "~" or value.startswith("~/"):
+        folder = Path.home().joinpath(*Path(value).parts[1:])
+    else:
+        folder = Path(value)
+    if not folder.is_absolute():
+        raise SystemExit(refusal)
+    return folder
 
 
 def load_common_settings(project_dir: Path | None = None, user_slug: str | None = None) -> CommonSettings:
@@ -225,14 +267,16 @@ def load_common_settings(project_dir: Path | None = None, user_slug: str | None 
     path's absence means no base and every key takes the shipped common config's value.
     The base lies over that config, and a key of the base replaces the shipped key whole.
     A base that is not valid JSON, or not a JSON object, exits naming its path. The base holds `hermes_instances`,
-    the Telegram credentials, `telegram_alerts` and the usage thresholds
+    the Telegram credentials, `telegram_alerts`, `skills_folder` and the usage thresholds
     `usage_threshold_5h`, `usage_threshold_weekly` and `usage_interval_seconds`, and nothing else: a key of `RUN_KEYS`
     found in it exits naming the key, the base and the person's file the key belongs in —
     for `roles`, which both engines' files hold, naming that file and the scenario
     engine's — `heads` found in it exits naming the base and the scenario engine's file,
     and any other key exits as unknown, naming the key and the base and never its value.
     A threshold is a finite number, read as a float; the interval is a finite number
-    above 0, read as a float.
+    above 0, read as a float. The skills folder is a string the filesystem can name as
+    a path, absolute once a leading `~` is expanded to the home directory; it is read
+    as a path and need not exist.
 
     `project_dir` and `user_slug` only name the person's files in a refusal; nothing of
     either is read.
@@ -296,6 +340,7 @@ def load_common_settings(project_dir: Path | None = None, user_slug: str | None 
         telegram_bot_token=data.get("telegram_bot_token") or None,
         telegram_chat_id=data.get("telegram_chat_id") or None,
         telegram_alerts=data.get("telegram_alerts") or [],
+        skills_folder=_validate_skills_folder(data["skills_folder"], path),
         usage_threshold_5h=thresholds["usage_threshold_5h"],
         usage_threshold_weekly=thresholds["usage_threshold_weekly"],
         usage_interval_seconds=float(interval),

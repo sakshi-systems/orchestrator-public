@@ -13,8 +13,11 @@ from typing import Any
 from .artifact_layout import sidecar_path, plan_groups
 from .common_settings import AGENT_RUNTIMES
 from .errors import EmptyAnswerError, HaltError
+from .ports import ESCALATION
 
 PLAN_REVIEW_PASS = "PLAN_REVIEW_PASS"
+REVIEW_PASS = "REVIEW_PASS"
+TEST_PASS = "TEST_PASS"
 
 
 def _write_artifact(path: Path, answer: str) -> None:
@@ -43,7 +46,7 @@ def _has_signal(text: str, signal: str) -> bool:
 
 def _has_escalation(text: str) -> bool:
     """Return True if the ESCALATION marker appears as an exact line within the last 5 lines."""
-    return _has_signal(text, "ESCALATION")
+    return _has_signal(text, ESCALATION)
 
 
 def _escalation_excerpt(text: str) -> str:
@@ -117,6 +120,28 @@ def _is_role_runtime_record(value: object) -> bool:
     return all(_is_role_runtime_entry(entry) for entry in value.values())
 
 
+# The one value of a record's `engine`, the field that names the engine holding
+# the task; a record without the field is the script engine's.
+SCENARIO_ENGINE = "scenario"
+
+
+def _is_place(value: object) -> bool:
+    """True for a place in the form of the run's position: a non-empty list of
+    non-empty strings."""
+    return isinstance(value, list) and bool(value) and all(
+        isinstance(part, str) and bool(part) for part in value
+    )
+
+
+def _is_rounds_record(value: object) -> bool:
+    """True for the record's `rounds`: an object from a step's word to the
+    non-empty list of the places that left its rounds."""
+    return isinstance(value, dict) and all(
+        isinstance(places, list) and bool(places) and all(_is_place(place) for place in places)
+        for places in value.values()
+    )
+
+
 def _validate_record(data: dict[str, Any], path: Path) -> None:
     """Check known values without normalizing identities or optional metadata."""
     for key, value in data.items():
@@ -133,6 +158,10 @@ def _validate_record(data: dict[str, Any], path: Path) -> None:
             )
         elif key == "step":
             valid = isinstance(value, str)
+        elif key == "engine":
+            valid = value == SCENARIO_ENGINE
+        elif key == "rounds":
+            valid = _is_rounds_record(value)
         if not valid:
             raise HaltError(f"Sidecar has an invalid field value\n{path}\n{key}: {value!r}")
 

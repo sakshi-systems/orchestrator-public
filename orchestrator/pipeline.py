@@ -9,12 +9,11 @@ from typing import Callable, NamedTuple
 from .agents import REVIEW_VERIFY, TEST_RUN_VERIFY, CodeReviewer, Implementer, Planner, PlanReviewer
 from .artifact_layout import (
     PLAN_REVIEWS_DIRNAME,
-    PLAN_SUFFIX,
     PLANS_DIRNAME,
     REVIEWS_DIRNAME,
-    SIDECAR_SUFFIX,
     artifact_dir,
     implementer_answer_name,
+    next_number,
     plan_name,
     plan_review_name,
     sidecar_path,
@@ -22,24 +21,19 @@ from .artifact_layout import (
     task_stem,
 )
 from .config import _ALL_ROLES, OrchestratorConfig, role_runtimes
-from .errors import EscalationError, HaltError, PipelineStopError
+from .errors import EscalationError, PipelineStopError
 from .exchange import remove_task
-from .git_runner import run_git_sync
-from .implementer_result import ref_name_of
-from .iteration_ref import make_iteration_commit, push_iteration_ref, remove_iteration_refs
+from .iteration_ref import share_iteration_state
+from .landing import land_task
 from .notify import NotificationSettingsProtocol, Outcome, report
-from .ports import AgentBackendProtocol, ImplementerResultProtocol, IterationState, PlannerProtocol, Repository, VerifyKind
+from .ports import AgentBackendProtocol, PlannerProtocol, Repository, VerifyKind
 from .roles import AgentRole
-from .repositories import _raise_git_failure, commit_task, task_bases
+from .repositories import require_matching_bases, task_bases
 from .protocol import _read_artifact, _read_sessions, _write_session, _write_sessions
 from .resume import _attempt_budget, _check_attempt, _detect_step, _interpret_step, _validate_sidecar_step
-from .roadmap import mark_done, parse_roadmap
+from .roadmap import parse_roadmap
 from .runtime import _run_summary
 from . import state
-
-# The outcomes a walk ends in; a requested stop (a person's or the usage watcher's) ends it with None.
-NO_TASK = "no-task"
-CLOSURE_OWED = "closure-owed"
 
 
 def _make_llm_planner(project_dir: Path, backend: AgentBackendProtocol, prompt_name: str) -> PlannerProtocol:
@@ -73,19 +67,6 @@ TEST_MODE = Mode(
 )
 
 
-def _next_number(directory: Path) -> int:
-    """Return the next sequential number based on existing files in directory."""
-    existing = [f for f in directory.glob("*") if f.suffix in (PLAN_SUFFIX, SIDECAR_SUFFIX) and not f.is_dir()]
-    numbers = [
-        int(parts[0])
-        for f in existing
-        if (parts := f.stem.split("-", 1))[0].isascii() and parts[0].isdigit()
-    ]
-    if numbers:
-        return max(numbers) + 1
-    return sum(f.suffix == PLAN_SUFFIX for f in existing) + 1
-
-
 def _artifact_dir(project_dir: Path, mode: Mode, dirname: str) -> Path:
     """The artifact directory `dirname`, under the mode's per-roadmap subdirectory when it has one; creates nothing."""
     return artifact_dir(project_dir, dirname, mode.artifact_subdir)
@@ -99,7 +80,7 @@ def _record_planning(plan_path: Path, runtimes: dict[str, dict[str, str]], attem
     _write_sessions(plan_path, updates)
 
 
-def process_task(project_dir: Path, task, task_index: int, config: OrchestratorConfig, mode: Mode = IMPLEMENT_MODE, phase_session_id: str | None = None, *, backend: AgentBackendProtocol, implementer_result: ImplementerResultProtocol, tree: tuple[Repository, ...], alerts: NotificationSettingsProtocol) -> str | None:
+def process_task(project_dir: Path, task, task_index: int, config: OrchestratorConfig, mode: Mode = IMPLEMENT_MODE, phase_session_id: str | None = None, *, backend: AgentBackendProtocol, tree: tuple[Repository, ...], alerts: NotificationSettingsProtocol) -> str | None:
     """Plan → implement → verify loop for a single task (verify = review, or a real test run in test mode)."""
     max_iterations = config.max_iterations
     runtimes = role_runtimes(config.runtime, config.roles, mode.roles)
@@ -152,11 +133,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     # changed beneath it among them — halts here, before any work is spent.
     recorded = sessions.get("bases")
     bases = tuple(recorded) if recorded is not None else task_bases(tree)
-    if len(bases) != len(tree):
-        raise HaltError(
-            "The task's recorded bases do not match the run's tree\n"
-            f"{sidecar_path(plan_path)}\n{len(bases)} recorded, {len(tree)} repositories"
-        )
+    require_matching_bases(bases, tree, sidecar_path(plan_path))
 
     raw_boundary = sessions.get("step", "")
     valid_boundary = _interpret_step(raw_boundary, mode.verify) is not None and _validate_sidecar_step(
@@ -174,17 +151,14 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     elif "runtime" in sessions and "bases" not in sessions:
         # A record this run found holding no bases: it takes them on its own
         # write, merged into the runtime it already holds. A record without
-        # runtime never takes them alone — the runtime write above carries
-        # them, so a resume never meets a bases-only record.
+        # runtime never takes the bases alone here — the runtime write above
+        # carries them, so this flow never writes a record with bases alone.
         _write_sessions(plan_path, {"bases": list(bases)})
 
     # Create agents
     planner = mode.make_planner(project_dir, backend, mode.planner_prompt_name)
     code_reviewer = CodeReviewer(project_dir, backend)
-    implementer = Implementer(
-        project_dir, backend,
-        result=implementer_result,
-    )
+    implementer = Implementer(project_dir, backend)
     verifier = mode.verify.make_verifier(code_reviewer, project_dir)
 
     planner.session_id = sessions["planner"] if "planner" in sessions else phase_session_id
@@ -221,6 +195,9 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
                 break
 
             if attempt == budget:
+                # The record stays at `planned:<N>`, so a resume makes this same
+                # call again and would otherwise read the rejected answer.
+                remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))
                 raise PipelineStopError(
                     f"Plan failed\n\n"
                     f"Last review: {plan_review_path}\n\n{_read_artifact(plan_review_path)}"
@@ -252,14 +229,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
             _write_session(plan_path, "elapsed", str(int(time.monotonic() - task_start)))
 
         print(f"\n>>> {mode.verify.running_header} (iteration {iteration})...")
-        iteration_states: list[IterationState] = []
-        for index, repository in enumerate(tree):
-            _raise_git_failure(run_git_sync(list(repository.stage), cwd=repository.directory))
-            iteration_state = make_iteration_commit(
-                repository, ref_name_of(project_dir, plan_path), iteration, bases[index],
-            )
-            push_iteration_ref(iteration_state)
-            iteration_states.append(iteration_state)
+        iteration_states = share_iteration_state(project_dir, tree, plan_path, iteration, bases)
         out_path = output_dir / (stem + mode.verify.output_suffix.format(n=iteration))
         prev_out_path = None
         if iteration > 1:
@@ -269,7 +239,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
         implementer_answer = reviews_dir / implementer_answer_name(seq, task.slug, iteration)
         passed = verifier.verify(plan_path, out_path, prev_out_path,
                                  implementer_answer if implementer_answer.exists() else None,
-                                 tuple(iteration_states))
+                                 iteration_states)
         _write_session(plan_path, "elapsed", str(int(time.monotonic() - task_start)))
 
         if passed:
@@ -285,12 +255,8 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
 
     # Step 4: Mark done + commit
     elapsed = int(time.monotonic() - task_start)
-    mark_done(roadmap_path, task, elapsed)
-    state.tasks_done += 1
-    _write_session(plan_path, "step", "done")
-    commit_task(tree, task.title)
-    remove_iteration_refs(project_dir, tree, plan_path)
-    remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))  # a sweep of the files of a call that never got its answer
+    land_task(project_dir, tree, roadmap_path, task, plan_path, elapsed)
+    remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))  # a sweep of the files of all the task's calls, answered or not
     report(alerts, Outcome.TASK_DONE, project_dir.name, task.title, _run_summary())
 
     mins, secs = divmod(elapsed, 60)
@@ -300,34 +266,24 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
 
 def _run_dynamic_loop(
     project_dir: Path, roadmap_path: Path, config: OrchestratorConfig, process_fn, mode: Mode, *,
-    closure_owed: Callable[[], bool] | None = None,
     alerts: NotificationSettingsProtocol,
-) -> str | None:
+) -> None:
     """Dynamically re-scan the roadmap before each task, always running the first unchecked one.
 
-    Returns the outcome the walk ended in: ``NO_TASK`` when the queue is empty
-    and no stop is pending, ``CLOSURE_OWED`` when ``closure_owed`` is given and
-    reports a phase that owes a closure (checked before every task, startup
-    included, and before the empty-queue test), and ``None`` when a requested
-    stop, a person's or the usage watcher's, ended the run, over an empty queue
-    too: a pending stop outranks the empty queue.
+    Ends when the queue is empty, setting `queue_exhausted`, or at a requested
+    stop, a person's or the usage watcher's, which outranks an empty queue.
     """
     plans_dir = _artifact_dir(project_dir, mode, PLANS_DIRNAME)
     plans_dir.mkdir(parents=True, exist_ok=True)
     phase_sessions_enabled = config.enable_phase_sessions
-
-    if closure_owed is not None and not state.stop_requested and closure_owed():
-        return CLOSURE_OWED
 
     # Startup summary (printed once)
     result = parse_roadmap(roadmap_path)
     pending = [m for m in result.tasks if not m.done]
     if not pending and not state.stop_requested:
         state.queue_exhausted = True
-        if closure_owed is not None:
-            report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
         print("All tasks are done!")
-        return NO_TASK
+        return
     if pending:
         if result.breakpoint_hit:
             total = len(result.tasks) + result.tasks_after_breakpoint
@@ -340,8 +296,6 @@ def _run_dynamic_loop(
     last_signature: tuple[str, str] | None = None
 
     while not state.stop_requested:
-        if closure_owed is not None and closure_owed():
-            return CLOSURE_OWED
         result = parse_roadmap(roadmap_path)
         pending = [m for m in result.tasks if not m.done]
         if not pending:
@@ -349,7 +303,7 @@ def _run_dynamic_loop(
                 break
             state.queue_exhausted = True
             report(alerts, Outcome.RUN_DONE, project_dir.name, None, _run_summary())
-            return NO_TASK
+            return
 
         task = pending[0]
         signature = (task.title, task.description)
@@ -360,7 +314,7 @@ def _run_dynamic_loop(
             )
         last_signature = signature
 
-        i = _next_number(plans_dir)
+        i = next_number(plans_dir)
 
         if task.section != current_section:
             current_section = task.section
@@ -373,4 +327,3 @@ def _run_dynamic_loop(
     if state.stop_requested:
         print("\n>>> Stop requested — halting.")
         report(alerts, Outcome.MANUAL_STOP, project_dir.name, None, _run_summary())
-    return None

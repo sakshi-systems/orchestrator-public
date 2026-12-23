@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from orchestrator.common_settings import CommonSettings, shipped_config
@@ -17,6 +18,7 @@ def common_settings(**overrides) -> CommonSettings:
     values = shipped_config("common")
     for key in ("usage_threshold_5h", "usage_threshold_weekly", "usage_interval_seconds"):
         values[key] = float(values[key])
+    values["skills_folder"] = Path.home() / values["skills_folder"].removeprefix("~/")
     values.update(overrides)
     return CommonSettings(**values)
 
@@ -28,7 +30,10 @@ def orchestrator_config(**overrides) -> OrchestratorConfig:
 
 def scenario_settings(roles: dict | None = None) -> ScenarioSettings:
     """The scenario engine's settings of a person with no file, with the roles the test names replaced by name."""
-    return ScenarioSettings(roles={**shipped_config("scenario")["roles"], **(roles or {})})
+    shipped = shipped_config("scenario")
+    return ScenarioSettings(
+        roles={**shipped["roles"], **(roles or {})}, teams=shipped["teams"], bounds=shipped["bounds"],
+    )
 
 
 def shipped_agents(runtime: str) -> dict:
@@ -44,7 +49,6 @@ class BackendCall:
     instructions: str
     session_id: str | None
     exchange: str
-    bases: tuple[str, ...] | None = None
 
 
 class FakeAgentBackend:
@@ -73,9 +77,8 @@ class FakeAgentBackend:
         instructions: str,
         session_id: str | None = None,
         exchange: str,
-        bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]:
-        call = BackendCall(role, prompt, cwd, instructions, session_id, exchange, bases)
+        call = BackendCall(role, prompt, cwd, instructions, session_id, exchange)
         self.calls.append(call)
         new_sid = self.sid or f"{role}-sid-{len(self.calls)}"
         self.returned.append(new_sid)

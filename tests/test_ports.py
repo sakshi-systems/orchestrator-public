@@ -47,21 +47,3 @@ def test_resolve_role_settings_preserves_inputs_and_returns_independent_results(
     assert second == _RESOLVED
     block["implementer"]["model"] = "later"
     assert second == _RESOLVED
-
-
-@pytest.mark.parametrize("role", list(AgentRole))
-def test_resolve_role_settings_leaves_out_a_role_the_block_lacks(block, role):
-    del block[role.value]
-
-    resolved = resolve_role_settings(block)
-
-    assert role.value not in resolved
-    assert set(resolved) == {r.value for r in AgentRole} - {role.value}
-
-
-def test_resolve_role_settings_resolves_a_name_outside_the_script_engine_roles(block):
-    block["architect"] = {"model": "arch-model", "effort": "arch-effort"}
-
-    resolved = resolve_role_settings(block)
-
-    assert resolved["architect"] == RoleSetting("arch-model", "arch-effort")

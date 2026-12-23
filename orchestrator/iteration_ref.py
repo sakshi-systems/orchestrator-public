@@ -7,11 +7,23 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import git_runner
-from .errors import IterationCommitNotMadeError, IterationRefNotPushedError
+from .artifact_layout import PLANS_DIRNAME, artifact_dir
+from .errors import IterationCommitNotMadeError
 from .git_runner import _as_bytes, run_git_sync
-from .implementer_result import branch_of, laid_ref_of, ref_name_of
 from .ports import IterationState, Repository
+from .repositories import _raise_git_failure
+
+
+def ref_name_of(project_dir: Path, plan_path: Path) -> str:
+    """The task's own name: the plan's stem under its roadmap's artifact segment.
+
+    A plan in the default pair names itself by its stem alone, `01-slug`; a
+    plan a named roadmap holds, under `plans/<segment>/`, carries that segment
+    before its stem, `john-doe/01-slug`, so two roadmaps whose tasks share a
+    stem never share a name.
+    """
+    segment = plan_path.parent.relative_to(artifact_dir(project_dir, PLANS_DIRNAME, None))
+    return "/".join((*segment.parts, plan_path.stem))
 
 
 def ref_of(name: str) -> str:
@@ -28,20 +40,23 @@ def _halted(result, ref: str) -> None:
         )
 
 
-def make_iteration_commit(repository: Repository, task_name: str, iteration: int, base: str) -> IterationState:
+def make_iteration_commit(repository: Repository, task_name: str, iteration: int | None, base: str) -> IterationState:
     """Write the iteration's state as a commit on the task's ref in one
     repository of the run's tree, `task_name` named as that repository names
     it — the project's own name, the folder before it in another — `base`
     the commit the task began on in that repository, as the task's record
     holds it.
 
+    The commit's message is `<task_name>: iteration <N>`, and `task_name`
+    alone where `iteration` is None, `task_name` in both as it is passed.
+
     The tree is the repository's own: the real index's, as the run's staging
     left it, in the project's repository, and — where the repository is one
     several projects share — the base commit's tree with the folder's staged
     state in place of the base's folder, so another project's staged change
-    stays out of the ref a reviewer off the machine reads as this task's
-    work; the parent is the base the task began on, so each iteration's
-    commit holds the task's whole state since the base; and the ref
+    stays out of the ref a reviewer reads as this task's work; the parent is
+    the base the task began on, so each iteration's commit holds the task's
+    whole state since the base; and the ref
     `refs/orchestrator-iteration/<name>` is set to it, one ref for the task
     in that repository, moved to each iteration's commit in
     turn. Nothing is staged, HEAD does not move, and no call names a pathspec,
@@ -53,8 +68,9 @@ def make_iteration_commit(repository: Repository, task_name: str, iteration: int
     directory = repository.directory
 
     tree = _iteration_tree(repository, base, ref)
+    message = task_name if iteration is None else f"{task_name}: iteration {iteration}"
     commit = run_git_sync(
-        ["commit-tree", tree, "-p", base, "-m", f"{task_name}: iteration {iteration}"],
+        ["commit-tree", tree, "-p", base, "-m", message],
         cwd=directory,
     )
     _halted(commit, ref)
@@ -118,92 +134,40 @@ def _iteration_tree(repository: Repository, base: str, ref: str) -> str:
         index.unlink(missing_ok=True)
 
 
-def push_iteration_ref(state: IterationState) -> None:
-    """Push the iteration's ref to the origin of the repository it was made
-    in, so a reviewer off the machine reads the same ref a local one does.
-
-    The push is forced, because each iteration's commit is a sibling of the
-    last. A push that fails, a missing origin included, halts as
-    IterationRefNotPushedError; a push that times out halts as the same error
-    with the bound's text in place of git's.
-    """
-    try:
-        pushed = run_git_sync(
-            ["push", "--force", "origin", f"{state.ref}:{state.ref}"], cwd=state.repository.directory,
-        )
-    except subprocess.TimeoutExpired:
-        raise IterationRefNotPushedError(
-            "The iteration's ref could not be pushed\n"
-            f"{state.ref}\ntimed out after {git_runner.SYNC_GIT_TIMEOUT} seconds"
-        ) from None
-    if pushed.returncode != 0:
-        raise IterationRefNotPushedError(
-            f"The iteration's ref could not be pushed\n{state.ref}\n{pushed.stderr.strip()[:500]}"
-        )
+def share_iteration_state(
+    project_dir: Path, tree: tuple[Repository, ...], plan_path: Path, iteration: int | None, bases: tuple[str, ...],
+) -> tuple[IterationState, ...]:
+    """Share the task's state: in each repository of the run's tree, in its
+    order, stage what the run takes of it and make the iteration's commit on the
+    task's ref over the base at the same index in `bases`, one repository
+    finished before the next. Return the states in the tree's order. A fault of
+    either act surfaces as it is raised."""
+    task_name = ref_name_of(project_dir, plan_path)
+    states = []
+    for index, repository in enumerate(tree):
+        _raise_git_failure(run_git_sync(list(repository.stage), cwd=repository.directory))
+        states.append(make_iteration_commit(repository, task_name, iteration, bases[index]))
+    return tuple(states)
 
 
 def remove_iteration_refs(project_dir: Path, tree: tuple[Repository, ...], plan_path: Path) -> None:
-    """Remove the task's iteration ref, locally and on origin, the branch a
-    Hermes implementer pushed, and the run's own laid ref, so the task's
-    branch carries one commit — in each repository of the run's tree, every
-    name the repository's own, the folder before the task's in another, so
-    one project's removal never takes another's refs.
-
-    The two local refs go in any case; the laid ref is the run's own and never
-    travels to origin. The remote steps ask origin once for the ref and the
-    branch and delete the refs the listing names exactly in one push, and they
-    run whether or not the local removals failed. The listing is read by the
-    delimiters git writes, a newline between records and a tab before the ref
-    name, so a ref name that holds a character Python treats as a line break
-    or a space is read whole. A removal that fails — a non-zero exit of any
-    call, a timeout of any of them, or a listing record with no tab — prints
-    one warning line naming that repository's ref and returns, once for each
-    repository it fails in; no git fault of the removal raises.
+    """Remove the task's iteration ref in each repository of the run's tree,
+    under the repository's own name for it — the folder before the task's in
+    another repository — so one project's removal never takes another's ref.
+    A call that exits non-zero or times out prints one warning line naming that
+    repository's ref, once for each repository it fails in, and no such fault
+    raises.
     """
     task_name = ref_name_of(project_dir, plan_path)
     for repository in tree:
-        name = repository.named(task_name)
-        _remove_repository_refs(repository.directory, ref_of(name), branch_of(name), laid_ref_of(name))
+        _remove_repository_refs(repository.directory, ref_of(repository.named(task_name)))
 
 
-def _remove_repository_refs(directory: Path, ref: str, branch: str, laid: str) -> None:
-    """Remove one repository's refs of the task by today's rule: the local
-    ref and the laid ref in any case, and the ref and the branch on origin
-    where a listing names them."""
-    failed = False
-    for local in (ref, laid):
-        try:
-            if run_git_sync(["update-ref", "-d", local], cwd=directory).returncode != 0:
-                failed = True
-        except subprocess.TimeoutExpired:
-            failed = True
-    wanted = {ref, f"refs/heads/{branch}"}
-    listed = None
+def _remove_repository_refs(directory: Path, ref: str) -> None:
+    """Remove one repository's iteration ref of the task, warning where it cannot."""
     try:
-        listed = run_git_sync(["ls-remote", "origin", ref, f"refs/heads/{branch}"], cwd=directory)
+        failed = run_git_sync(["update-ref", "-d", ref], cwd=directory).returncode != 0
     except subprocess.TimeoutExpired:
         failed = True
-    if listed is not None:
-        if listed.returncode != 0:
-            failed = True
-        else:
-            names = []
-            for record in listed.stdout.split("\n"):
-                if not record:
-                    continue
-                _sha, tab, name = record.partition("\t")
-                if not tab:
-                    failed = True
-                    continue
-                if name in wanted:
-                    names.append(name)
-            if names:
-                deleted = None
-                try:
-                    deleted = run_git_sync(["push", "origin", "--delete", *names], cwd=directory)
-                except subprocess.TimeoutExpired:
-                    failed = True
-                if deleted is not None and deleted.returncode != 0:
-                    failed = True
     if failed:
         print(f">>> WARNING: the iteration's ref {ref} could not be removed, continuing anyway.")

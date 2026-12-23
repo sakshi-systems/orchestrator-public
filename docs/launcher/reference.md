@@ -57,7 +57,7 @@ A valid success example is:
 
 The waiter requires a valid object with exactly these keys and types, the invocation identity it created, and a known outcome token. A missing file, unreadable/malformed JSON, unknown fields/value, non-object data or mismatched identity is unusable proof. The waiter never writes or repairs this child-owned file. Abrupt termination or an early startup failure may leave no proof.
 
-The two outcomes are the same for both engines, and what makes each is stated under [How the end is proved](launcher.md#how-the-end-is-proved): the script engine's `SUCCESS` needs its queue exhausted, and the scenario engine's needs only that the scenario ran to its end with no exception and no stop by the person.
+The two outcomes are the same for both engines, and what makes each is stated under [How the end is proved](launcher.md#how-the-end-is-proved).
 
 ## Invocation evidence
 

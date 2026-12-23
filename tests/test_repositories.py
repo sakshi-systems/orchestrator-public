@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.iteration_ref import ref_of
+from orchestrator.errors import HaltError
 from orchestrator.ports import Repository
-from orchestrator.repositories import find_run_tree, task_bases
+from orchestrator.repositories import find_run_tree, require_clean_tree, task_bases
 from tests.conftest import git_in
 
 
@@ -63,6 +63,21 @@ def test_a_link_finds_the_repository_ai_factory_leads_to(tmp_path):
     assert other.named("01-slug") == "ai-factory/project-a/01-slug"
 
 
+def test_a_link_into_an_ignored_folder_leaves_the_project_s_repository_alone(
+        tmp_path):
+    project = _project(tmp_path, "project")
+    shared = _shared_repository(tmp_path)
+    (shared / ".gitignore").write_text("ai-factory/\n", encoding="utf-8")
+    git_in(shared, "add", "-A")
+    git_in(shared, "commit", "-q", "-m", "the ignore file")
+    folder = shared / "ai-factory" / "project-a"
+    folder.mkdir(parents=True)
+    (folder / "notes.md").write_text("untracked\n", encoding="utf-8")
+    project.joinpath(".ai-factory").symlink_to(folder)
+
+    assert find_run_tree(project) == (Repository(directory=project, folder=None),)
+
+
 def test_an_ai_factory_repository_of_its_own_is_found_with_an_empty_folder(
         tmp_path):
     project = _project(tmp_path, "project")
@@ -83,74 +98,6 @@ def test_an_ai_factory_repository_of_its_own_is_found_with_an_empty_folder(
     assert other.named("01-slug") == "01-slug"
 
 
-@pytest.mark.parametrize("kind", ["ignored", "tracked", "untracked"])
-def test_a_plain_folder_is_the_project_s_repository_alone(tmp_path, kind):
-    project = _project(tmp_path, "project")
-    factory = project / ".ai-factory"
-    (factory / "plans").mkdir(parents=True)
-    (factory / "plans" / "01-slug.md").write_text("# Plan\n", encoding="utf-8")
-    if kind == "ignored":
-        (project / ".gitignore").write_text(".ai-factory/\n", encoding="utf-8")
-        git_in(project, "add", ".gitignore")
-        git_in(project, "commit", "-q", "-m", "ignore the factory")
-    elif kind == "tracked":
-        git_in(project, "add", ".ai-factory")
-        git_in(project, "commit", "-q", "-m", "track the factory")
-
-    tree = find_run_tree(project)
-
-    assert tree == (Repository(directory=project, folder=None),)
-
-
-def test_an_ai_factory_in_no_repository_is_the_project_s_alone(tmp_path):
-    project = _project(tmp_path, "project")
-    elsewhere = tmp_path / "elsewhere"
-    (elsewhere / "artifacts").mkdir(parents=True)
-    project.joinpath(".ai-factory").symlink_to(elsewhere / "artifacts")
-
-    tree = find_run_tree(project)
-
-    assert tree == (Repository(directory=project, folder=None),)
-
-
-def test_a_project_in_no_repository_is_its_repository_alone(tmp_path):
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / ".ai-factory").mkdir()
-
-    tree = find_run_tree(project)
-
-    assert tree == (Repository(directory=project, folder=None),)
-
-
-def test_a_missing_ai_factory_is_the_project_s_alone(tmp_path):
-    project = _project(tmp_path, "project")
-
-    tree = find_run_tree(project)
-
-    assert tree == (Repository(directory=project, folder=None),)
-
-
-def test_two_folders_of_one_repository_never_share_a_name(tmp_path):
-    shared = _shared_repository(tmp_path)
-    names = []
-    for project_name, lab in (("first", "project-a"),
-                              ("second", "project-b")):
-        project = _project(tmp_path, project_name)
-        folder = shared / "ai-factory" / lab
-        folder.mkdir(parents=True)
-        project.joinpath(".ai-factory").symlink_to(folder)
-        tree = find_run_tree(project)
-        assert len(tree) == 2
-        names.append(tree[1].named("01-slug"))
-
-    assert names == ["ai-factory/project-a/01-slug",
-                     "ai-factory/project-b/01-slug"]
-    assert ref_of(names[0]) == (
-        "refs/orchestrator-iteration/ai-factory/project-a/01-slug"
-    )
-
-
 def test_each_base_belongs_to_its_own_repository(tmp_path):
     project = _project(tmp_path, "project")
     shared = _shared_repository(tmp_path)
@@ -168,3 +115,63 @@ def test_each_base_belongs_to_its_own_repository(tmp_path):
     shared_head = git_in(shared, "rev-parse", "HEAD").strip()
     assert project_head != shared_head
     assert task_bases(tree) == (project_head, shared_head)
+
+
+def test_the_tree_s_check_counts_untracked_files_and_passes_over_ignored_ones(tmp_path):
+    project = _project(tmp_path, "project")
+    (project / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    git_in(project, "add", "-A")
+    git_in(project, "commit", "-q", "-m", "the ignore file")
+    git_in(project, "config", "status.showUntrackedFiles", "no")
+    tree = (Repository(directory=project, folder=None),)
+    (project / "ignored.txt").write_text("passed over\n", encoding="utf-8")
+    require_clean_tree(tree)
+
+    (project / "new.txt").write_text("counted\n", encoding="utf-8")
+
+    with pytest.raises(HaltError) as halt:
+        require_clean_tree(tree)
+    assert "new.txt" in str(halt.value)
+    assert "ignored.txt" not in str(halt.value)
+
+
+def _linked_project(tmp_path: Path) -> tuple[Path, Path]:
+    """A project whose `.ai-factory` links into a folder of a shared
+    repository, everything committed in both, so both start clean."""
+    project = _project(tmp_path, "project")
+    shared = _shared_repository(tmp_path)
+    folder = shared / "ai-factory" / "project-a"
+    folder.mkdir(parents=True)
+    (folder / "notes.md").write_text("base\n", encoding="utf-8")
+    git_in(shared, "add", "-A")
+    git_in(shared, "commit", "-q", "-m", "the project's folder")
+    project.joinpath(".ai-factory").symlink_to(folder)
+    git_in(project, "add", "-A")
+    git_in(project, "commit", "-q", "-m", "the link")
+    require_clean_tree(find_run_tree(project))
+    return project, shared
+
+
+def test_a_change_outside_the_project_s_folder_leaves_the_tree_clean(tmp_path):
+    project, shared = _linked_project(tmp_path)
+    (shared / "README.md").write_text("another project's change\n", encoding="utf-8")
+
+    require_clean_tree(find_run_tree(project))
+
+
+def test_every_unclean_repository_is_named_in_the_tree_s_order(tmp_path):
+    project, shared = _linked_project(tmp_path)
+    (project / "code.txt").write_text("half done\n", encoding="utf-8")
+    (shared / "ai-factory" / "project-a" / "notes.md").write_text("changed\n", encoding="utf-8")
+    tree = find_run_tree(project)
+
+    with pytest.raises(HaltError) as halt:
+        require_clean_tree(tree)
+
+    assert str(halt.value).splitlines() == [
+        "A task's first start needs a clean tree",
+        tree[0].label,
+        " M code.txt",
+        tree[1].label,
+        " M ai-factory/project-a/notes.md",
+    ]

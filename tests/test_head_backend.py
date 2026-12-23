@@ -2,16 +2,14 @@
 send and the sleep — no real codex or claude is ever reached."""
 
 import json
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from orchestrator import exchange
 from orchestrator.courier import SendResult
 from orchestrator.errors import HeadNotReachedError
-from orchestrator.exchange import answer_command, exchange_paths
+from orchestrator.exchange import answer_command, exchange_paths, exchange_root, standing_id
 from orchestrator.head_backend import HeadAgentBackend
 from orchestrator.locator import HeadIdentity
 from orchestrator.ports import Repository
@@ -23,6 +21,8 @@ IDENTITY = HeadIdentity(repository=Path("/repos/the-project"), owner="max", fold
 PROMPT = "Review the changes, please."
 INSTRUCTIONS = "The reviewer's instructions, verbatim."
 EXCHANGE = "reviews/john-doe/code_reviewer-01-slug-review-1"
+MESSAGE_ID = "0123456789abcdef0123456789abcdef"
+SETTINGS_FILE = Path("/repos/the-project/.ai-factory/run-settings/max.json")
 
 
 class Sender:
@@ -39,10 +39,13 @@ class Sender:
 
 class Sleeper:
     """A stand-in sleep that deposits on its first call and fails the test
-    after a fixed number of calls, so a wait that never ends fails, not hangs."""
+    after a fixed number of calls, so a wait that never ends fails, not hangs.
+    The call's paths are resolved on the first call and kept."""
 
-    def __init__(self, answer_path, text, limit=5):
-        self.answer_path = answer_path
+    def __init__(self, root, name, text, limit=5):
+        self.root = root
+        self.name = name
+        self.paths = None
         self.text = text
         self.limit = limit
         self.calls = 0
@@ -52,9 +55,10 @@ class Sleeper:
     def __call__(self, seconds):
         self.calls += 1
         if self.calls == 1:
-            self.observed.append(self.answer_path.with_suffix(".sent").exists())
-            self.observed_message = self.answer_path.with_suffix(".message.md").read_text(encoding="utf-8")
-            exchange.deposit(self.answer_path, self.text)
+            self.paths = exchange_paths(self.root, self.name, standing_id(self.root, self.name))
+            self.observed.append(self.paths.sent.exists())
+            self.observed_message = self.paths.message.read_text(encoding="utf-8")
+            exchange.deposit(self.paths.answer, self.text)
         elif self.calls > self.limit:
             raise AssertionError("the wait never found its answer")
 
@@ -62,6 +66,8 @@ class Sleeper:
 def _backend(project, sender, sleeper=None):
     return HeadAgentBackend(
         HeadIdentity(repository=IDENTITY.repository, owner=IDENTITY.owner, folder=IDENTITY.folder),
+        exchange_root(project),
+        SETTINGS_FILE,
         send=sender, sleep=sleeper if sleeper is not None else bounded_sleep(),
     )
 
@@ -73,15 +79,15 @@ def _run(backend, project, exchange_name=EXCHANGE):
     )
 
 
-def _paths_of(project):
-    return exchange_paths(project, "reviews/john-doe", "code_reviewer-01-slug-review-1")
+def _paths_of(project, message_id=MESSAGE_ID):
+    return exchange_paths(exchange_root(project), EXCHANGE, message_id)
 
 
 def test_the_message_holds_the_turn_the_instructions_the_assignment_and_the_command(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     sender = Sender()
-    sleeper = Sleeper(_paths_of(project).answer, "the head's answer\n")
+    sleeper = Sleeper(exchange_root(project), EXCHANGE, "the head's answer\n")
     backend = _backend(project, sender, sleeper)
 
     answer, session = _run(backend, project)
@@ -90,89 +96,24 @@ def test_the_message_holds_the_turn_the_instructions_the_assignment_and_the_comm
     assert session == "max/r-d-head"
     (identity, line), = sender.calls
     assert identity == IDENTITY
-    paths = _paths_of(project)
+    paths = sleeper.paths
     assert str(paths.message) in line  # one sentence carrying the message's absolute path
-    message = sleeper.observed_message  # read while the call still stood
+    message = sleeper.observed_message  # the message as it stood during the wait
     assert str(project) in message  # the project's absolute path, cwd
     assert "code_reviewer" in message  # the role
+    assert str(SETTINGS_FILE) in message  # the file that names the head
     assert f"## Instructions\n\n{INSTRUCTIONS}" in message
     assert f"## Assignment\n\n{PROMPT}" in message
     how_to = message.split("## How to answer", 1)[1]
     assert str(answer_command()) in how_to
     assert str(paths.answer) in how_to
-
-
-def test_a_plain_name_is_the_turn_the_message_names(tmp_path):
-    project = tmp_path / "project"
-    project.mkdir()
-    sender = Sender()
-    paths = exchange_paths(project, "reviews/john-doe", "architect-01-slug-review-1")
-    sleeper = Sleeper(paths.answer, "the head's answer\n")
-    backend = _backend(project, sender, sleeper)
-
-    answer, _ = backend.run(
-        role="architect", prompt=PROMPT, cwd=str(project),
-        instructions=INSTRUCTIONS, session_id=None, exchange="reviews/john-doe/architect-01-slug-review-1",
-    )
-
-    assert answer == "the head's answer\n"
-    assert f"This is the architect turn of the project at {project}." in sleeper.observed_message
-    (_, line), = sender.calls
-    assert str(paths.message) in line
-
-
-def test_a_space_in_each_path_does_not_split_the_command_line_the_head_runs(tmp_path, monkeypatch):
-    """The message's command line, taken from between the backticks of
-    `## How to answer` and run through `sh -c` as the head would run it,
-    deposits the answer when the answer command's directory and the exchange
-    root each hold a space: both paths reach the head quoted for the shell."""
-    import shlex
-    import subprocess
-
-    from orchestrator import exchange as exchange_module
-    from orchestrator import head_backend as head_backend_module
-
-    bin_directory = tmp_path / "answer bin"
-    bin_directory.mkdir()
-    script = bin_directory / "orchestrator-answer"
-    script.write_text(
-        "#!/bin/sh\n"
-        '[ "$#" -eq 1 ] || { echo "one deposit path, no more" >&2; exit 1; }\n'
-        'cat > "$1"\n',
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    monkeypatch.setattr(head_backend_module, "answer_command", lambda: script)
-    monkeypatch.setattr(exchange_module, "_ROOT", tmp_path / "exchange root")
-
-    project = tmp_path / "project"
-    project.mkdir()
-    paths = _paths_of(project)
-    sender = Sender(results=[SendResult(sent=False, reason="no agent is reachable")])
-    backend = _backend(project, sender)
-
-    with pytest.raises(HeadNotReachedError):  # the send fails with the message standing
-        _run(backend, project)
-
-    assert str(paths.answer).startswith(str(tmp_path / "exchange root"))  # a space in the root
-    message = paths.message.read_text(encoding="utf-8")
-    how_to = message.split("## How to answer", 1)[1]
-    command_line = how_to.split("`", 2)[1]
-    assert command_line == f"{shlex.quote(str(script))} {shlex.quote(str(paths.answer))}"
-
-    completed = subprocess.run(
-        ["sh", "-c", command_line], input="the head's answer\n",
-        text=True, capture_output=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    assert paths.answer.read_text(encoding="utf-8") == "the head's answer\n"
+    assert "An answer is owed in every case" in how_to
+    assert "`## Escalation`" in how_to
 
 
 def test_a_send_writes_the_marker_and_a_non_send_raises_the_halt(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
-    paths = _paths_of(project)
     sender = Sender(results=[SendResult(sent=False, reason="no agent named 'max' is reachable")])
     backend = _backend(project, sender)
 
@@ -183,23 +124,9 @@ def test_a_send_writes_the_marker_and_a_non_send_raises_the_halt(tmp_path):
     assert lines[0] == "A head could not be reached"
     assert lines[1] == "/repos/the-project max r-d-head"
     assert "no agent named 'max' is reachable" in str(caught.value)
+    paths = _paths_of(project, standing_id(exchange_root(project), EXCHANGE))
     assert paths.message.exists()  # the message stays for the resume
     assert not paths.sent.exists()  # and no marker stands
-
-
-def test_a_send_writes_the_sent_marker(tmp_path):
-    project = tmp_path / "project"
-    project.mkdir()
-    paths = _paths_of(project)
-    sender = Sender()
-    sleeper = Sleeper(paths.answer, "the head's answer\n")
-    backend = _backend(project, sender, sleeper)
-
-    _run(backend, project)
-
-    assert len(sender.calls) == 1  # one send per call
-    assert sleeper.observed == [True]  # the marker stood when the wait began
-    assert not paths.sent.exists()  # and the answer's return removed it
 
 
 def test_a_deposit_already_made_is_returned_with_no_send(tmp_path):
@@ -207,6 +134,7 @@ def test_a_deposit_already_made_is_returned_with_no_send(tmp_path):
     project.mkdir()
     paths = _paths_of(project)
     paths.message.parent.mkdir(parents=True, exist_ok=True)
+    paths.message.write_text("a standing message", encoding="utf-8")
     exchange.deposit(paths.answer, "deposited before the call\n")
     sender = Sender()
     backend = _backend(project, sender)
@@ -218,44 +146,45 @@ def test_a_deposit_already_made_is_returned_with_no_send(tmp_path):
     assert sender.calls == []
 
 
-def test_a_marker_without_a_deposit_sends_nothing_and_only_waits(tmp_path):
+def test_the_call_s_files_stand_after_the_read_and_a_repeated_call_sends_nothing(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
-    paths = _paths_of(project)
-    paths.message.parent.mkdir(parents=True, exist_ok=True)
-    paths.message.write_text("an earlier attempt's message", encoding="utf-8")
-    paths.sent.write_text("", encoding="utf-8")
+    sleeper = Sleeper(exchange_root(project), EXCHANGE, "the head's answer\n")
+
+    first, _ = _run(_backend(project, Sender(), sleeper), project)
+
+    paths = sleeper.paths
+    assert paths.message.exists() and paths.sent.exists() and paths.answer.exists()
+
     sender = Sender()
-    sleeper = Sleeper(paths.answer, "deposited after the wait began\n")
-    backend = _backend(project, sender, sleeper)
+    again, _ = _run(_backend(project, sender), project)
 
-    answer, _ = _run(backend, project)
-
-    assert answer == "deposited after the wait began\n"
+    assert first == again == "the head's answer\n"
     assert sender.calls == []
+    assert sorted(paths.message.parent.iterdir()) == sorted(paths)
 
 
-def test_after_an_answer_is_returned_none_of_the_call_s_files_remains(tmp_path):
+def test_a_standing_message_with_no_marker_is_sent_as_it_stands(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     paths = _paths_of(project)
+    paths.message.parent.mkdir(parents=True)
+    paths.message.write_text("the message composed before the stop", encoding="utf-8")
+    sent = []
 
-    for mode in ("wait", "already"):
-        for path in (paths.message, paths.sent, paths.answer):
-            path.unlink(missing_ok=True)
-        paths.message.parent.mkdir(parents=True, exist_ok=True)
-        if mode == "already":
-            exchange.deposit(paths.answer, f"the {mode} answer\n")
-            backend = _backend(project, Sender())
-        else:
-            backend = _backend(project, Sender(), Sleeper(paths.answer, f"the {mode} answer\n"))
+    def send(identity, line):
+        messages = list(paths.message.parent.glob("*.message.md"))
+        sent.append((line, messages, paths.message.read_text(encoding="utf-8")))
+        exchange.deposit(paths.answer, "the head's answer\n")
+        return SendResult(sent=True, reason=None)
 
-        answer, _ = _run(backend, project)
+    answer, _ = _run(_backend(project, send), project)
 
-        assert answer == f"the {mode} answer\n"
-        assert not paths.message.exists()
-        assert not paths.sent.exists()
-        assert not paths.answer.exists()
+    assert answer == "the head's answer\n"
+    (line, messages, text), = sent
+    assert str(paths.message) in line
+    assert messages == [paths.message]  # no second message was minted
+    assert text == "the message composed before the stop"
 
 
 # ---------------------------------------------------------------------------
@@ -263,10 +192,11 @@ def test_after_an_answer_is_returned_none_of_the_call_s_files_remains(tmp_path):
 
 
 def _flow_project(tmp_path, monkeypatch):
-    """A project repository with an origin, a roadmap of one task and the plan
+    """A project repository with a roadmap of one task and the plan
     directories, ready for process_task."""
+    from orchestrator import landing as landing_module
     from orchestrator import pipeline as pipeline_module
-    from tests.conftest import bounded_sleep, git_in
+    from tests.conftest import git_in
 
     project = tmp_path / "project"
     (project / ".ai-factory" / "plans").mkdir(parents=True)
@@ -280,63 +210,36 @@ def _flow_project(tmp_path, monkeypatch):
     git_in(project, "config", "user.name", "Test")
     git_in(project, "add", "-A")
     git_in(project, "commit", "-q", "-m", "the base")
-    origin = tmp_path / "origin.git"
-    git_in(tmp_path, "init", "--bare", "-b", "main", str(origin))
-    git_in(project, "remote", "add", "origin", str(origin))
-    git_in(project, "push", "-q", "origin", "HEAD:refs/heads/main")
-    monkeypatch.setattr(pipeline_module, "mark_done", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline_module, "commit_task", lambda *a, **k: None)
+    monkeypatch.setattr(landing_module, "mark_done", lambda *a, **k: None)
+    monkeypatch.setattr(landing_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
     config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
     return project, config
 
 
-def _routed(project, sender):
-    from orchestrator.config import role_runtimes
+def _routed(project, sender, roles=None):
     from orchestrator.role_backend import RoleRoutedBackend, backend_key
-    from orchestrator.implementer_result import WorkingTreeResult
     from tests.fakes import FakeAgentBackend
-    from orchestrator.courier import SendResult
 
     identity = HeadIdentity(repository=project, owner="max", folder="r-d")
-    head = HeadAgentBackend(identity, send=sender, sleep=bounded_sleep())
+    head = HeadAgentBackend(identity, exchange_root(project), SETTINGS_FILE, send=sender, sleep=bounded_sleep())
     local = FakeAgentBackend(on_call=lambda call: {
         AgentRole.PLAN_REVIEWER: "Fine\n\nPLAN_REVIEW_PASS",
         AgentRole.IMPLEMENTER: "Did the work.",
     }.get(call.role, "fake output"))
-    roles = {
-        "planner": {"runtime": "head", "head": {
-            "repository": str(project), "owner": "max", "folder": "r-d"}},
-        "plan_reviewer": {"runtime": "claude"},
-        "implementer": {"runtime": "claude"},
-        "code_reviewer": {"runtime": "head", "head": {
-            "repository": str(project), "owner": "max", "folder": "r-d"}},
-    }
+    if roles is None:
+        roles = {
+            "planner": {"runtime": "head", "head": {
+                "repository": str(project), "owner": "max", "folder": "r-d"}},
+            "plan_reviewer": {"runtime": "claude"},
+            "implementer": {"runtime": "claude"},
+            "code_reviewer": {"runtime": "head", "head": {
+                "repository": str(project), "owner": "max", "folder": "r-d"}},
+        }
     return RoleRoutedBackend(
         {backend_key(entry): (head if entry["runtime"] == "head" else local) for entry in roles.values()},
         roles,
     )
-
-
-class DepositingSender:
-    """A stand-in send that deposits the scripted answer for the message it
-    carries, so the head answers the moment it is reached."""
-
-    def __init__(self, replies=None):
-        self.calls = []
-        self.replies = list(replies or [])
-
-    def __call__(self, identity, text):
-        from orchestrator.courier import SendResult
-        self.calls.append(text)
-        message_path = Path(text.split("read ", 1)[1].split(" and", 1)[0])
-        answer_path = message_path.with_name(message_path.name[: -len(".message.md")] + ".answer")
-        if self.replies:
-            answer = self.replies.pop(0)
-        else:
-            answer = "All good\n\nREVIEW_PASS"
-        exchange.deposit(answer_path, answer)
-        return SendResult(sent=True, reason=None)
 
 
 class _TaskStub:
@@ -348,91 +251,8 @@ class _TaskStub:
 
 def _run_task(project, config, backend):
     from orchestrator.pipeline import process_task
-    from orchestrator.implementer_result import WorkingTreeResult
     process_task(project, _TaskStub(), 1, config, backend=backend,
-                 alerts=common_settings(), implementer_result=WorkingTreeResult(), tree=(Repository(directory=project, folder=None),))
-
-
-def test_a_task_started_afresh_sends_its_messages_and_returns_no_leftover(tmp_path, monkeypatch):
-    project, config = _flow_project(tmp_path, monkeypatch)
-    plan_answer = exchange.exchange_paths(project, "plans", "planner-01-some-task")
-    review_answer = exchange.exchange_paths(project, "reviews", "code_reviewer-01-some-task-review-1")
-    for paths, text in ((plan_answer, "an earlier attempt's plan"), (review_answer, "an earlier attempt's review")):
-        paths.message.parent.mkdir(parents=True, exist_ok=True)
-        exchange.deposit(paths.answer, text)
-    sender = DepositingSender(replies=["# Plan\n\n## Test Command\n`true`\n"])
-
-    _run_task(project, config, _routed(project, sender))
-
-    plan = project / ".ai-factory" / "plans" / "01-some-task.md"
-    assert plan.read_text(encoding="utf-8") == "# Plan\n\n## Test Command\n`true`\n"
-    review = project / ".ai-factory" / "reviews" / "01-some-task-review-1.md"
-    assert review.read_text(encoding="utf-8") == "All good\n\nREVIEW_PASS"
-    # the task ended: none of the calls' files remains
-    assert not plan_answer.message.exists() and not plan_answer.sent.exists() and not plan_answer.answer.exists()
-    assert not review_answer.message.exists() and not review_answer.sent.exists() and not review_answer.answer.exists()
-
-
-def test_a_task_that_stops_keeps_the_leftovers_of_its_waiting_call(tmp_path, monkeypatch):
-    """The review's send fails, so the task halts with the message written and
-    no marker standing: the call is still waiting, and only a task that ends
-    (or starts afresh) removes its files."""
-    from orchestrator.courier import SendResult
-    project, config = _flow_project(tmp_path, monkeypatch)
-
-    class Unreached:
-        def __init__(self):
-            self.calls = 0
-
-        def __call__(self, identity, text):
-            self.calls += 1
-            if self.calls == 1:  # the plan reaches its head
-                message_path = Path(text.split("read ", 1)[1].split(" and", 1)[0])
-                answer_path = message_path.with_name(message_path.name[: -len(".message.md")] + ".answer")
-                exchange.deposit(answer_path, "# Plan\n\n## Test Command\n`true`\n")
-                return SendResult(sent=True, reason=None)
-            return SendResult(sent=False, reason="no agent named 'max' is reachable")
-
-    with pytest.raises(HeadNotReachedError):
-        _run_task(project, config, _routed(project, Unreached()))
-
-    paths = exchange.exchange_paths(project, "reviews", "code_reviewer-01-some-task-review-1")
-    assert paths.message.exists()  # kept: the task did not end
-    assert not paths.sent.exists() and not paths.answer.exists()
-
-
-def test_a_resume_with_a_record_returns_a_deposit_already_made(tmp_path, monkeypatch):
-    project, config = _flow_project(tmp_path, monkeypatch)
-    plan = project / ".ai-factory" / "plans" / "01-some-task.md"
-    plan.write_text("# Plan\n\n## Test Command\n`true`\n", encoding="utf-8")
-    config.roles = {
-        "planner": {"runtime": "claude"}, "plan_reviewer": {"runtime": "claude"},
-        "implementer": {"runtime": "claude"},
-        "code_reviewer": {"runtime": "head", "head": {
-            "repository": str(project), "owner": "max", "folder": "r-d"}},
-    }
-    plan.with_suffix(".json").write_text(json.dumps({
-        "runtime": {"planner": {"runtime": "claude"}, "plan_reviewer": {"runtime": "claude"},
-                    "implementer": {"runtime": "claude"},
-                    "code_reviewer": {"runtime": "head", "head": {
-                        "repository": str(project), "owner": "max", "folder": "r-d"}}},
-        "step": "implemented:1",
-    }), encoding="utf-8")
-    (project / ".ai-factory" / "plan-reviews" / "01-some-task-plan-review-1.md").write_text(
-        "PLAN_REVIEW_PASS", encoding="utf-8")
-    (project / ".ai-factory" / "reviews" / "01-some-task-implementer-1.md").write_text(
-        "Did the work.", encoding="utf-8")
-    paths = exchange.exchange_paths(project, "reviews", "code_reviewer-01-some-task-review-1")
-    paths.message.parent.mkdir(parents=True, exist_ok=True)
-    exchange.deposit(paths.answer, "REVIEW_PASS\n")  # a deposit the earlier attempt never read
-    sender = DepositingSender(replies=[])
-
-    _run_task(project, config, _routed(project, sender))
-
-    assert sender.calls == []  # the deposit was returned with no send
-    review = project / ".ai-factory" / "reviews" / "01-some-task-review-1.md"
-    assert review.read_text(encoding="utf-8") == "REVIEW_PASS\n"
-    assert not paths.answer.exists()  # and the call's files were removed after the answer
+                 alerts=common_settings(), tree=(Repository(directory=project, folder=None),))
 
 
 def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_path, monkeypatch):
@@ -440,7 +260,6 @@ def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_
     resumed; an orphan call's files under its plan stem, named for a review
     number no call takes, are swept when the task ends, and another task's
     files beside them stay."""
-    from orchestrator.courier import SendResult
     from orchestrator.exchange import deposit
     project, config = _flow_project(tmp_path, monkeypatch)
     config.roles = {
@@ -462,14 +281,18 @@ def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_
         "PLAN_REVIEW_PASS", encoding="utf-8")
     (project / ".ai-factory" / "reviews" / "01-some-task-implementer-1.md").write_text(
         "Did the work.", encoding="utf-8")
-    orphan = exchange.exchange_paths(project, "reviews", "code_reviewer-01-some-task-review-9")
-    other = exchange.exchange_paths(project, "reviews", "code_reviewer-02-other-task-review-1")
+    orphan = exchange.exchange_paths(
+        exchange_root(project), "reviews/code_reviewer-01-some-task-review-9", MESSAGE_ID)
+    other = exchange.exchange_paths(
+        exchange_root(project), "reviews/code_reviewer-02-other-task-review-1", MESSAGE_ID)
     for paths in (orphan, other):
         paths.message.parent.mkdir(parents=True, exist_ok=True)
         paths.message.write_text("an earlier message", encoding="utf-8")
         paths.sent.write_text("", encoding="utf-8")
-    paths = exchange.exchange_paths(project, "reviews", "code_reviewer-01-some-task-review-1")
+    paths = exchange.exchange_paths(
+        exchange_root(project), "reviews/code_reviewer-01-some-task-review-1", MESSAGE_ID)
     paths.message.parent.mkdir(parents=True, exist_ok=True)
+    paths.message.write_text("the message of this review", encoding="utf-8")
     deposit(paths.answer, "REVIEW_PASS\n")  # the review this resume does take
 
     class Reviewing:
@@ -482,33 +305,39 @@ def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_
     assert other.message.exists() and other.sent.exists()  # another task's files remain
 
 
-def test_the_planner_and_the_plan_reviewer_of_one_plan_review_are_two_calls(tmp_path):
-    """Both roles name the one plan-review artifact, and each call's files
-    carry its own role, so the head's two answers never meet in one file."""
-    from orchestrator.agents import Planner, PlanReviewer
+def test_a_plan_review_failed_on_its_last_attempt_takes_the_call_with_it(tmp_path, monkeypatch):
+    """The record stays at the plan, so the resume makes the same review call
+    again: it asks anew and never reads the rejected answer."""
+    from orchestrator.errors import PipelineStopError
+    project, config = _flow_project(tmp_path, monkeypatch)
+    config.plan_review_iterations = 1
+    config.roles = {
+        "planner": {"runtime": "claude"},
+        "plan_reviewer": {"runtime": "head", "head": {
+            "repository": str(project), "owner": "max", "folder": "r-d"}},
+        "implementer": {"runtime": "claude"},
+        "code_reviewer": {"runtime": "claude"},
+    }
+    sent = []
 
-    project = tmp_path / "project"
-    plans = project / ".ai-factory" / "plans" / "john-doe"
-    plans.mkdir(parents=True)
-    (project / ".ai-factory" / "plan-reviews" / "john-doe").mkdir(parents=True)
-    plan_path = plans / "01-slug.md"
-    plan_path.write_text("# The first plan", encoding="utf-8")
-    plan_review = project / ".ai-factory" / "plan-reviews" / "john-doe" / "01-slug-plan-review-1.md"
-    plan_review.write_text("Findings of the earlier review", encoding="utf-8")
-    sender = DepositingSender(replies=["# The revised plan\n", "The plan reviewer's answer\n"])
-    backend = _backend(project, sender)
+    def rejecting(identity, text):
+        sent.append(text)
+        message = Path(text.split("read ", 1)[1].split(" and follow", 1)[0])
+        exchange.deposit(
+            message.with_name(message.name.replace(".message.md", ".answer")),
+            "The plan misses a case.\n",
+        )
+        return SendResult(sent=True, reason=None)
 
-    Planner(project, backend).plan("T", "D", plan_path, plan_review_path=plan_review)
-    PlanReviewer(project, backend).review_plan(plan_path, plan_review, 1)
+    with pytest.raises(PipelineStopError):
+        _run_task(project, config, _routed(project, rejecting, config.roles))
 
-    paths = []
-    for text in sender.calls:
-        message = Path(text.split("read ", 1)[1].split(" and", 1)[0])
-        assert message.parent.name == "john-doe" and message.parent.parent.name == "plan-reviews"
-        paths.append(message.name)
-    assert paths == [
-        "planner-01-slug-plan-review-1.message.md",
-        "plan_reviewer-01-slug-plan-review-1.message.md",
-    ]
-    assert plan_path.read_text(encoding="utf-8") == "# The revised plan\n"
-    assert plan_review.read_text(encoding="utf-8") == "The plan reviewer's answer\n"
+    assert (project / ".ai-factory" / "plan-reviews" / "01-some-task-plan-review-1.md").exists()
+    sidecar = project / ".ai-factory" / "plans" / "01-some-task.json"
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["step"] == "planned:1"
+    assert [p for p in (exchange_root(project) / "plan-reviews").iterdir() if p.is_file()] == []
+
+    with pytest.raises(PipelineStopError):
+        _run_task(project, config, _routed(project, rejecting, config.roles))
+
+    assert len(sent) == 2

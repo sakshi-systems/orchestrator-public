@@ -1,31 +1,50 @@
 from __future__ import annotations
 
-import json
+from pathlib import Path
 
 import pytest
 
-from orchestrator import main as main_module
-from orchestrator.errors import EscalationError, HaltError, PipelineStopError, RunStoppedError
-from orchestrator.run_record import RunRecord
-from orchestrator.scenario_file import Cycle, Scenario, Step
-from orchestrator.scenario_run import PositionMiss, StartPoint, resolve_position, run_scenario, top_of
+from orchestrator.errors import HaltError
+from orchestrator.exchange import answer_copy
+from orchestrator.ports import StepResult
+from orchestrator.scenario_file import Cycle, Scenario, ScenarioCall, Step
+from orchestrator.scenario_run import (
+    PositionMiss,
+    RunCall,
+    ScenarioEnd,
+    StartPoint,
+    resolve_position,
+    run_scenario,
+    top_of,
+)
 
 
 class StepFailed(Exception):
     pass
 
 
+_CALLS = Path("/calls")
+
+
 class LoggingRecord:
-    """A run record that logs its calls into a list the steps may share."""
+    """A run record that logs its calls into a list the steps may share, and
+    keeps a copy of the names and of the printed values each write carried."""
 
     def __init__(self, events: list | None = None) -> None:
         self.events = [] if events is None else events
+        self.written: list[dict] = []
+        self.written_values: list[dict] = []
 
     def read(self) -> None:
         return None
 
-    def write(self, position) -> None:
+    def write(self, position, deposits, values) -> None:
         self.events.append(("write", tuple(position)))
+        self.written.append(dict(deposits))
+        self.written_values.append(dict(values))
+
+    def deposit_path(self, place) -> Path:
+        return answer_copy(_CALLS, "/".join(place))
 
     def remove(self) -> None:
         self.events.append(("remove",))
@@ -36,14 +55,14 @@ def _logged(events: list, outcomes: dict[str, list] | None = None):
     `outcomes` takes the next of its list, an exception being raised; any other
     value returns "ok"."""
 
-    def run(value, options):
-        events.append(("step", value))
-        if outcomes is None or value not in outcomes:
-            return "ok"
-        outcome = outcomes[value].pop(0)
+    def run(call):
+        events.append(("step", call.value))
+        if outcomes is None or call.value not in outcomes:
+            return StepResult("ok")
+        outcome = outcomes[call.value].pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
-        return outcome
+        return StepResult(outcome)
 
     return run
 
@@ -52,120 +71,53 @@ def test_steps_run_in_order_once_with_their_values():
     calls: list[tuple[str, str]] = []
 
     def record(name: str):
-        def run(value, options):
-            calls.append((name, value))
-            return "ok"
+        def run(call):
+            calls.append((name, call.value))
+            return StepResult("ok")
 
         return run
 
     kinds = {"a": record("a"), "b": record("b")}
     scenario = Scenario(steps=(Step("a", "x"), Step("b", "y"), Step("a", "z")))
 
-    run_scenario(scenario, kinds, LoggingRecord(), top_of(scenario))
+    run_scenario(scenario, kinds, LoggingRecord(), top_of(scenario), lambda: False)
 
     assert calls == [("a", "x"), ("b", "y"), ("a", "z")]
-
-
-def test_step_options_reach_the_callable_as_given():
-    seen: list[object] = []
-
-    def run(value, options):
-        seen.append((value, options))
-        return "ok"
-
-    scenario = Scenario(steps=(Step("a", "x", {"stop": "closure-owed"}), Step("a", "y")))
-
-    run_scenario(scenario, {"a": run}, LoggingRecord(), top_of(scenario))
-
-    assert seen == [("x", {"stop": "closure-owed"}), ("y", {})]
-
-
-def test_raising_step_stops_the_scenario():
-    calls: list[tuple[str, str]] = []
-    failure = StepFailed("second step")
-
-    def ok(value, options):
-        calls.append(("a", value))
-        return "ok"
-
-    def fail(value, options):
-        calls.append(("b", value))
-        raise failure
-
-    scenario = Scenario(steps=(Step("a", "x"), Step("b", "y"), Step("a", "z")))
-
-    with pytest.raises(StepFailed) as raised:
-        run_scenario(scenario, {"a": ok, "b": fail}, LoggingRecord(), top_of(scenario))
-
-    assert raised.value is failure
-    assert calls == [("a", "x"), ("b", "y")]
 
 
 def test_cycle_repeats_its_steps_until_one_returns_until_then_the_scenario_goes_on():
     calls: list[str] = []
     b_passes = 0
 
-    def a(value, options):
-        calls.append(value)
-        return "again"
+    def a(call):
+        calls.append(call.value)
+        return StepResult("again")
 
-    def b(value, options):
+    def b(call):
         nonlocal b_passes
         b_passes += 1
-        calls.append(value)
-        return "stop" if b_passes == 2 else "again"
+        calls.append(call.value)
+        return StepResult("stop" if b_passes == 2 else "again")
 
     scenario = Scenario(
         steps=(Cycle("stop", (Step("a", "a"), Step("b", "b"))), Step("a", "after"))
     )
 
-    run_scenario(scenario, {"a": a, "b": b}, LoggingRecord(), top_of(scenario))
+    run_scenario(scenario, {"a": a, "b": b}, LoggingRecord(), top_of(scenario), lambda: False)
 
     assert calls == ["a", "b", "a", "b", "after"]
-
-
-def test_cycle_ends_at_the_first_member_returning_until_and_skips_the_rest_of_the_pass():
-    calls: list[str] = []
-
-    def first(value, options):
-        calls.append(value)
-        return "stop"
-
-    def later(value, options):
-        calls.append(value)
-        return "ok"
-
-    scenario = Scenario(steps=(Cycle("stop", (Step("f", "first"), Step("l", "later"))),))
-
-    run_scenario(scenario, {"f": first, "l": later}, LoggingRecord(), top_of(scenario))
-
-    assert calls == ["first"]
-
-
-def test_an_outcome_no_cycle_names_lets_a_plain_step_go_on():
-    calls: list[str] = []
-
-    def run(value, options):
-        calls.append(value)
-        return "closure-owed"
-
-    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y")))
-
-    run_scenario(scenario, {"a": run}, LoggingRecord(), top_of(scenario))
-
-    assert calls == ["x", "y"]
 
 
 def test_exception_inside_a_cycle_ends_the_scenario():
     calls: list[str] = []
     failure = StepFailed("in the cycle")
 
-    def ok(value, options):
-        calls.append(value)
-        return "again"
+    def ok(call):
+        calls.append(call.value)
+        return StepResult("again")
 
-    def fail(value, options):
-        calls.append(value)
+    def fail(call):
+        calls.append(call.value)
         raise failure
 
     scenario = Scenario(
@@ -173,7 +125,7 @@ def test_exception_inside_a_cycle_ends_the_scenario():
     )
 
     with pytest.raises(StepFailed) as raised:
-        run_scenario(scenario, {"a": ok, "b": fail}, LoggingRecord(), top_of(scenario))
+        run_scenario(scenario, {"a": ok, "b": fail}, LoggingRecord(), top_of(scenario), lambda: False)
 
     assert raised.value is failure
     assert calls == ["a", "b"]
@@ -183,7 +135,7 @@ def test_the_first_place_is_written_before_the_first_step_and_each_later_one_as_
     events: list = []
     scenario = Scenario(steps=(Step("a", "x"), Step("a", "y"), Step("a", "z")))
 
-    run_scenario(scenario, {"a": _logged(events)}, LoggingRecord(events), top_of(scenario))
+    run_scenario(scenario, {"a": _logged(events)}, LoggingRecord(events), top_of(scenario), lambda: False)
 
     assert events == [
         ("write", ("0-x",)),
@@ -196,83 +148,22 @@ def test_the_first_place_is_written_before_the_first_step_and_each_later_one_as_
     ]
 
 
-def test_a_cycle_moves_member_by_member_and_back_to_the_first_then_on_to_the_next_item():
-    events: list = []
-    scenario = Scenario(
-        steps=(Cycle("stop", (Step("a", "a"), Step("a", "b"))), Step("a", "after"))
-    )
-    step = _logged(events, {"a": ["ok", "ok"], "b": ["ok", "stop"]})
-
-    run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario))
-
-    assert events == [
-        ("write", ("0-cycle", "0-a")),
-        ("step", "a"),
-        ("write", ("0-cycle", "1-b")),
-        ("step", "b"),
-        ("write", ("0-cycle", "0-a")),
-        ("step", "a"),
-        ("write", ("0-cycle", "1-b")),
-        ("step", "b"),
-        ("write", ("1-after",)),
-        ("step", "after"),
-        ("remove",),
-    ]
-
-
-def test_a_member_returning_until_skips_the_later_members_and_moves_to_the_next_item():
-    events: list = []
-    scenario = Scenario(
-        steps=(
-            Step("a", "before"),
-            Cycle("stop", (Step("a", "a"), Step("a", "b"))),
-            Step("a", "after"),
-        )
-    )
-
-    run_scenario(scenario, {"a": _logged(events, {"a": ["stop"]})}, LoggingRecord(events), top_of(scenario))
-
-    assert events == [
-        ("write", ("0-before",)),
-        ("step", "before"),
-        ("write", ("1-cycle", "0-a")),
-        ("step", "a"),
-        ("write", ("2-after",)),
-        ("step", "after"),
-        ("remove",),
-    ]
-
-
 def test_an_end_by_until_of_a_last_cycle_removes_the_record():
     events: list = []
     scenario = Scenario(steps=(Cycle("stop", (Step("a", "a"), Step("a", "b"))),))
 
-    run_scenario(scenario, {"a": _logged(events, {"b": ["stop"]})}, LoggingRecord(events), top_of(scenario))
+    run_scenario(scenario, {"a": _logged(events, {"b": ["stop"]})}, LoggingRecord(events), top_of(scenario), lambda: False)
 
     assert events == [
-        ("write", ("0-cycle", "0-a")),
+        ("write", ("0-cycle", "1", "0-a")),
         ("step", "a"),
-        ("write", ("0-cycle", "1-b")),
+        ("write", ("0-cycle", "1", "1-b")),
         ("step", "b"),
         ("remove",),
     ]
 
 
-def test_a_normal_return_with_the_stop_requested_removes_the_record(monkeypatch):
-    monkeypatch.setattr(main_module.state, "stop_requested", False)
-    events: list = []
-
-    def stop(value, options):
-        main_module.state.stop_requested = True
-        return "ok"
-
-    scenario = Scenario(steps=(Step("a", "x"),))
-    run_scenario(scenario, {"a": stop}, LoggingRecord(events), top_of(scenario))
-
-    assert events == [("write", ("0-x",)), ("remove",)]
-
-
-_ENDS = [HaltError, EscalationError, PipelineStopError, RunStoppedError, RuntimeError]
+_ENDS = [HaltError, RuntimeError]
 
 
 @pytest.mark.parametrize("error", _ENDS)
@@ -282,7 +173,7 @@ def test_an_end_by_an_exception_leaves_the_record_at_the_step_that_raised(error)
     step = _logged(events, {"y": [error("the second step ends the run")]})
 
     with pytest.raises(error):
-        run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario))
+        run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: False)
 
     assert events == [
         ("write", ("0-x",)),
@@ -292,111 +183,1053 @@ def test_an_end_by_an_exception_leaves_the_record_at_the_step_that_raised(error)
     ]
 
 
-@pytest.mark.parametrize("error", _ENDS)
-def test_the_record_file_keeps_the_position_after_an_end_by_an_exception(tmp_path, error):
-    record = RunRecord(tmp_path, "s", ())
-    scenario = Scenario(
-        steps=(Step("a", "x"), Cycle("stop", (Step("a", "a"), Step("a", "b"))))
-    )
-    step = _logged([], {"b": [error("the cycle's second member ends the run")]})
-
-    with pytest.raises(error):
-        run_scenario(scenario, {"a": step}, record, top_of(scenario))
-
-    assert json.loads(record.path.read_text(encoding="utf-8")) == {
-        "position": ["1-cycle", "1-b"]
-    }
-
-
-def test_the_top_of_a_scenario_whose_first_item_is_a_cycle_names_its_first_member():
-    events: list = []
-    scenario = Scenario(steps=(Cycle("stop", (Step("a", "a"), Step("a", "b"))),))
-
-    assert top_of(scenario) == StartPoint(0, 0)
-
-    run_scenario(scenario, {"a": _logged(events, {"a": ["stop"]})}, LoggingRecord(events), top_of(scenario))
-
-    assert events[0] == ("write", ("0-cycle", "0-a"))
-
-
-def test_the_top_of_a_scenario_whose_first_item_is_a_plain_step_names_no_member():
-    assert top_of(Scenario(steps=(Step("a", "x"),))) == StartPoint(0, None)
-
-
 _RESUMED = Scenario(steps=(Step("a", "x"), Cycle("stop", (Step("a", "walk"), Step("a", "close")))))
-
-
-@pytest.mark.parametrize(
-    "position, start",
-    [
-        (["0-x"], StartPoint(0, None)),
-        (["1-cycle", "0-walk"], StartPoint(1, 0)),
-        (["1-cycle", "1-close"], StartPoint(1, 1)),
-    ],
-)
-def test_a_position_resolves_to_its_step_or_cycle_member(position, start):
-    assert resolve_position(_RESUMED, position) == start
-
-
-def test_a_position_of_a_later_plain_step_resolves_to_its_index():
-    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y")))
-
-    assert resolve_position(scenario, ["1-y"]) == StartPoint(1, None)
-
-
-@pytest.mark.parametrize(
-    "position, missing",
-    [
-        (["0-y"], "0-y"),
-        (["2-x"], "2-x"),
-        (["0-x", "0-walk"], "0-x/0-walk"),
-        (["1-cycle"], "1-cycle"),
-        (["1-cycle", "0-walk", "0-walk"], "1-cycle/0-walk/0-walk"),
-        (["1-cycle", "1-walk"], "1-cycle/1-walk"),
-        (["1-cycle", "2-walk"], "1-cycle/2-walk"),
-        (["01-cycle", "0-walk"], "01-cycle/0-walk"),
-        (["\u00b2-x"], "\u00b2-x"),
-        ([], "an empty position"),
-    ],
-    ids=[
-        "other-value", "index-gone", "too-deep-for-a-step", "no-member", "too-deep-for-a-cycle",
-        "other-member-value", "member-index-gone", "padded-index", "superscript-index", "empty",
-    ],
-)
-def test_a_position_the_scenario_does_not_hold_is_a_miss_naming_it_whole(position, missing):
-    with pytest.raises(PositionMiss) as miss:
-        resolve_position(_RESUMED, position)
-
-    assert str(miss.value) == missing
 
 
 def test_a_restart_at_a_cycle_member_runs_it_again_and_the_next_pass_begins_at_the_first():
     events: list = []
-    step = _logged(events, {"close": ["ok", "stop"]})
+    logged = _logged(events, {"close": ["ok", "stop"]})
+    places: list[tuple[str, ...]] = []
 
-    run_scenario(_RESUMED, {"a": step}, LoggingRecord(events), StartPoint(1, 1))
+    def step(call):
+        places.append(call.place)
+        return logged(call)
+
+    run_scenario(_RESUMED, {"a": step}, LoggingRecord(events), StartPoint(1, 1, 2), lambda: False)
 
     assert events == [
-        ("write", ("1-cycle", "1-close")),
+        ("write", ("1-cycle", "2", "1-close")),
         ("step", "close"),
-        ("write", ("1-cycle", "0-walk")),
+        ("write", ("1-cycle", "3", "0-walk")),
         ("step", "walk"),
-        ("write", ("1-cycle", "1-close")),
+        ("write", ("1-cycle", "3", "1-close")),
         ("step", "close"),
         ("remove",),
     ]
+    assert places == [event[1] for event in events if event[0] == "write"]
 
 
-def test_a_restart_at_a_later_step_writes_absolute_places_and_runs_nothing_before_it():
+@pytest.mark.parametrize(("scenario", "first", "moved"), [
+    (
+        Scenario(steps=(Cycle("stop", (Step("a", "x"), Step("a", "y"))),)),
+        ("0-cycle", "1", "0-x"),
+        ("0-cycle", "1", "1-y"),
+    ),
+    (Scenario(steps=(Step("a", "x"), Step("a", "y"))), ("0-x",), ("1-y",)),
+], ids=["inside-a-cycle", "between-top-level-items"])
+def test_a_stop_requested_during_a_step_ends_the_run_after_the_move_and_before_the_next_step(scenario, first, moved):
     events: list = []
-    scenario = Scenario(steps=tuple(Step("a", value) for value in "wxyz"))
+    stop: list[bool] = []
 
-    run_scenario(scenario, {"a": _logged(events)}, LoggingRecord(events), StartPoint(2, None))
+    def step(call):
+        events.append(("step", call.value))
+        stop.append(True)
+        return StepResult("ok")
 
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: bool(stop))
+
+    assert end is ScenarioEnd.STOPPED
+    assert events == [("write", first), ("step", "x"), ("write", moved)]
+
+
+def test_a_stop_requested_during_the_last_step_leaves_a_finished_run():
+    events: list = []
+    stop: list[bool] = []
+    scenario = Scenario(steps=(Step("a", "x"),))
+
+    def step(call):
+        stop.append(True)
+        return StepResult("ok")
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: bool(stop))
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [("write", ("0-x",)), ("remove",)]
+
+
+def test_the_names_a_start_holds_are_written_first_and_reach_the_step_as_paths():
+    named: list = []
+    record = LoggingRecord()
+    scenario = Scenario(steps=(Step("a", "x", name="first"), Step("a", "y"), Step("a", "z", name="later")))
+
+    def step(call):
+        named.append(dict(call.named))
+        return StepResult("ok")
+
+    run_scenario(scenario, {"a": step}, record, StartPoint(1, None, None, {"first": ["0-x"]}), lambda: False)
+
+    assert record.written[0] == {"first": ["0-x"]}
+    assert named[0] == {"first": str(record.deposit_path(["0-x"])), "later": ""}
+
+
+def test_a_step_that_raises_sets_no_name_and_what_the_name_held_stays():
+    record = LoggingRecord()
+    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y", name="kept"), Step("a", "z", name="fresh")))
+    start = StartPoint(0, None, None, {"kept": ["before"]})
+
+    with pytest.raises(StepFailed):
+        run_scenario(scenario, {"a": _logged([], {"y": [StepFailed("y")]})}, record, start, lambda: False)
+
+    assert record.written == [{"kept": ["before"]}, {"kept": ["before"]}]
+
+
+def test_the_step_after_a_cycle_gets_the_deposit_of_the_pass_that_ended_it():
+    named: list = []
+    record = LoggingRecord()
+    scenario = Scenario(steps=(
+        Cycle("stop", (Step("a", "walk"), Step("a", "close", name="verdict"))),
+        Step("a", "after"),
+    ))
+    logged = _logged([], {"close": ["ok", "stop"]})
+
+    def step(call):
+        if call.value == "after":
+            named.append(call.named["verdict"])
+        return logged(call)
+
+    run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    last = ("0-cycle", "2", "1-close")
+    assert record.written[-1] == {"verdict": last}
+    assert named == [str(record.deposit_path(last))]
+
+
+def test_a_printed_value_is_empty_until_printed_then_reaches_the_next_step_and_the_move():
+    named: list = []
+    record = LoggingRecord()
+    scenario = Scenario(steps=(
+        Step("a", "take", prints=("task",)),
+        Step("a", "take-again", prints=("task",)),
+        Step("a", "last"),
+    ))
+    printed = {"take": {"task": "1.1"}, "take-again": {"task": "1.2"}}
+
+    def step(call):
+        named.append(call.named["task"])
+        return StepResult("ok", printed.get(call.value, {}))
+
+    run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert named == ["", "1.1", "1.2"]
+    assert record.written_values == [{}, {"task": "1.1"}, {"task": "1.2"}]
+
+
+def test_the_values_a_start_holds_are_written_first_and_reach_the_step():
+    named: list = []
+    record = LoggingRecord()
+    scenario = Scenario(steps=(Step("a", "take", prints=("task",)), Step("a", "use")))
+
+    def step(call):
+        named.append(dict(call.named))
+        return StepResult("ok")
+
+    start = StartPoint(1, None, None, values={"task": "1.1"})
+    run_scenario(scenario, {"a": step}, record, start, lambda: False)
+
+    assert record.written_values[0] == {"task": "1.1"}
+    assert named == [{"task": "1.1"}]
+
+
+_BOUNDED = Scenario(steps=(Cycle("stop", (Step("a", "a"), Step("a", "b")), bound="b"), Step("a", "after")))
+
+
+def test_a_cycle_that_spends_its_bound_ends_exhausted_at_its_last_step_and_keeps_the_record():
+    events: list = []
+    stop: list[bool] = []
+    logged = _logged(events)
+
+    def step(call):
+        if call.place == ("0-cycle", "2", "1-b"):
+            stop.append(True)
+        return logged(call)
+
+    end = run_scenario(
+        _BOUNDED, {"a": step}, LoggingRecord(events), top_of(_BOUNDED), lambda: bool(stop), {"b": 2},
+    )
+
+    assert end is ScenarioEnd.EXHAUSTED
     assert events == [
-        ("write", ("2-y",)),
-        ("step", "y"),
-        ("write", ("3-z",)),
-        ("step", "z"),
+        ("write", ("0-cycle", "1", "0-a")),
+        ("step", "a"),
+        ("write", ("0-cycle", "1", "1-b")),
+        ("step", "b"),
+        ("write", ("0-cycle", "2", "0-a")),
+        ("step", "a"),
+        ("write", ("0-cycle", "2", "1-b")),
+        ("step", "b"),
+    ]
+
+
+def test_a_last_pass_that_returns_until_has_converged():
+    events: list = []
+    step = _logged(events, {"b": ["ok", "stop"]})
+
+    end = run_scenario(_BOUNDED, {"a": step}, LoggingRecord(events), top_of(_BOUNDED), lambda: False, {"b": 2})
+
+    assert end is ScenarioEnd.FINISHED
+    assert events[-3:] == [("write", ("1-after",)), ("step", "after"), ("remove",)]
+
+
+@pytest.mark.parametrize(("bound", "steps"), [
+    (2, ["b"]),
+    (3, ["b", "a", "b"]),
+], ids=["the-same-bound", "a-raised-bound"])
+def test_a_restart_goes_on_from_the_kept_pass(bound, steps):
+    events: list = []
+
+    end = run_scenario(
+        _BOUNDED, {"a": _logged(events)}, LoggingRecord(events), StartPoint(0, 1, 2), lambda: False, {"b": bound},
+    )
+
+    assert end is ScenarioEnd.EXHAUSTED
+    assert [event[1] for event in events if event[0] == "step"] == steps
+    assert ("remove",) not in events
+
+
+def _asked(events: list):
+    """A stop check that logs into `events` that it was asked."""
+
+    def stop_requested() -> bool:
+        events.append(("asked",))
+        return False
+
+    return stop_requested
+
+
+@pytest.mark.parametrize("steps", [
+    (Step("a", "x"), Step("a", "y")),
+    (Step("a", "x"),),
+], ids=["followed-by-an-item", "the-last-item"])
+def test_an_escalating_plain_step_ends_the_run_there_and_keeps_the_record(steps):
+    events: list = []
+    scenario = Scenario(steps=steps)
+    step = _logged(events, {"x": ["ESCALATION"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), _asked(events))
+
+    assert end is ScenarioEnd.ESCALATED
+    assert events == [("write", ("0-x",)), ("step", "x")]
+
+
+def test_an_escalating_member_ends_the_run_inside_its_pass_and_keeps_the_record():
+    events: list = []
+    step = _logged(events, {"a": ["ESCALATION"]})
+
+    end = run_scenario(_BOUNDED, {"a": step}, LoggingRecord(events), top_of(_BOUNDED), _asked(events), {"b": 2})
+
+    assert end is ScenarioEnd.ESCALATED
+    assert events == [("write", ("0-cycle", "1", "0-a")), ("step", "a")]
+
+
+def test_an_escalation_at_the_bounds_last_step_wins_over_the_spent_bound():
+    events: list = []
+    step = _logged(events, {"b": ["ESCALATION"]})
+
+    end = run_scenario(_BOUNDED, {"a": step}, LoggingRecord(events), top_of(_BOUNDED), _asked(events), {"b": 1})
+
+    assert end is ScenarioEnd.ESCALATED
+    assert events == [
+        ("write", ("0-cycle", "1", "0-a")),
+        ("step", "a"),
+        ("write", ("0-cycle", "1", "1-b")),
+        ("asked",),
+        ("step", "b"),
+    ]
+
+
+def _answered(value: str, *answers: Step, outcome: str = "yes") -> Step:
+    """A step of kind `a` whose `outcome` the steps `answers` answer."""
+    return Step("a", value, on={outcome: answers})
+
+
+def test_an_answered_step_runs_its_branch_passes_over_the_later_items_and_removes_the_record():
+    events: list = []
+    scenario = Scenario(steps=(_answered("x", Step("a", "p"), Step("a", "q")), Step("a", "later")))
+    step = _logged(events, {"x": ["yes"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), _asked(events))
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("0-x", "yes", "0-p")),
+        ("asked",),
+        ("step", "p"),
+        ("write", ("0-x", "yes", "1-q")),
+        ("asked",),
+        ("step", "q"),
         ("remove",),
     ]
+
+
+def test_a_stop_requested_during_an_answered_step_ends_the_run_after_the_move_into_its_branch():
+    events: list = []
+    stop: list[bool] = []
+    scenario = Scenario(steps=(_answered("x", Step("a", "p")),))
+
+    def step(call):
+        events.append(("step", call.value))
+        stop.append(True)
+        return StepResult("yes")
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: bool(stop))
+
+    assert end is ScenarioEnd.STOPPED
+    assert events == [("write", ("0-x",)), ("step", "x"), ("write", ("0-x", "yes", "0-p"))]
+
+
+def test_an_answer_in_a_cycle_passes_over_the_rest_of_the_pass():
+    events: list = []
+    scenario = Scenario(steps=(Cycle("stop", (_answered("x", Step("a", "p")), Step("a", "y"))),))
+    step = _logged(events, {"x": ["yes", "ok"], "y": ["stop"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), _asked(events))
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("write", ("0-cycle", "1", "0-x", "yes", "0-p")),
+        ("asked",),
+        ("step", "p"),
+        ("write", ("0-cycle", "2", "0-x")),
+        ("asked",),
+        ("step", "x"),
+        ("write", ("0-cycle", "2", "1-y")),
+        ("asked",),
+        ("step", "y"),
+        ("remove",),
+    ]
+
+
+def test_an_answered_until_runs_its_branch_and_then_the_cycle_has_ended():
+    events: list = []
+    scenario = Scenario(steps=(
+        Cycle("yes", (_answered("x", Step("a", "p")), Step("a", "y"))),
+        Step("a", "after"),
+    ))
+    step = _logged(events, {"x": ["yes"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("write", ("0-cycle", "1", "0-x", "yes", "0-p")),
+        ("step", "p"),
+        ("write", ("1-after",)),
+        ("step", "after"),
+        ("remove",),
+    ]
+
+
+def test_an_answering_step_that_returns_until_does_not_end_the_cycle():
+    events: list = []
+    scenario = Scenario(steps=(Cycle("stop", (_answered("x", Step("a", "p")), Step("a", "y"))),))
+    step = _logged(events, {"x": ["yes", "ok"], "p": ["stop"], "y": ["stop"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert [event[1] for event in events if event[0] == "step"] == ["x", "p", "x", "y"]
+
+
+def test_a_pass_an_answer_ends_counts_at_the_bound_and_the_position_stays_at_the_last_step_run():
+    events: list = []
+    scenario = Scenario(steps=(
+        Cycle("stop", (_answered("x", Step("a", "p")), Step("a", "y")), bound="b"),
+    ))
+    step = _logged(events, {"x": ["yes", "yes"]})
+
+    end = run_scenario(
+        scenario, {"a": step}, LoggingRecord(events), top_of(scenario), _asked(events), {"b": 2},
+    )
+
+    assert end is ScenarioEnd.EXHAUSTED
+    assert events == [
+        ("write", ("0-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("write", ("0-cycle", "1", "0-x", "yes", "0-p")),
+        ("asked",),
+        ("step", "p"),
+        ("write", ("0-cycle", "2", "0-x")),
+        ("asked",),
+        ("step", "x"),
+        ("write", ("0-cycle", "2", "0-x", "yes", "0-p")),
+        ("asked",),
+        ("step", "p"),
+    ]
+
+
+def test_the_on_holding_an_answering_step_does_not_answer_its_escalation():
+    events: list = []
+    scenario = Scenario(steps=(_answered("x", Step("a", "p"), outcome="ESCALATION"),))
+    step = _logged(events, {"x": ["ESCALATION"], "p": ["ESCALATION"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.ESCALATED
+    assert events == [
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("0-x", "ESCALATION", "0-p")),
+        ("step", "p"),
+    ]
+
+
+def test_a_climb_out_of_the_branch_of_an_answered_until_leaves_the_cycle():
+    events: list = []
+    scenario = Scenario(steps=(
+        Cycle("yes", (_answered("x", Step("a", "p")),)),
+        Step("a", "after"),
+    ))
+    step = _logged(events, {"x": ["yes"], "p": ["ESCALATION"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.ESCALATED
+    assert events == [
+        ("write", ("0-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("write", ("0-cycle", "1", "0-x", "yes", "0-p")),
+        ("step", "p"),
+    ]
+
+
+def test_an_answered_escalation_of_a_member_only_ends_the_pass():
+    events: list = []
+    scenario = Scenario(steps=(
+        Cycle("stop", (_answered("x", Step("a", "p"), outcome="ESCALATION"), Step("a", "rest"))),
+        Step("a", "after"),
+    ))
+    step = _logged(events, {"x": ["ESCALATION", "stop"]})
+
+    end = run_scenario(scenario, {"a": step}, LoggingRecord(events), top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("write", ("0-cycle", "1", "0-x", "ESCALATION", "0-p")),
+        ("step", "p"),
+        ("write", ("0-cycle", "2", "0-x")),
+        ("step", "x"),
+        ("write", ("1-after",)),
+        ("step", "after"),
+        ("remove",),
+    ]
+
+
+def test_the_move_into_a_branch_carries_what_the_answered_step_left():
+    named: list = []
+    record = LoggingRecord()
+    answered = Step("a", "x", name="first", prints=("task",), on={"yes": (Step("a", "p"),)})
+    scenario = Scenario(steps=(answered,))
+
+    def step(call):
+        if call.value == "x":
+            return StepResult("yes", {"task": "1.1"})
+        named.append(dict(call.named))
+        return StepResult("ok")
+
+    run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert record.written[1] == {"first": ("0-x",)}
+    assert record.written_values[1] == {"task": "1.1"}
+    assert named == [{"first": str(record.deposit_path(("0-x",))), "task": "1.1"}]
+
+
+_NESTED = _answered(
+    "x",
+    Step("a", "p"),
+    _answered("inner", Step("a", "deep"), Step("a", "deeper"), outcome="no"),
+)
+_BRANCHED = Scenario(steps=(_NESTED, Cycle("stop", (Step("a", "m"), _NESTED))))
+
+
+@pytest.mark.parametrize(("position", "start"), [
+    (("0-x",), StartPoint(0, None, None)),
+    (("1-cycle", "2", "1-x"), StartPoint(1, 1, 2)),
+    (("0-x", "yes", "0-p"), StartPoint(0, None, None, way=(("yes", 0),))),
+    (("0-x", "yes", "1-inner", "no", "1-deeper"), StartPoint(0, None, None, way=(("yes", 1), ("no", 1)))),
+    (("1-cycle", "3", "1-x", "yes", "1-inner", "no", "0-deep"), StartPoint(1, 1, 3, way=(("yes", 1), ("no", 0)))),
+], ids=["a-top-level-step", "a-member", "a-branch", "a-nested-branch", "a-branch-in-a-cycle"])
+def test_a_position_resolves_to_its_start_point(position, start):
+    assert resolve_position(_BRANCHED, position) == start
+
+
+@pytest.mark.parametrize("position", [
+    ("0-x", "no", "0-p"),
+    ("0-x", "yes", "1-p"),
+    ("0-x", "yes", "0-q"),
+    ("0-x", "yes"),
+    ("1-cycle", "1", "1-x", "yes"),
+], ids=["an-outcome-not-in-on", "a-wrong-index", "a-wrong-value", "ends-at-the-outcome", "ends-there-in-a-cycle"])
+def test_a_position_no_branch_holds_is_missed(position):
+    with pytest.raises(PositionMiss):
+        resolve_position(_BRANCHED, position)
+
+
+def test_a_run_resumed_inside_a_branch_finishes_it_and_passes_over_what_it_passes_over():
+    events: list = []
+    inner = _answered("inner", Step("a", "first"), Step("a", "second"), Step("a", "third"), outcome="no")
+    member = _answered("x", inner, Step("a", "outer-rest"))
+    scenario = Scenario(steps=(
+        Cycle("stop", (member, Step("a", "pass-rest")), bound="b"),
+        Step("a", "after"),
+    ))
+    at_second = ("0-cycle", "2", "0-x", "yes", "0-inner", "no", "1-second")
+    step = _logged(events, {"x": ["stop"]})
+
+    end = run_scenario(
+        scenario, {"a": step}, LoggingRecord(events),
+        resolve_position(scenario, at_second), _asked(events), {"b": 5},
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", at_second),
+        ("step", "second"),
+        ("write", ("0-cycle", "2", "0-x", "yes", "0-inner", "no", "2-third")),
+        ("asked",),
+        ("step", "third"),
+        ("write", ("0-cycle", "3", "0-x")),
+        ("asked",),
+        ("step", "x"),
+        ("write", ("1-after",)),
+        ("asked",),
+        ("step", "after"),
+        ("remove",),
+    ]
+
+
+def _call_step(
+    name: str, scenario: Scenario, arguments: dict[str, str] | None = None,
+    on: dict[str, tuple[Step, ...]] | None = None,
+) -> Step:
+    """A step calling `scenario` by `name`."""
+    call = ScenarioCall(name, Path(f"/scenarios/{name}.yaml"), scenario, arguments or {})
+    return Step("scenario", name, call=call, on=on or {})
+
+
+def _scripted(events: list, seen: list, results: dict[str, list[StepResult]] | None = None):
+    """A step callable logging its value into `events` and what it is handed by
+    name into `seen`. A value named in `results` takes the next of its list; any
+    other value returns "ok"."""
+
+    def run(call):
+        events.append(("step", call.value))
+        seen.append((call.value, dict(call.named)))
+        if results is None or call.value not in results:
+            return StepResult("ok")
+        return results[call.value].pop(0)
+
+    return run
+
+
+def _path(*place: str) -> str:
+    """The text a step is handed for the deposit left at `place`."""
+    return str(LoggingRecord().deposit_path(place))
+
+
+_FILLING = Scenario(steps=(Step("a", "look"), Step("a", "make", name="plan", prints=("task",))))
+_MADE = StepResult("ok", {"task": "1.1"})
+
+
+@pytest.mark.parametrize(("scenario", "results", "events"), [
+    (
+        Scenario(steps=(_call_step("c", _FILLING), _call_step("c", _FILLING))),
+        {"make": [_MADE, _MADE]},
+        [
+            ("write", ("0-c", "0-look")),
+            ("step", "look"),
+            ("write", ("0-c", "1-make")),
+            ("step", "make"),
+            ("write", ("1-c", "0-look")),
+            ("step", "look"),
+            ("write", ("1-c", "1-make")),
+            ("step", "make"),
+            ("remove",),
+        ],
+    ),
+    (
+        Scenario(steps=(Cycle("stop", (_call_step("c", _FILLING),)),)),
+        {"make": [_MADE, StepResult("stop", {"task": "1.2"})]},
+        [
+            ("write", ("0-cycle", "1", "0-c", "0-look")),
+            ("step", "look"),
+            ("write", ("0-cycle", "1", "0-c", "1-make")),
+            ("step", "make"),
+            ("write", ("0-cycle", "2", "0-c", "0-look")),
+            ("step", "look"),
+            ("write", ("0-cycle", "2", "0-c", "1-make")),
+            ("step", "make"),
+            ("remove",),
+        ],
+    ),
+], ids=["from-the-step-before", "from-the-next-pass"])
+def test_a_second_call_reads_nothing_of_the_first(scenario, results, events):
+    logged: list = []
+    seen: list = []
+    record = LoggingRecord(logged)
+
+    end = run_scenario(scenario, {"a": _scripted(logged, seen, results)}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert logged == events
+    assert record.written == [{}, {}, {}, {}]
+    assert record.written_values == [{}, {}, {}, {}]
+    assert [named for value, named in seen if value == "look"] == [{"plan": "", "task": ""}] * 2
+
+
+def test_a_call_from_a_branch_reads_nothing_of_an_earlier_one():
+    logged: list = []
+    seen: list = []
+    record = LoggingRecord(logged)
+    scenario = Scenario(steps=(_call_step("c", _FILLING), _answered("x", _call_step("c", _FILLING))))
+    results = {"make": [_MADE, _MADE], "x": [StepResult("yes")]}
+
+    run_scenario(scenario, {"a": _scripted(logged, seen, results)}, record, top_of(scenario), lambda: False)
+
+    assert logged == [
+        ("write", ("0-c", "0-look")),
+        ("step", "look"),
+        ("write", ("0-c", "1-make")),
+        ("step", "make"),
+        ("write", ("1-x",)),
+        ("step", "x"),
+        ("write", ("1-x", "yes", "0-c", "0-look")),
+        ("step", "look"),
+        ("write", ("1-x", "yes", "0-c", "1-make")),
+        ("step", "make"),
+        ("remove",),
+    ]
+    assert record.written == [{}, {}, {"plan": ("0-c", "1-make")}, {}, {}]
+    assert record.written_values == [{}, {}, {"task": "1.1"}, {}, {}]
+    assert [named for value, named in seen if value == "look"] == [{"plan": "", "task": ""}] * 2
+
+
+def test_what_an_earlier_call_left_reaches_a_later_one_that_does_not_fill_it():
+    events: list = []
+    seen: list = []
+    record = LoggingRecord(events)
+    planning = Scenario(steps=(Step("a", "make", name="plan", prints=("task",)),))
+    build = Scenario(steps=(Step("a", "build"),))
+    scenario = Scenario(steps=(_call_step("planning", planning), _call_step("build", build)))
+
+    run_scenario(scenario, {"a": _scripted(events, seen, {"make": [_MADE]})}, record, top_of(scenario), lambda: False)
+
+    assert events == [
+        ("write", ("0-planning", "0-make")),
+        ("step", "make"),
+        ("write", ("1-build", "0-build")),
+        ("step", "build"),
+        ("remove",),
+    ]
+    assert record.written == [{}, {"plan": ("0-planning", "0-make")}]
+    assert record.written_values == [{}, {"task": "1.1"}]
+    assert seen[-1] == ("build", {"plan": _path("0-planning", "0-make"), "task": "1.1"})
+
+
+def test_a_name_a_call_emptied_and_did_not_fill_reads_empty_for_the_caller():
+    events: list = []
+    seen: list = []
+    record = LoggingRecord(events)
+    sub = Scenario(steps=(
+        _answered("first", Step("a", "p")),
+        Step("a", "never", name="verdict", prints=("task",)),
+    ))
+    scenario = Scenario(steps=(
+        Step("a", "own", name="verdict", prints=("task",)),
+        _call_step("sub", sub),
+        Step("a", "after"),
+    ))
+    results = {"own": [_MADE], "first": [StepResult("yes")]}
+
+    run_scenario(scenario, {"a": _scripted(events, seen, results)}, record, top_of(scenario), lambda: False)
+
+    assert events == [
+        ("write", ("0-own",)),
+        ("step", "own"),
+        ("write", ("1-sub", "0-first")),
+        ("step", "first"),
+        ("write", ("1-sub", "0-first", "yes", "0-p")),
+        ("step", "p"),
+        ("write", ("2-after",)),
+        ("step", "after"),
+        ("remove",),
+    ]
+    assert record.written == [{}, {}, {}, {}]
+    assert record.written_values == [{}, {}, {}, {}]
+    assert seen[-1] == ("after", {"verdict": "", "task": ""})
+
+
+def test_a_callee_sees_what_its_caller_holds_and_the_last_left_wins():
+    events: list = []
+    seen: list = []
+    record = LoggingRecord(events)
+    sub = Scenario(steps=(Step("a", "read"), Step("a", "again", name="plan", prints=("task",))))
+    scenario = Scenario(steps=(
+        Step("a", "own", name="spec", prints=("phase",)),
+        Step("a", "old", name="plan", prints=("task",)),
+        _call_step("sub", sub),
+        Step("a", "after"),
+    ))
+    results = {
+        "own": [StepResult("ok", {"phase": "7"})],
+        "old": [_MADE],
+        "again": [StepResult("ok", {"task": "1.2"})],
+    }
+
+    run_scenario(scenario, {"a": _scripted(events, seen, results)}, record, top_of(scenario), lambda: False)
+
+    named = dict(seen)
+    assert named["read"] == {"spec": _path("0-own"), "plan": "", "phase": "7", "task": ""}
+    assert named["after"] == {
+        "spec": _path("0-own"), "plan": _path("2-sub", "1-again"), "phase": "7", "task": "1.2",
+    }
+    assert record.written[-1] == {"spec": ("0-own",), "plan": ("2-sub", "1-again")}
+
+
+_USING = Scenario(steps=(Step("a", "make", name="plan", prints=("task",)), Step("a", "use")))
+
+
+@pytest.mark.parametrize(("scenario", "position", "outcome", "after"), [
+    (
+        Scenario(steps=(_call_step("sub", _USING), Step("a", "after"))),
+        ("0-sub", "1-use"),
+        "ok",
+        [("write", ("1-after",)), ("step", "after")],
+    ),
+    (
+        Scenario(steps=(Cycle("stop", (_call_step("sub", _USING),)), Step("a", "after"))),
+        ("0-cycle", "2", "0-sub", "1-use"),
+        "stop",
+        [("write", ("1-after",)), ("step", "after")],
+    ),
+    (
+        Scenario(steps=(
+            _call_step("sub", _USING, on={"stop": (Step("a", "answer"),)}), Step("a", "after"),
+        )),
+        ("0-sub", "1-use"),
+        "stop",
+        [("write", ("0-sub", "stop", "0-answer")), ("step", "answer")],
+    ),
+], ids=["the-next-step", "the-until", "the-on"])
+def test_a_restart_inside_a_call_empties_nothing_and_goes_on_with_the_caller(scenario, position, outcome, after):
+    events: list = []
+    seen: list = []
+    record = LoggingRecord(events)
+    made = ("0-sub", "0-make")
+    start = resolve_position(scenario, position)._replace(deposits={"plan": made}, values={"task": "1.1"})
+
+    end = run_scenario(
+        scenario, {"a": _scripted(events, seen, {"use": [StepResult(outcome)]})}, record, start, lambda: False,
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [("write", position), ("step", "use"), *after, ("remove",)]
+    assert record.written == [{"plan": made}] * 2
+    assert record.written_values == [{"task": "1.1"}] * 2
+    assert seen[0] == ("use", {"plan": _path(*made), "task": "1.1"})
+
+
+def test_the_calls_of_one_scenario_run_through_the_kinds_of_their_values():
+    events: list = []
+
+    def through(label: str):
+        def run(call):
+            events.append((label, call.value))
+            return StepResult("ok")
+
+        return run
+
+    sub = Scenario(steps=(Step("a", "x"),), arguments=("roadmap", "topic"))
+    scenario = Scenario(
+        steps=(
+            _call_step("sub", sub, {"topic": "one"}),
+            _call_step("sub", sub, {"topic": "two", "roadmap": "other"}),
+            Step("a", "own"),
+        ),
+        arguments=("roadmap",),
+    )
+    kinds_by_call = {
+        RunCall("sub", (("roadmap", "main"), ("topic", "one"))): {"a": through("first")},
+        RunCall("sub", (("roadmap", "other"), ("topic", "two"))): {"a": through("second")},
+    }
+
+    run_scenario(
+        scenario, {"a": through("top")}, LoggingRecord(events), top_of(scenario), lambda: False,
+        arguments={"roadmap": "main"}, kinds_by_call=kinds_by_call,
+    )
+
+    assert events == [
+        ("write", ("0-sub", "0-x")),
+        ("first", "x"),
+        ("write", ("1-sub", "0-x")),
+        ("second", "x"),
+        ("write", ("2-own",)),
+        ("top", "own"),
+        ("remove",),
+    ]
+
+
+@pytest.mark.parametrize(("sub", "outcome", "results", "first"), [
+    (
+        Scenario(steps=(Cycle("stop", (Step("a", "try"),), bound="b"),)),
+        "exhausted",
+        {},
+        ("0-sub", "0-cycle", "1", "0-try"),
+    ),
+    (
+        Scenario(steps=(Step("a", "try"), Step("a", "never"))),
+        "ESCALATION",
+        {"try": ["ESCALATION"]},
+        ("0-sub", "0-try"),
+    ),
+], ids=["exhausted", "escalation"])
+def test_an_answered_climbing_outcome_of_a_call_moves_on_into_the_answer(sub, outcome, results, first):
+    events: list = []
+    scenario = Scenario(steps=(
+        _call_step("sub", sub, on={outcome: (Step("a", "rescue"),)}), Step("a", "after"),
+    ))
+
+    end = run_scenario(
+        scenario, {"a": _logged(events, results)}, LoggingRecord(events), top_of(scenario), _asked(events), {"b": 1},
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", first),
+        ("step", "try"),
+        ("write", ("0-sub", outcome, "0-rescue")),
+        ("asked",),
+        ("step", "rescue"),
+        ("remove",),
+    ]
+
+
+def _climbing_call(outcome: str) -> tuple[Scenario, dict[str, list], tuple[str, ...], ScenarioEnd]:
+    """A scenario whose step `ask` ends it with `outcome`, the scripted outcomes
+    that make it so, the place of `ask` two calls down and the end an unanswered
+    climb brings."""
+    if outcome == "exhausted":
+        inner = Scenario(steps=(Cycle("stop", (Step("a", "ask"),), bound="b"), Step("a", "inner-next")))
+        return inner, {}, ("0-middle", "0-inner", "0-cycle", "1", "0-ask"), ScenarioEnd.EXHAUSTED
+    inner = Scenario(steps=(Step("a", "ask"), Step("a", "inner-next")))
+    return inner, {"ask": ["ESCALATION"]}, ("0-middle", "0-inner", "0-ask"), ScenarioEnd.ESCALATED
+
+
+@pytest.mark.parametrize("outcome", ["exhausted", "ESCALATION"])
+def test_a_climb_out_of_an_inner_call_is_answered_by_an_outer_caller(outcome):
+    events: list = []
+    inner, results, asked_at, _ = _climbing_call(outcome)
+    middle = Scenario(steps=(_call_step("inner", inner), Step("a", "middle-next")))
+    scenario = Scenario(steps=(
+        _call_step("middle", middle, on={outcome: (Step("a", "answer"),)}), Step("a", "after"),
+    ))
+
+    end = run_scenario(
+        scenario, {"a": _logged(events, results)}, LoggingRecord(events), top_of(scenario),
+        lambda: False, {"b": 1},
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", asked_at),
+        ("step", "ask"),
+        ("write", ("0-middle", outcome, "0-answer")),
+        ("step", "answer"),
+        ("remove",),
+    ]
+
+
+@pytest.mark.parametrize("outcome", ["exhausted", "ESCALATION"])
+def test_a_climb_nothing_answers_ends_the_run_and_keeps_the_record(outcome):
+    events: list = []
+    inner, results, asked_at, expected = _climbing_call(outcome)
+    middle = Scenario(steps=(_call_step("inner", inner), Step("a", "middle-next")))
+    scenario = Scenario(steps=(_call_step("middle", middle), Step("a", "after")))
+
+    end = run_scenario(
+        scenario, {"a": _logged(events, results)}, LoggingRecord(events), top_of(scenario),
+        _asked(events), {"b": 1},
+    )
+
+    assert end is expected
+    assert events == [("write", asked_at), ("step", "ask")]
+
+
+@pytest.mark.parametrize(("scenario", "events"), [
+    (
+        Scenario(steps=(
+            Step("a", "own", name="plan", prints=("task",)),
+            _call_step("sub", Scenario(steps=(Step("a", "make", name="plan", prints=("task",)),))),
+            Step("a", "after"),
+        )),
+        [("write", ("0-own",)), ("step", "own"), ("write", ("1-sub", "0-make"))],
+    ),
+    (
+        Scenario(steps=(
+            _call_step("sub", Scenario(steps=(Step("a", "own"), Step("a", "second")))),
+            Step("a", "after"),
+        )),
+        [("write", ("0-sub", "0-own")), ("step", "own"), ("write", ("0-sub", "1-second"))],
+    ),
+], ids=["after-the-move-into-a-call", "inside-a-call"])
+def test_a_stop_around_a_call_ends_the_whole_run(scenario, events):
+    logged: list = []
+    stop: list[bool] = []
+    record = LoggingRecord(logged)
+
+    def step(call):
+        logged.append(("step", call.value))
+        stop.append(True)
+        return _MADE
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: bool(stop))
+
+    assert end is ScenarioEnd.STOPPED
+    assert logged == events
+    assert record.written[-1] == {}
+
+
+_CALLEE = Scenario(steps=(Step("a", "s"), Cycle("ok", (Step("a", "m"),))))
+_CALLING = Scenario(steps=(
+    _call_step("sub", _CALLEE, on={"yes": (Step("a", "p"),)}),
+    _answered("x", _call_step("sub", _CALLEE)),
+))
+
+
+@pytest.mark.parametrize(("position", "start"), [
+    (("0-sub", "0-s"), StartPoint(0, None, None, inside=StartPoint(0, None, None))),
+    (("0-sub", "1-cycle", "2", "0-m"), StartPoint(0, None, None, inside=StartPoint(1, 0, 2))),
+    (("0-sub", "yes", "0-p"), StartPoint(0, None, None, way=(("yes", 0),))),
+    (
+        ("1-x", "yes", "0-sub", "0-s"),
+        StartPoint(1, None, None, way=(("yes", 0),), inside=StartPoint(0, None, None)),
+    ),
+], ids=["into-a-call", "a-cycle-in-a-call", "a-branch-of-a-call-step", "a-call-in-a-branch"])
+def test_a_position_through_a_call_resolves_and_is_written_back(position, start):
+    events: list = []
+
+    assert resolve_position(_CALLING, position) == start
+    run_scenario(_CALLING, {"a": _logged(events)}, LoggingRecord(events), start, lambda: False)
+    assert events[0] == ("write", position)
+
+
+@pytest.mark.parametrize("position", [
+    ("0-sub",),
+    ("1-x", "yes", "0-sub"),
+    ("0-sub", "yes"),
+    ("0-sub", "1-cycle", "1"),
+    ("0-sub", "0-m"),
+], ids=["on-the-call", "on-a-call-in-a-branch", "an-outcome-alone", "no-member", "not-in-the-callee"])
+def test_a_position_no_call_holds_is_missed(position):
+    with pytest.raises(PositionMiss):
+        resolve_position(_CALLING, position)
+
+
+def test_a_run_resumed_in_the_branch_of_a_member_that_returned_until_ends_the_cycle_after_it():
+    events: list = []
+    scenario = Scenario(steps=(
+        Cycle("yes", (_answered("x", Step("a", "p"), Step("a", "q")), Step("a", "y"))),
+        Step("a", "after"),
+    ))
+    at_p = ("0-cycle", "2", "0-x", "yes", "0-p")
+
+    end = run_scenario(
+        scenario, {"a": _logged(events)}, LoggingRecord(events), resolve_position(scenario, at_p), lambda: False,
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", at_p),
+        ("step", "p"),
+        ("write", ("0-cycle", "2", "0-x", "yes", "1-q")),
+        ("step", "q"),
+        ("write", ("1-after",)),
+        ("step", "after"),
+        ("remove",),
+    ]
+
+
+def _placed(seen: list, results: dict[str, list[str]] | None = None):
+    """A step callable noting each call's value and `under` into `seen`. A value
+    named in `results` takes the next of its list; any other value returns
+    "ok"."""
+
+    def run(call):
+        seen.append((call.value, call.under))
+        if results is None or call.value not in results:
+            return StepResult("ok")
+        return StepResult(results[call.value].pop(0))
+
+    return run
+
+
+_ONE = Scenario(steps=(Step("a", "in"),))
+_WITH_CYCLE = Scenario(steps=(Step("a", "in"), Cycle("ok", (Step("a", "member"),))))
+_ANSWERED_CALL = _call_step("c", _ONE, on={"ok": (Step("a", "answer"),)})
+
+
+@pytest.mark.parametrize(("scenario", "results", "handed"), [
+    (
+        Scenario(steps=(Step("a", "top"), Cycle("ok", (Step("a", "member"),)))),
+        {},
+        [("top", ()), ("member", ())],
+    ),
+    (
+        Scenario(steps=(_call_step("c", _WITH_CYCLE),)),
+        {},
+        [("in", ("0-c",)), ("member", ("0-c",))],
+    ),
+    (
+        Scenario(steps=(
+            _call_step("mid", Scenario(steps=(Step("a", "between"), _call_step("c", _WITH_CYCLE)))),
+        )),
+        {},
+        [("between", ("0-mid",)), ("in", ("0-mid", "1-c")), ("member", ("0-mid", "1-c"))],
+    ),
+    (
+        Scenario(steps=(_ANSWERED_CALL,)),
+        {},
+        [("in", ("0-c",)), ("answer", ())],
+    ),
+    (
+        Scenario(steps=(_call_step("mid", Scenario(steps=(_ANSWERED_CALL,))),)),
+        {},
+        [("in", ("0-mid", "0-c")), ("answer", ("0-mid",))],
+    ),
+    (
+        Scenario(steps=(Cycle("stop", (_call_step("c", _ONE),)),)),
+        {"in": ["ok", "stop"]},
+        [("in", ("0-cycle", "1", "0-c")), ("in", ("0-cycle", "2", "0-c"))],
+    ),
+], ids=[
+    "at-the-top", "inside-a-call", "a-nested-call", "answering-a-call-step",
+    "answering-a-call-step-inside-a-call", "a-call-in-an-outer-cycle",
+])
+def test_a_step_is_handed_the_place_of_the_call_that_holds_it(scenario, results, handed):
+    seen: list = []
+
+    run_scenario(scenario, {"a": _placed(seen, results)}, LoggingRecord(), top_of(scenario), lambda: False)
+
+    assert seen == handed
+
+
+def test_a_restart_inside_a_call_hands_the_place_the_first_run_did():
+    scenario = Scenario(steps=(_call_step("c", _WITH_CYCLE),))
+    first: list = []
+    again: list = []
+
+    run_scenario(scenario, {"a": _placed(first)}, LoggingRecord(), top_of(scenario), lambda: False)
+    run_scenario(
+        scenario, {"a": _placed(again)}, LoggingRecord(),
+        resolve_position(scenario, ("0-c", "1-cycle", "1", "0-member")), lambda: False,
+    )
+
+    assert first == [("in", ("0-c",)), ("member", ("0-c",))]
+    assert again == [("member", ("0-c",))]

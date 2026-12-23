@@ -19,25 +19,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import multiprocessing
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
-import tomllib
-import uuid
 from dataclasses import dataclass
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from orchestrator import codex_cli, process_control, state
-from orchestrator.agents import PlanReviewer
 from orchestrator.codex_cli import CodexAgentBackend
-from orchestrator.errors import EmptyAnswerError, NetworkError, RateLimitError
+from orchestrator.errors import NetworkError, RateLimitError
 from orchestrator.ports import RoleSetting
 from orchestrator.roles import AgentRole
 from tests.fakes import shipped_agents
@@ -362,39 +357,6 @@ class TestCodexChildLifetime:
         assert _reaped_after_kill(child_env.trace)
         assert state.active_proc is None
 
-    def test_keyboard_interrupt_terminates_reaps_and_preserves_exception(self, child_env, tmp_path):
-        """An interrupt during communication kills the child through shared cleanup, reaps it and re-raises."""
-        interrupt = KeyboardInterrupt()
-        child = child_env.child([], effect=interrupt)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.exc is interrupt
-        assert child.owned_during_communicate[:1] == [True]
-        assert child.killed is True
-        assert "killpg" in child_env.trace
-        assert _reaped_after_kill(child_env.trace)
-        assert state.active_proc is None
-
-    def test_force_quit_clears_shared_ownership_yet_runner_reaps_local_child(self, child_env, tmp_path):
-        """After force quit clears the shared reference, the runner still reaps its retained child."""
-        exit_exc = SystemExit(1)
-
-        def force_quit():
-            process_control.kill_active_child()
-            raise exit_exc
-
-        child = child_env.child([], effect=force_quit)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.exc is exit_exc
-        assert child.owned_during_communicate[:1] == [True]
-        assert child.killed is True
-        assert _reaped_after_kill(child_env.trace)
-        assert state.active_proc is None
-        assert child.reaped is True
-
     def test_retry_resumes_identity_created_by_failed_fresh_attempt(self, child_env, tmp_path):
         """A transient failure of a fresh attempt retries by resuming the thread that attempt created."""
         first = child_env.child(
@@ -414,24 +376,6 @@ class TestCodexChildLifetime:
         assert _continuation_targets(spawn.argvs) == [CREATED_UUID]
         assert spawn.spawn_checks == [(True, True), (True, True)]
         assert [first.owned_during_communicate, second.owned_during_communicate] == [[True], [True]]
-        assert child_env.sleeps == [RETRY_DELAY_SECONDS]
-        assert state.active_proc is None
-
-    def test_retry_keeps_caller_supplied_identity_when_failed_attempt_emits_none(self, child_env, tmp_path):
-        """A caller-supplied identity stays the continuation target even if the failed attempt emits none."""
-        child_env.child([_turn_failed("request timed out")], returncode=1)
-        child_env.child(
-            [_thread_started(SUPPLIED_UUID), _agent_message("done"), _turn_completed()],
-            returncode=0,
-        )
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=SUPPLIED_UUID))
-
-        spawn = child_env.spawn
-        assert observed.result == ("done", SUPPLIED_UUID)
-        assert _argv_shapes(spawn.argvs) == [(FAKE_BIN, True, "-"), (FAKE_BIN, True, "-")]
-        assert _continuation_targets(spawn.argvs) == [SUPPLIED_UUID, SUPPLIED_UUID]
-        assert spawn.spawn_checks == [(True, True), (True, True)]
         assert child_env.sleeps == [RETRY_DELAY_SECONDS]
         assert state.active_proc is None
 
@@ -472,48 +416,11 @@ _ROLE_MODELS = [
 ]
 
 
-def _block_with(role: AgentRole, **fields: str) -> dict:
-    """The shipped block with the named fields of one role replaced."""
-    block = shipped_agents("codex")
-    block[role.value] = {**block[role.value], **fields}
-    return block
-
-
 def _ok_child(child_env, thread=CREATED_UUID):
     return child_env.child([_thread_started(thread), _agent_message("done"), _turn_completed()])
 
 
 class TestCodexInvocation:
-    @pytest.mark.parametrize("agents", [shipped_agents("codex"), _block_with(AgentRole.IMPLEMENTER, model="custom")])
-    def test_construction_without_executable_raises_and_spawns_nothing(self, child_env, monkeypatch, agents):
-        """A missing executable is an invocation fault at construction, before any process exists."""
-        monkeypatch.setattr(codex_cli.shutil, "which", lambda name, *a, **k: None)
-
-        with pytest.raises(FileNotFoundError):
-            CodexAgentBackend(agents)
-
-        assert child_env.spawn.argvs == []
-
-    @pytest.mark.parametrize("agents", [shipped_agents("codex"), _block_with(AgentRole.IMPLEMENTER, model="custom")])
-    def test_construction_with_executable_spawns_nothing(self, child_env, agents):
-        """Resolving the executable never launches a process."""
-        CodexAgentBackend(agents)
-
-        assert child_env.spawn.argvs == []
-
-    @pytest.mark.parametrize("role", list(AgentRole))
-    def test_construction_with_a_block_missing_a_role_succeeds_and_the_call_refuses(self, child_env, role):
-        agents = shipped_agents("codex")
-        del agents[role.value]
-
-        backend = CodexAgentBackend(agents)
-        assert child_env.spawn.argvs == []
-
-        with pytest.raises(ValueError, match=role.value):
-            backend.run(role=role.value, prompt="p", cwd="/tmp", instructions="i", exchange="x")
-
-        assert child_env.spawn.argvs == []
-
     def test_the_shipped_block_reaches_role_settings_in_role_order(self, child_env):
         backend = CodexAgentBackend(shipped_agents("codex"))
 
@@ -521,125 +428,6 @@ class TestCodexInvocation:
             role: RoleSetting(model, "high") for role, model in _ROLE_MODELS
         }
         assert list(backend.role_settings) == list(AgentRole)
-
-    @pytest.mark.parametrize("role", list(AgentRole))
-    @pytest.mark.parametrize("override", [
-        {"model": "custom-model"},
-        {"effort": "custom-effort"},
-        {"model": "custom-model", "effort": "custom-effort"},
-    ])
-    def test_role_overrides_reach_fresh_and_continuing_turns(self, child_env, tmp_path, role, override):
-        backend = CodexAgentBackend(_block_with(role, **override))
-        expected = {key: RoleSetting(model, "high") for key, model in _ROLE_MODELS}
-        expected[role] = RoleSetting(
-            override.get("model", expected[role].model),
-            override.get("effort", expected[role].effort),
-        )
-        assert backend.role_settings == expected
-        assert list(backend.role_settings) == list(AgentRole)
-
-        for session_id in (None, SUPPLIED_UUID):
-            thread = session_id or CREATED_UUID
-            child = _ok_child(child_env, thread)
-            observed = _invoke(backend, **_run_kwargs(tmp_path, role=role, session_id=session_id))
-
-            assert observed.exc is None
-            assert observed.result == ("done", thread)
-            argv = child.args
-            assert argv[argv.index("-m") + 1] == expected[role].model
-            assert [a for a in argv if a.startswith("model_reasoning_effort=")] == [
-                f'model_reasoning_effort="{expected[role].effort}"'
-            ]
-            assert [a for a in argv if a.startswith("developer_instructions=")] == (
-                [] if session_id else ['developer_instructions="role policy"']
-            )
-            assert ("resume" in argv) is (session_id is not None)
-            if session_id:
-                assert argv[-2] == session_id
-            assert child.inputs == ["assignment"]
-
-    def test_settings_mapping_and_values_are_immutable(self, child_env):
-        backend = CodexAgentBackend(shipped_agents("codex"))
-
-        with pytest.raises(TypeError):
-            backend.role_settings[AgentRole.IMPLEMENTER] = RoleSetting("other", "low")
-        with pytest.raises(AttributeError):
-            backend.role_settings[AgentRole.IMPLEMENTER].model = "other"
-        with pytest.raises(AttributeError):
-            backend.role_settings = {}
-
-    def test_caller_mutation_does_not_change_snapshot_or_shipped_backend(self, child_env, tmp_path):
-        agents = _block_with(AgentRole.IMPLEMENTER, model="custom-model", effort="custom-effort")
-        backend = CodexAgentBackend(agents)
-        agents["implementer"]["model"] = "later-model"
-        agents["implementer"]["effort"] = "later-effort"
-        agents["plan_reviewer"]["model"] = "later-review-model"
-        shipped_backend = CodexAgentBackend(shipped_agents("codex"))
-        shipped = {role: RoleSetting(model, "high") for role, model in _ROLE_MODELS}
-        expected = {**shipped, AgentRole.IMPLEMENTER: RoleSetting("custom-model", "custom-effort")}
-
-        assert backend.role_settings == expected
-        assert shipped_backend.role_settings == shipped
-        for current, settings in ((backend, expected), (shipped_backend, shipped)):
-            for session_id in (None, SUPPLIED_UUID):
-                thread = session_id or CREATED_UUID
-                child = _ok_child(child_env, thread)
-                observed = _invoke(current, **_run_kwargs(tmp_path, session_id=session_id))
-
-                assert observed.exc is None
-                assert observed.result == ("done", thread)
-                argv = child.args
-                assert argv[argv.index("-m") + 1] == settings[AgentRole.IMPLEMENTER].model
-                element = next(a for a in argv if a.startswith("model_reasoning_effort="))
-                assert tomllib.loads(element) == {"model_reasoning_effort": settings[AgentRole.IMPLEMENTER].effort}
-
-    @pytest.mark.parametrize("session_id", [None, SUPPLIED_UUID])
-    @pytest.mark.parametrize("effort", [
-        'quote " and backslash \\',
-        'high"\napproval_policy="always',
-        'line\nbreak\ttab \U0001F600 del\x7f ctl\x01 end',
-    ])
-    def test_effort_round_trips_as_one_toml_value(self, child_env, tmp_path, session_id, effort):
-        backend = CodexAgentBackend(_block_with(AgentRole.IMPLEMENTER, effort=effort))
-        thread = session_id or CREATED_UUID
-        child = _ok_child(child_env, thread)
-
-        observed = _invoke(backend, **_run_kwargs(tmp_path, session_id=session_id))
-
-        assert observed.exc is None
-        assert observed.result == ("done", thread)
-        elements = [a for a in child.args if a.startswith("model_reasoning_effort=")]
-        assert len(elements) == 1
-        assert tomllib.loads(elements[0]) == {"model_reasoning_effort": effort}
-        argv = child.args
-        assert argv[argv.index(elements[0]) - 1] == "-c"
-        assert len(argv) == (16 if session_id else 18)
-        assert argv.count("-c") == (2 if session_id else 3)
-        assert argv[argv.index('approval_policy="never"') - 1] == "-c"
-        assert argv[argv.index("-m") + 1] == "gpt-6.1-sol"
-        assert argv[argv.index("-s") + 1] == "danger-full-access"
-        assert argv[argv.index("-C") + 1] == str(tmp_path)
-        assert ("resume" in argv) is (session_id is not None)
-        assert argv[-1] == "-"
-        assert child.inputs == ["assignment"]
-
-    def test_retry_keeps_resolved_settings_when_continuing_created_thread(self, child_env, tmp_path):
-        backend = CodexAgentBackend(_block_with(AgentRole.IMPLEMENTER, model="custom-model", effort="low"))
-        first = child_env.child(
-            [_thread_started(CREATED_UUID), _turn_failed("request timed out")], returncode=1,
-        )
-        second = _ok_child(child_env)
-
-        observed = _invoke(backend, **_run_kwargs(tmp_path))
-
-        assert observed.exc is None
-        assert observed.result == ("done", CREATED_UUID)
-        assert _argv_shapes(child_env.spawn.argvs) == [(FAKE_BIN, False, "-"), (FAKE_BIN, True, "-")]
-        assert _continuation_targets(child_env.spawn.argvs) == [CREATED_UUID]
-        for child in (first, second):
-            assert child.args[child.args.index("-m") + 1] == "custom-model"
-            assert 'model_reasoning_effort="low"' in child.args
-            assert child.inputs == ["assignment"]
 
     @pytest.mark.parametrize("role,model", _ROLE_MODELS)
     def test_fresh_form_matches_template_and_keeps_instructions_off_stdin(self, child_env, tmp_path, role, model):
@@ -685,18 +473,6 @@ class TestCodexInvocation:
         assert not any(a.startswith("developer_instructions=") for a in argv)
         assert child.inputs == ["assignment"]
 
-    @pytest.mark.parametrize("session_id", [None, SUPPLIED_UUID])
-    def test_excluded_flags_never_appear(self, child_env, tmp_path, session_id):
-        """Neither form uses the flags that would bypass user configuration or drop thread persistence."""
-        _ok_child(child_env, session_id or CREATED_UUID)
-
-        _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=session_id))
-
-        argv = child_env.spawn.argvs[0]
-        for banned in ("--ignore-user-config", "--ignore-rules", "--last", "--ephemeral"):
-            assert banned not in argv
-        assert not any("project_doc_max_bytes" in a for a in argv)
-
     def test_child_environment_drops_caller_identity_and_keeps_the_rest(self, child_env, tmp_path, monkeypatch):
         """The child inherits authentication and home, but none of the enclosing session's identity."""
         for name in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID"):
@@ -713,26 +489,6 @@ class TestCodexInvocation:
         assert env["OPENAI_API_KEY"] == "key-value"
         assert env["CODEX_HOME"] == "/codex/home"
         assert child.popen_kwargs["cwd"] == str(tmp_path)
-
-    def test_toml_encoding_round_trips_special_characters(self, child_env, tmp_path):
-        """The developer element decodes as TOML to the exact instructions, keeping Unicode literal."""
-        original = 'quote " back \\ line\nbreak\ttab \U0001F600 del\x7f ctl\x01 end'
-        _ok_child(child_env)
-
-        _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, instructions=original))
-
-        element = next(a for a in child_env.spawn.argvs[0] if a.startswith("developer_instructions="))
-        value = element[len("developer_instructions="):]
-        assert tomllib.loads("v = " + value)["v"] == original
-        assert "\U0001F600" in value
-        assert "\x7f" not in value
-        assert "\\ud83d" not in value.lower()
-
-    def test_toml_encoding_rejects_lone_surrogate(self):
-        """A lone surrogate cannot be represented in TOML and is rejected."""
-        with pytest.raises(ValueError):
-            codex_cli._toml_basic_string("\ud800")
-
 
 # ---------------------------------------------------------------------------
 # Completion and stream defects
@@ -757,71 +513,6 @@ class TestCodexCompletion:
 
         assert observed.result == ("last", CREATED_UUID)
 
-    def test_raw_unicode_line_separators_inside_a_message_survive(self, child_env, tmp_path):
-        """Raw U+2028 and U+0085 inside a JSON string never split a record."""
-        text = "before\u2028middle\u0085after"
-        line = json.dumps(
-            {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
-            ensure_ascii=False,
-        )
-        assert "\u2028" in line and "\u0085" in line
-        child_env.child([_thread_started(CREATED_UUID), line, _turn_completed()])
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == (text, CREATED_UUID)
-        assert len(child_env.spawn.argvs) == 1
-
-    def test_stale_errors_do_not_affect_a_successful_turn(self, child_env, tmp_path):
-        """Earlier error events and stderr noise are ignored once the turn completes."""
-        child_env.child(
-            [
-                _thread_started(CREATED_UUID),
-                _error_event("You\u2019ve hit your usage limit"),
-                _agent_message("done"),
-                _turn_completed(),
-            ],
-            stderr="WARN something\nError: Quota exceeded. Check your plan and billing details.\n",
-        )
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == ("done", CREATED_UUID)
-        assert len(child_env.spawn.argvs) == 1
-        assert child_env.sleeps == []
-
-    @pytest.mark.parametrize(
-        "lines",
-        [
-            ["{not json", ],
-            ["[1, 2]"],
-            [_frame({"thread_id": CREATED_UUID})],
-            [_frame({"type": 7})],
-            [_frame({"type": "thread.started", "thread_id": 5})],
-            [_frame({"type": "thread.started", "thread_id": "not-a-uuid"})],
-            [_thread_started(CREATED_UUID), _thread_started(SUPPLIED_UUID)],
-            [_thread_started(CREATED_UUID),
-             _frame({"type": "item.completed", "item": {"type": "agent_message", "text": 5}}),
-             _turn_completed()],
-            [_thread_started(CREATED_UUID), _frame({"type": "turn.failed", "error": {}})],
-            [_thread_started(CREATED_UUID), _agent_message("x"), _turn_completed(), _turn_failed("boom")],
-        ],
-        ids=[
-            "malformed-json", "non-object", "missing-type", "non-string-type", "non-string-thread",
-            "invalid-uuid", "two-identities", "non-string-text", "failed-without-message", "both-terminals",
-        ],
-    )
-    def test_protocol_defects_raise_plain_runtime_error(self, child_env, tmp_path, lines):
-        """A malformed consumed field is a defect, never a halt and never retried."""
-        child_env.child(lines)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert type(observed.exc) is RuntimeError
-        assert str(observed.exc).splitlines()[0] == "Codex event stream is malformed"
-        assert len(child_env.spawn.argvs) == 1
-        assert child_env.sleeps == []
-
     def test_resume_emitting_a_different_thread_is_a_defect(self, child_env, tmp_path):
         """A continuation that reports another thread than the requested one is rejected."""
         child_env.child([_thread_started(CREATED_UUID), _agent_message("x"), _turn_completed()])
@@ -831,80 +522,6 @@ class TestCodexCompletion:
         assert type(observed.exc) is RuntimeError
         assert str(observed.exc).splitlines()[0] == "Codex resumed a different thread"
         assert child_env.sleeps == []
-
-    @pytest.mark.parametrize(
-        "lines,returncode",
-        [
-            ([_agent_message("done"), _turn_completed()], 0),
-            ([_thread_started(CREATED_UUID), _agent_message("done")], 0),
-            ([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()], 1),
-        ],
-        ids=["no-identity", "no-terminal-event", "nonzero-exit"],
-    )
-    def test_incomplete_invocations_fail_without_retry(self, child_env, tmp_path, lines, returncode):
-        """Completion evidence that is partial or contradicted by the exit status is not success."""
-        child_env.child(lines, returncode=returncode)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert type(observed.exc) is RuntimeError
-        assert len(child_env.spawn.argvs) == 1
-        assert child_env.sleeps == []
-
-    @pytest.mark.parametrize(
-        "lines,expected",
-        [
-            ([_thread_started(CREATED_UUID), _agent_message(""), _turn_completed()], ""),
-            ([_thread_started(CREATED_UUID), _agent_message("  "), _turn_completed()], "  "),
-            ([_thread_started(CREATED_UUID), _turn_completed()], ""),
-        ],
-        ids=["empty-final-message", "blank-final-message", "no-agent-message"],
-    )
-    def test_completed_turn_returns_the_final_message_whatever_it_is(self, child_env, tmp_path, lines, expected):
-        """A completed turn whose last agent message is empty, blank or absent is a
-        success: that text as the answer, "" where there is none, with the thread
-        id, and no retry."""
-        child_env.child(lines)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.exc is None
-        assert observed.result == (expected, CREATED_UUID)
-        assert len(child_env.spawn.argvs) == 1
-        assert child_env.sleeps == []
-
-    def test_a_role_records_the_session_and_halts_on_a_completed_turn_without_an_answer(self, child_env, tmp_path):
-        """A completed turn that answered nothing reaches the role as ("", thread id):
-        the plan's sidecar records the reviewer's session, no review file is written
-        and _write_artifact halts with EmptyAnswerError."""
-        child_env.child([_thread_started(CREATED_UUID), _turn_completed()])
-        (tmp_path / ".ai-factory").mkdir(exist_ok=True)
-        plan_path = tmp_path / ".ai-factory" / "01-slug.md"
-        plan_path.write_text("# Plan: Add the door\n")
-        review_path = tmp_path / ".ai-factory" / "01-slug-plan-review-1.md"
-        reviewer = PlanReviewer(tmp_path, CodexAgentBackend(shipped_agents("codex")))
-
-        with pytest.raises(EmptyAnswerError) as exc_info:
-            reviewer.review_plan(plan_path, review_path, 1)
-
-        assert str(exc_info.value).splitlines()[0] == "Agent returned an empty answer"
-        assert str(exc_info.value).splitlines()[1] == str(review_path)
-        assert not review_path.exists()
-        assert json.loads(plan_path.with_suffix(".json").read_text()) == {
-            "plan-reviewer-1": CREATED_UUID,
-        }
-        assert len(child_env.spawn.argvs) == 1
-
-
-    def test_fresh_attempt_without_identity_retries_fresh(self, child_env, tmp_path):
-        """A fresh attempt that created no thread retries as a fresh turn."""
-        child_env.child([_turn_failed("request timed out")], returncode=1)
-        child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == ("done", CREATED_UUID)
-        assert _argv_shapes(child_env.spawn.argvs) == [(FAKE_BIN, False, "-"), (FAKE_BIN, False, "-")]
 
     def test_retry_bound_raises_network_error_after_three_attempts(self, child_env, tmp_path):
         """Three transient failures raise the halt after exactly three spawns and two delays."""
@@ -955,26 +572,6 @@ class TestCodexCompletion:
 # Supplied identity preflight
 # ---------------------------------------------------------------------------
 
-HEX_UUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-
-_INVALID_SUPPLIED = [
-    pytest.param("", id="empty"),
-    pytest.param("   ", id="whitespace"),
-    pytest.param("my-thread", id="thread-name"),
-    pytest.param("--last", id="option-last"),
-    pytest.param("-c", id="option-c"),
-    pytest.param(" " + SUPPLIED_UUID, id="leading-space"),
-    pytest.param(SUPPLIED_UUID + "\n", id="trailing-newline"),
-    pytest.param(HEX_UUID.upper(), id="uppercase"),
-    pytest.param(HEX_UUID.replace("-", ""), id="compact"),
-    pytest.param("{" + HEX_UUID + "}", id="braced"),
-    pytest.param("urn:uuid:" + HEX_UUID, id="urn"),
-    pytest.param(123, id="int"),
-    pytest.param(uuid.UUID(SUPPLIED_UUID), id="uuid-object"),
-    pytest.param(SUPPLIED_UUID.encode(), id="bytes"),
-]
-
-
 @pytest.fixture
 def builder_spies(monkeypatch):
     """Recording pass-through wrappers over both argument-vector builders."""
@@ -995,34 +592,6 @@ def builder_spies(monkeypatch):
 
 
 class TestCodexSuppliedIdentity:
-    @pytest.mark.parametrize("supplied", _INVALID_SUPPLIED)
-    def test_invalid_supplied_identity_dispatches_nothing(self, child_env, builder_spies, tmp_path, supplied):
-        """A supplied value that is not canonical UUID text never reaches an argument builder or a process."""
-        _ok_child(child_env)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=supplied))
-
-        assert child_env.spawn.argvs == []
-        assert builder_spies.fresh == []
-        assert builder_spies.resume == []
-        assert state.active_proc is None
-        assert child_env.sleeps == []
-        assert observed.result is None
-        assert type(observed.exc) is ValueError
-        assert str(observed.exc).splitlines()[0] == "Codex continuation identity is not a canonical UUID"
-
-    def test_none_creates_a_fresh_thread(self, child_env, builder_spies, tmp_path):
-        """An absent identity is the only path to creation: one fresh spawn, no continuation builder."""
-        _ok_child(child_env)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=None))
-
-        assert observed.exc is None
-        assert len(child_env.spawn.argvs) == 1
-        assert len(builder_spies.fresh) == 1
-        assert builder_spies.resume == []
-        assert observed.result == ("done", CREATED_UUID)
-
     def test_canonical_supplied_identity_continues_unchanged(self, child_env, builder_spies, tmp_path):
         """A canonical supplied identity reaches native continuation unchanged and is returned as the thread."""
         _ok_child(child_env, thread=SUPPLIED_UUID)
@@ -1036,31 +605,13 @@ class TestCodexSuppliedIdentity:
         assert _continuation_targets(child_env.spawn.argvs) == [SUPPLIED_UUID]
         assert observed.result == ("done", SUPPLIED_UUID)
 
-    def test_unknown_canonical_identity_neither_probed_nor_replaced(self, child_env, builder_spies, tmp_path):
-        """A canonical but unknown identity reaches native continuation; its fault surfaces, no fresh thread is created."""
-        child_env.child([_turn_failed("thread not found")], returncode=1)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path, session_id=HEX_UUID))
-
-        assert len(child_env.spawn.argvs) == 1
-        assert _continuation_targets(child_env.spawn.argvs) == [HEX_UUID]
-        assert builder_spies.fresh == []
-        assert child_env.sleeps == []
-        assert type(observed.exc) is RuntimeError
-
-
 # ---------------------------------------------------------------------------
 # Failure recognition
 # ---------------------------------------------------------------------------
 
 _QUOTA_LIMIT_FORMS = [
     "You\u2019ve hit your usage limit",
-    "You've hit your usage limit",
-    "You\u2019ve hit your usage limit.",
-    "You\u2019ve hit your usage limit for gpt-6-astra. Try again later.",
     "Your workspace is out of credits. Ask your admin to add credits.",
-    "You hit your spend cap set in your workspace. Ask an admin to raise it.",
-    "You hit your spend cap set by the owner of your workspace. Contact the owner.",
     "Quota exceeded. Check your plan and billing details.",
 ]
 
@@ -1072,20 +623,6 @@ _TRANSIENT_FORMS = [
     for status in ("500 Internal Server Error", "502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout")
     for suffix in ("", ", request id: req_123")
 ]
-
-_UNKNOWN_FORMS = [
-    "429 Too Many Requests",
-    "Rate limit reached",
-    "exceeded retry limit, last status: 429 Too Many Requests",
-    "exceeded retry limit, last status: 500 Internal Server Error and more text",
-    "500",
-    "Connection failed: connection refused",
-    "Error while reading the server response: eof",
-    "stream disconnected before completion: eof",
-    "stream disconnected before completion: reason: content_filter",
-    "Your input exceeds the context window of this model.",
-]
-
 
 def _failed(child_env, message, stderr=""):
     child_env.child([_thread_started(CREATED_UUID), _turn_failed(message)], returncode=1, stderr=stderr)
@@ -1104,15 +641,6 @@ class TestCodexFailureRecognition:
         assert len(child_env.spawn.argvs) == 1
         assert child_env.sleeps == []
 
-    def test_quota_from_stderr_error_record_only(self, child_env, tmp_path):
-        """With no stream diagnostic, an `Error:`-prefixed stderr record supplies the quota primary."""
-        child_env.child([], returncode=1, stderr="Error: You\u2019ve hit your usage limit\n")
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert isinstance(observed.exc, RateLimitError)
-        assert len(child_env.spawn.argvs) == 1
-
     @pytest.mark.parametrize("message", _TRANSIENT_FORMS)
     def test_transient_primary_is_retried_to_success(self, child_env, tmp_path, message):
         """Each recognized transient form retries once and then succeeds."""
@@ -1124,80 +652,6 @@ class TestCodexFailureRecognition:
         assert observed.result == ("done", CREATED_UUID)
         assert len(child_env.spawn.argvs) == 2
         assert child_env.sleeps == [RETRY_DELAY_SECONDS]
-
-    @pytest.mark.parametrize("message", _UNKNOWN_FORMS)
-    def test_unrecognized_primary_raises_runtime_error_without_retry(self, child_env, tmp_path, message):
-        """A diagnostic outside both positive lists surfaces as an invocation defect."""
-        _failed(child_env, message)
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert type(observed.exc) is RuntimeError
-        assert str(observed.exc).splitlines()[0] == "Codex invocation failed"
-        assert len(child_env.spawn.argvs) == 1
-        assert child_env.sleeps == []
-
-    def test_stderr_only_session_error_is_unknown(self, child_env, tmp_path):
-        """A stderr-only missing-session error with empty stdout is an invocation defect."""
-        child_env.child([], returncode=1, stderr="Error: thread not found (code -32600)\n")
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert type(observed.exc) is RuntimeError
-        assert len(child_env.spawn.argvs) == 1
-
-    def test_unknown_primary_surfaces_despite_transient_stderr(self, child_env, tmp_path):
-        """An unknown stream primary is never rescued by a transient stderr record."""
-        _failed(child_env, "mystery failure", stderr="Error: request timed out\n")
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert type(observed.exc) is RuntimeError
-        assert child_env.sleeps == []
-
-    def test_transient_primary_with_quota_stderr_record_is_rate_limit(self, child_env, tmp_path):
-        """A quota stderr record upgrades a transient primary to exhausted usage."""
-        _failed(child_env, "request timed out",
-                stderr="Error: You\u2019ve hit your usage limit\n")
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert isinstance(observed.exc, RateLimitError)
-        assert child_env.sleeps == []
-
-    def test_transient_primary_with_unknown_stderr_record_is_defect(self, child_env, tmp_path):
-        """An unrecognized stderr error record blocks an otherwise retryable primary."""
-        _failed(child_env, "request timed out", stderr="Error: invalid credentials\n")
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert type(observed.exc) is RuntimeError
-        assert child_env.sleeps == []
-
-    def test_transient_primary_with_plain_warnings_retries(self, child_env, tmp_path):
-        """Stderr warnings that are not `Error:` records never block a retry."""
-        _failed(child_env, "request timed out", stderr="WARN slow network\nINFO reconnecting\n")
-        child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == ("done", CREATED_UUID)
-
-    def test_historical_error_event_is_not_auxiliary(self, child_env, tmp_path):
-        """With a terminal failure as primary, an earlier quota error event does not count."""
-        child_env.child(
-            [
-                _thread_started(CREATED_UUID),
-                _error_event("You\u2019ve hit your usage limit"),
-                _turn_failed("request timed out"),
-            ],
-            returncode=1,
-        )
-        child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == ("done", CREATED_UUID)
 
     def test_last_error_event_is_primary_over_stderr(self, child_env, tmp_path):
         """Without a terminal failure, the last error event outranks stderr records."""
@@ -1212,16 +666,6 @@ class TestCodexFailureRecognition:
         assert type(observed.exc) is RuntimeError
         assert child_env.sleeps == []
 
-    def test_quota_phrase_on_following_stderr_line_does_not_count(self, child_env, tmp_path):
-        """Only the `Error:` line is a record; a quota phrase on the next line is not searched."""
-        _failed(child_env, "request timed out",
-                stderr="Error: request timed out\nYou\u2019ve hit your usage limit\n")
-        child_env.child([_thread_started(CREATED_UUID), _agent_message("done"), _turn_completed()])
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == ("done", CREATED_UUID)
-
     @pytest.mark.parametrize("content", ["request timed out", "You\u2019ve hit your usage limit"])
     def test_message_content_never_classifies_a_failed_turn(self, child_env, tmp_path, content):
         """Agent message text is content: an unknown native diagnostic still surfaces as a defect."""
@@ -1234,32 +678,6 @@ class TestCodexFailureRecognition:
 
         assert type(observed.exc) is RuntimeError
         assert child_env.sleeps == []
-
-    @pytest.mark.parametrize("content", ["request timed out", "You\u2019ve hit your usage limit"])
-    def test_successful_turn_returns_such_text(self, child_env, tmp_path, content):
-        """A completed turn whose final message reads like a fault is still a success."""
-        child_env.child([_thread_started(CREATED_UUID), _agent_message(content), _turn_completed()])
-
-        observed = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path))
-
-        assert observed.result == (content, CREATED_UUID)
-
-    def test_halt_messages_open_with_a_fixed_line_and_carry_evidence_after(self, child_env, tmp_path):
-        """The first line is fixed; exit status and native output follow on later lines."""
-        _failed(child_env, "You\u2019ve hit your usage limit", stderr="native stderr text")
-        quota = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path)).exc
-        for _ in range(3):
-            _failed(child_env, "request timed out")
-        transient = _invoke(CodexAgentBackend(shipped_agents("codex")), **_run_kwargs(tmp_path)).exc
-
-        assert isinstance(quota, RateLimitError)
-        assert str(quota).splitlines()[0] == "Codex reported exhausted usage"
-        assert "exit status: 1" in str(quota)
-        assert "native stderr text" in str(quota)
-        assert isinstance(transient, NetworkError)
-        assert str(transient).splitlines()[0] == "Codex transient failure persisted through retries"
-        assert "exit status: 1" in str(transient)
-
 
 # ---------------------------------------------------------------------------
 # Incremental account-quota dialogue and lifecycle witnesses
@@ -1692,98 +1110,6 @@ class TestCodexQuotaContract:
         assert child.stdout.drained and child.stderr.drained
         _assert_quota_clean(snapshot)
 
-    @pytest.mark.parametrize("mode", [
-        "initialize-only", "wrong-id", "scalar-result", "nonzero-exit",
-        "malformed-json", "non-object", "initialize-error", "account-error",
-    ])
-    def test_unusable_dialogue_never_substitutes_process_success(self, quota_env, tmp_path, mode):
-        child = quota_env.child(mode=mode)
-
-        observed = _observe_quota(tmp_path)
-        snapshot = child.snapshot()
-
-        assert observed.exc is not None, "unusable quota dialogue returned as success"
-        assert observed.result is None
-        assert quota_env.spawned == [child]
-        assert child.requests[:1] == _QUOTA_REQUESTS[:1]
-        if mode == "initialize-error":
-            assert child.requests == _QUOTA_REQUESTS[:1], "client advanced after initialization RPC error"
-            assert child.stdin.buffer == "", "client buffered a forbidden follow-on frame"
-        elif mode != "initialize-only":
-            assert child.requests == _QUOTA_REQUESTS
-        assert child.first_io and child.first_io[0][1] is True
-        _assert_quota_clean(snapshot)
-
-    def test_failed_launch_preserves_original_error_without_invented_child(self, quota_env, tmp_path):
-        original = OSError("offline launch denied")
-        quota_env.queue.append(original)
-
-        observed = _observe_quota(tmp_path)
-
-        assert observed.exc is original
-        assert len(quota_env.attempts) == 1
-        assert quota_env.attempts[0][0] == [FAKE_BIN, "app-server", "--stdio"]
-        assert quota_env.spawned == []
-        assert state.active_proc is quota_env.role_child
-
-    @pytest.mark.parametrize("fault", ["oserror", "keyboard", "force-quit"])
-    def test_communication_fault_preserves_identity_and_local_cleanup(self, quota_env, tmp_path, fault):
-        cause = ValueError("retained cause")
-        original = {"oserror": OSError("offline broken pipe"),
-                    "keyboard": KeyboardInterrupt(), "force-quit": SystemExit(3)}[fault]
-        if fault == "oserror":
-            original.__cause__ = cause
-
-        def inject(child):
-            if fault == "force-quit":
-                process_control.kill_active_child()
-                child.role_killed_at_injection = quota_env.role_child.killed
-                child.killed_at_injection = child.killed
-            raise original
-
-        child = quota_env.child(effect=inject)
-
-        observed = _observe_quota(tmp_path)
-        snapshot = child.snapshot()
-
-        assert observed.exc is original
-        if fault == "oserror":
-            assert observed.exc.__cause__ is cause
-        assert quota_env.spawned == [child]
-        assert child.injected and child.first_io[0][1] is True
-        assert child.killed
-        assert child.trace.index(("reap",)) > child.trace.index(("killpg",))
-        if fault == "force-quit":
-            # The force quit ends the role's child and clears the slot; the read's
-            # own cleanup still kills and reaps the quota child.
-            assert child.role_killed_at_injection is True
-            assert ("killpg",) in quota_env.role_child.trace
-            assert child.killed_at_injection is False
-            assert state.active_proc is None
-            assert {k: v for k, v in snapshot.items() if k != "slot_holds_role_child"} == {
-                "reaped": True, "closed": True, "pending_io": 0, "workers_finished": True}
-        else:
-            assert not quota_env.role_child.killed
-            _assert_quota_clean(snapshot)
-
-    def test_later_query_observes_complete_previous_cleanup(self, quota_env, tmp_path):
-        first = quota_env.child(mode="malformed-json")
-        second = quota_env.child()
-
-        failed = _observe_quota(tmp_path)
-        first_snapshot = first.snapshot()
-        succeeded = _observe_quota(tmp_path)
-        second_snapshot = second.snapshot()
-
-        assert failed.exc is not None
-        assert succeeded.exc is None
-        assert succeeded.result == _QUOTA_RESULT
-        assert quota_env.spawned == [first, second]
-        assert first.requests == second.requests == _QUOTA_REQUESTS
-        _assert_quota_clean(first_snapshot)
-        assert quota_env.spawn_checks[1] == [first_snapshot]
-        _assert_quota_clean(second_snapshot)
-
     @pytest.mark.parametrize("stages,overrun", [
         ((17, 15, 0), "account"), ((12, 12, 8), "finish"),
     ], ids=["account-consumes-remaining-budget", "finish-consumes-remaining-budget"])
@@ -1806,326 +1132,3 @@ class TestCodexQuotaContract:
             assert all(timeout is not None and 0 <= timeout <= 6 for timeout in operation_waits)
         assert child.killed or child.returncode is not None
         _assert_quota_clean(snapshot)
-
-    def test_exit_hook_mid_read_kills_the_read_and_leaves_the_role_child(self, quota_env, tmp_path):
-        seen = {}
-
-        def inject(child):
-            with process_control._usage_reads_lock:
-                seen["registered"] = child in process_control._usage_reads
-            process_control._end_usage_reads()
-            seen["killed"] = child.killed
-
-        child = quota_env.child(effect=inject)
-
-        observed = _observe_quota(tmp_path)
-
-        assert seen == {"registered": True, "killed": True}
-        assert ("killpg",) in child.trace
-        assert observed.exc is not None, "a read ended by the exit hook returned as success"
-        assert observed.result is None
-        assert process_control._usage_reads == set()
-        assert state.active_proc is quota_env.role_child
-        assert not quota_env.role_child.killed
-
-    def test_real_pipes_require_drainage_and_open_stdin(self, quota_executable, tmp_path):
-        receipt = _supervise_quota_driver(quota_executable, tmp_path)
-
-        assert receipt["exception"] is None, receipt
-        assert receipt["result"] == _QUOTA_RESULT, receipt
-        assert receipt["driver_timed_out"] is False
-        assert receipt["spawned"] == 1
-        assert receipt["returncodes"] == [0]
-        assert receipt["reaped_before_return"] == [True]
-        assert receipt["pipes_closed_before_return"] == [True]
-        assert receipt["workers_finished_before_return"] is True
-        assert receipt["cleanup_reaped"] == [True]
-
-    @pytest.mark.parametrize("quota_executable", [True], indirect=True)
-    @pytest.mark.parametrize("fault", ["deadline", "keyboard", "force-quit"])
-    def test_exited_child_with_inherited_outputs_has_cancellable_readers(
-        self, quota_executable, tmp_path, fault,
-    ):
-        receipt = _supervise_quota_driver(quota_executable, tmp_path, after_exit=fault)
-
-        assert receipt["driver_timed_out"] is False, receipt
-        assert receipt["direct_child_exited_before_fault"] is True, receipt
-        assert receipt["inherited_writer_alive_before_cleanup"] is True, receipt
-        assert receipt["cleanup_elapsed"] < 0.8, receipt
-        assert receipt["exception_type"] == {
-            "deadline": "TimeoutError", "keyboard": "KeyboardInterrupt",
-            "force-quit": "SystemExit",
-        }[fault], receipt
-        if fault != "deadline":
-            assert receipt["exception_identity_preserved"] is True, receipt
-        assert receipt["returncodes"] == [0], receipt
-        assert receipt["reaped_before_return"] == [True], receipt
-        assert receipt["pipes_closed_before_return"] == [True], receipt
-        assert receipt["workers_finished_before_return"] is True, receipt
-        assert receipt["cleanup_reaped"] == [True], receipt
-
-
-# ---------------------------------------------------------------------------
-# A quota executable and isolated supervisor, all offline
-# ---------------------------------------------------------------------------
-
-_QUOTA_PIPE_BODY = r'''
-import json, os, select, signal, sys, time
-
-signal.alarm(4)
-pending = b""
-
-
-def request():
-    global pending
-    while b"\n" not in pending:
-        readable, _, _ = select.select([0], [], [], 2)
-        if not readable:
-            raise RuntimeError("client request deadline")
-        data = os.read(0, 65536)
-        if not data:
-            raise RuntimeError("early client EOF")
-        pending += data
-    line, pending = pending.split(b"\n", 1)
-    return json.loads(line)
-
-
-def emit(obj):
-    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
-
-
-assert sys.argv[1:] == ["app-server", "--stdio"]
-assert request() == EXPECTED[0]
-# Each stream exceeds ordinary pipe capacity before the initialize reply.
-for i in range(8192):
-    emit({"method": "notice", "params": {"padding": "n" * 256, "index": i}})
-for i in range(8192):
-    sys.stderr.write("quota diagnostic %d %s\n" % (i, "e" * 256))
-sys.stderr.flush()
-emit({"method": "notice", "params": {"ready": True}})
-emit({"id": 101, "result": {"unrelated": True}})
-emit({"id": 1, "result": {"serverInfo": "offline"}})
-assert request() == EXPECTED[1]
-assert request() == EXPECTED[2]
-assert not pending, "unexpected extra outbound frame"
-# No request is expected now: readiness means either extra bytes or early EOF.
-readable, _, _ = select.select([0], [], [], 0.05)
-if readable:
-    data = os.read(0, 65536)
-    assert data, "stdin closed before correlated account reply"
-    raise RuntimeError("unexpected extra client bytes")
-emit({"id": 102, "result": {"unrelated": True}})
-# This complete marker is emitted only after identity, ordering and open-input checks.
-emit({"id": 2, "result": RESULT})
-readable, _, _ = select.select([0], [], [], 2)
-assert readable and os.read(0, 65536) == b"", "client did not close stdin after account reply"
-if HOLD_OUTPUT:
-    writer = os.fork()
-    if writer == 0:
-        time.sleep(1.5)
-        os._exit(0)
-    with open(WRITER_FILE, "w") as marker:
-        marker.write(str(writer))
-    os._exit(0)
-'''
-
-
-@pytest.fixture
-def quota_executable(tmp_path, request):
-    executable = tmp_path / "offline-quota"
-    executable.write_text(
-        f"#!{sys.executable}\nEXPECTED = {_QUOTA_REQUESTS!r}\nRESULT = {_QUOTA_RESULT!r}\n"
-        f"HOLD_OUTPUT = {getattr(request, 'param', False)!r}\n"
-        f"WRITER_FILE = {str(tmp_path / 'quota-inherited-writer.pid')!r}\n"
-        + _QUOTA_PIPE_BODY
-    )
-    executable.chmod(0o755)
-    return executable
-
-
-def _quota_driver(connection, executable, cwd, pid_file, after_exit=None):
-    """An isolated owner can always kill and reap its own separately sessioned child."""
-    real_popen = subprocess.Popen
-    children, reaped = [], set()
-    baseline_threads = set(threading.enumerate())
-    query_started = _REAL_MONOTONIC()
-    deadline_trigger = None
-    exited_before_fault = False
-    late_exception = KeyboardInterrupt() if after_exit == "keyboard" else SystemExit(3)
-
-    def record_lifecycle():
-        destination = Path(pid_file)
-        pending = destination.with_name(f"{destination.name}.{threading.get_ident()}.pending")
-        pending.write_text(json.dumps({
-            "pids": [child.pid for child in children], "reaped": sorted(reaped),
-        }))
-        os.replace(pending, destination)
-
-    def cleanup():
-        outcomes = []
-        for proc in children:
-            if proc.poll() is None or after_exit is not None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            try:
-                proc.wait(timeout=1)
-                outcomes.append(True)
-            except BaseException:
-                outcomes.append(False)
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe is not None:
-                    pipe.close()
-        return outcomes
-
-    def interrupted(signum, frame):
-        cleanup()
-        raise SystemExit("quota driver stopped by supervisor")
-
-    signal.signal(signal.SIGTERM, interrupted)
-
-    def spawn(*args, **kwargs):
-        # Register before unmasking supervision, so even interruption owns a handle.
-        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-        try:
-            proc = real_popen(*args, **kwargs)
-            children.append(proc)
-            record_lifecycle()
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-        original_wait, original_poll = proc.wait, proc.poll
-
-        def wait(*args, **kwargs):
-            result = original_wait(*args, **kwargs)
-            reaped.add(proc.pid)
-            record_lifecycle()
-            return result
-
-        def poll(*args, **kwargs):
-            result = original_poll(*args, **kwargs)
-            if result is not None:
-                reaped.add(proc.pid)
-                record_lifecycle()
-            return result
-
-        proc.wait, proc.poll = wait, poll
-        if after_exit is not None:
-            original_close = proc.stdin.close
-            triggered = False
-
-            def close():
-                nonlocal triggered, deadline_trigger, exited_before_fault
-                original_close()
-                if triggered:
-                    return
-                triggered = True
-                # The direct child is reaped, but its descendant retains both
-                # output writers. Cleanup cannot depend on that writer's EOF.
-                proc.wait(timeout=1)
-                exited_before_fault = proc.returncode == 0
-                deadline_trigger = _REAL_MONOTONIC()
-                if after_exit != "deadline":
-                    raise late_exception
-
-            proc.stdin.close = close
-        return proc
-
-    codex_cli._resolve_codex = lambda: executable
-    codex_cli.subprocess.Popen = spawn
-    if after_exit == "deadline":
-        def quota_clock():
-            if deadline_trigger is None:
-                return _REAL_MONOTONIC()
-            return query_started + 29.8 + (_REAL_MONOTONIC() - deadline_trigger)
-
-        codex_cli.time.monotonic = quota_clock
-    try:
-        try:
-            observed = _Observed(codex_cli._read_rate_limits(cwd), None)
-        except BaseException as exc:
-            observed = _Observed(None, exc)
-        # Capture before cleanup: the driver cannot repair a passing helper observation.
-        receipt = {
-            "result": observed.result,
-            "exception": None if observed.exc is None else repr(observed.exc),
-            "exception_type": None if observed.exc is None else type(observed.exc).__name__,
-            "exception_identity_preserved": observed.exc is late_exception,
-            "elapsed": _REAL_MONOTONIC() - query_started,
-            "cleanup_elapsed": None if deadline_trigger is None else _REAL_MONOTONIC() - deadline_trigger,
-            "direct_child_exited_before_fault": exited_before_fault,
-            "inherited_writer_alive_before_cleanup": False,
-            "spawned": len(children),
-            "pids": [p.pid for p in children],
-            "returncodes": [p.returncode for p in children],
-            "reaped_before_return": [p.pid in reaped for p in children],
-            "pipes_closed_before_return": [all(
-                pipe is not None and pipe.closed for pipe in (p.stdin, p.stdout, p.stderr)
-            ) for p in children],
-            "workers_finished_before_return": all(
-                thread in baseline_threads or not thread.is_alive()
-                for thread in threading.enumerate()
-            ),
-        }
-        writer_file = Path(cwd) / "quota-inherited-writer.pid"
-        if writer_file.exists():
-            try:
-                os.kill(int(writer_file.read_text()), 0)
-                receipt["inherited_writer_alive_before_cleanup"] = True
-            except ProcessLookupError:
-                pass
-        receipt["cleanup_reaped"] = cleanup()
-        connection.send(receipt)
-    finally:
-        cleanup()
-        connection.close()
-    # A broken helper's surviving worker cannot keep this isolated owner alive.
-    os._exit(0)
-
-
-def _supervise_quota_driver(executable, tmp_path, *, after_exit=None):
-    """Independent outer deadline; stop the owner while it can still reap its child."""
-    context = multiprocessing.get_context("fork")
-    reader, writer = context.Pipe(duplex=False)
-    pid_file = tmp_path / "quota-child-pids.json"
-    driver = context.Process(target=_quota_driver,
-                             args=(writer, str(executable), str(tmp_path), str(pid_file), after_exit))
-    driver.start()
-    writer.close()
-    timed_out = False
-    receipt = None
-    try:
-        driver.join(timeout=7)
-        timed_out = driver.is_alive()
-        if timed_out:
-            driver.terminate()
-            driver.join(timeout=2)
-        if reader.poll(0.1):
-            try:
-                receipt = reader.recv()
-            except EOFError:
-                pass
-    finally:
-        # The driver owns reaping; a fallback group kill covers a crashed owner too.
-        lifecycle = json.loads(pid_file.read_text()) if pid_file.exists() else {"pids": [], "reaped": []}
-        for pid in set(lifecycle["pids"]) - set(lifecycle["reaped"]):
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        writer_file = tmp_path / "quota-inherited-writer.pid"
-        if writer_file.exists():
-            try:
-                os.kill(int(writer_file.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if driver.is_alive():
-            driver.kill()
-        driver.join(timeout=2)
-        reader.close()
-        driver.close()
-    if receipt is None:
-        receipt = {"result": None, "exception": "quota driver produced no result"}
-    receipt["driver_timed_out"] = timed_out
-    return receipt

@@ -10,7 +10,7 @@ Nor is a verdict read from silence. A review lives in the answer the reviewer re
 
 ## An unrecognized fault surfaces
 
-The default has a direction, and the direction is outward. A fault the orchestrator cannot recognize is treated as a defect to be seen, not as weather to be waited out. Absorbing an unknown fault hides a defect behind a retry; surfacing a known-transient one costs a run. The asymmetry is deliberate: a visible defect is cheap to correct, an invisible one is not. Recognition is therefore something the orchestrator claims explicitly, never something it assumes. An unrecognized fault ends the run. The script engine sends the alert `stop` and ends with the error ([A stop](../script-engine/flow.md#a-stop)); the scenario engine ends the scenario as the outcome `error`, after the scenario's top-level `on` ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)).
+The default has a direction, and the direction is outward. A fault the orchestrator cannot recognize is treated as a defect to be seen, not as weather to be waited out. Absorbing an unknown fault hides a defect behind a retry; surfacing a known-transient one costs a run. The asymmetry is deliberate: a visible defect is cheap to correct, an invisible one is not. Recognition is therefore something the orchestrator claims explicitly, never something it assumes. An unrecognized fault ends the run. The script engine sends the alert `stop` and ends with the error ([A stop](../script-engine/flow.md#a-stop)); the scenario engine's run does the same, no step answering it ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)).
 
 ## What each kind is owed
 
@@ -21,7 +21,7 @@ The default has a direction, and the direction is outward. A fault the orchestra
 | A fault outside an agent's authority | Escalation, which ends the script engine's run and which a scenario may answer with a rescue — see [escalation.md](../shared-services/escalation.md) |
 | An unrecognized fault | Surfaces |
 
-A halt is answered by no step: it ends the run at once, the scenario engine's after the scenario's top-level `on: halt`.
+A halt is answered by no step: it ends the run at once ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)).
 
 ## The known faults
 
@@ -37,7 +37,8 @@ Every fault the orchestrator can meet, and the handling it requires.
 | An exhausted rate limit reported by the agent | A halt |
 | A genuine invocation error — a bad argument, a missing file, an unusable session | Surfaces as a defect, not absorbed |
 | An answer that is empty when one was required, from any role | A halt; the resumed run repeats that call |
-| A call to a Hermes instance that meets a refused connection, a timeout, a server error or a fault while the answer is read | Handled as a transport failure with no answer: retried a bounded number of times, then a halt |
+| A call to a Hermes instance that meets a refused connection | Retried a bounded number of times, then a halt |
+| A call to a Hermes instance that meets a server error, a lost connection or a fault while the answer is read | A halt at once, since his turn may still be writing the tree; see A call and its answer |
 | A call to a Hermes instance that his server refuses on the key, that is answered by a redirect, or whose key file holds no usable key | Surfaces as a defect, a configuration fault, not absorbed |
 | A head playing a role of the run that cannot be reached, a non-send | A halt at once, with the person told; see [A head](../shared-services/agent-runtime.md#a-head) |
 
@@ -80,7 +81,7 @@ Every fault the orchestrator can meet, and the handling it requires.
 
 An outcome reaches a human through the notification, and it may not be ambiguous.
 
-**When it is sent.** A notification is sent at the moment of its outcome, and the machine's `telegram_alerts` decides which kinds are sent. The script engine sends at fixed moments ([The alerts](../script-engine/flow.md#the-alerts)). In the scenario engine a notification is a step: the scenario puts an alert where it wants one ([The scenario engine](../scenario-engine/scenario-engine.md#an-alert)). The implement scenario alerts a failure and an escalation when they occur, before any rescue is called, and a halt, the person's stop and an unrecognized error from its top-level `on`, where an escalation no step answered is alerted too.
+**When it is sent.** A notification is sent at the moment of its outcome, and the machine's `telegram_alerts` decides which kinds are sent. The script engine sends at fixed moments ([The alerts](../script-engine/flow.md#the-alerts)). In the scenario engine a notification is a step: the scenario puts an alert where it wants one ([The scenario engine](../scenario-engine/scenario-engine.md#an-alert)). The implement scenario alerts a failure and an escalation when they occur, before any rescue is called, and the run alerts how it ended itself, a halt, the person's stop and an unrecognized error among them ([The scenario engine](../scenario-engine/scenario-engine.md#outcomes-and-ends)).
 
 **Delivery is attempted, not guaranteed.** A send is tried once, and one that fails is logged and nothing more — the fault that stops a run is routinely the fault that stops the report of it. Nothing is lost by that, because the notification was never the account. The account is in the run's own output and in the artifacts the run wrote, which is where a person goes when the alert never came. Invariant 5 of [outcomes.md](outcomes.md) holds throughout — a failed send never changes the outcome.
 

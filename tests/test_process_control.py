@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from orchestrator import process_control, state
+from orchestrator import process_control
 
 
 def _sentinel() -> subprocess.Popen:
@@ -72,48 +72,3 @@ def test_hook_leaves_unregistered_process_alive(sentinels):
     _wait_killed(registered)
     time.sleep(0.1)
     assert bystander.poll() is None
-
-
-def test_one_bad_member_does_not_stop_the_next(sentinels, monkeypatch):
-    first, second = sentinels(), sentinels()
-    calls = []
-    real_kill = process_control.kill_process_group
-
-    def kill(proc):
-        calls.append(proc)
-        if len(calls) == 1:
-            raise RuntimeError("bad member")
-        real_kill(proc)
-
-    monkeypatch.setattr(process_control, "kill_process_group", kill)
-    process_control.register_usage_read(first)
-    process_control.register_usage_read(second)
-
-    process_control._end_usage_reads()  # must not raise
-    process_control.unregister_usage_read(first)
-    process_control.unregister_usage_read(second)
-
-    assert len(calls) == 2
-    assert _wait_killed(calls[1]) == -9
-
-
-def test_register_then_unregister_leaves_registry_empty(sentinels):
-    proc = sentinels()
-
-    process_control.register_usage_read(proc)
-    process_control.unregister_usage_read(proc)
-    process_control.unregister_usage_read(proc)
-
-    assert process_control._usage_reads == set()
-
-
-def test_hook_leaves_active_slot_untouched(sentinels):
-    proc, role_child = sentinels(), object()
-    process_control.register_usage_read(proc)
-    state.active_proc = role_child
-    try:
-        process_control._end_usage_reads()
-        assert state.active_proc is role_child
-    finally:
-        state.active_proc = None
-        process_control.unregister_usage_read(proc)

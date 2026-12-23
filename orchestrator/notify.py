@@ -23,14 +23,14 @@ _ESCALATION_ALERTS = {"escalation"}
 
 class Outcome(Enum):
     """Every terminal state a run or a task can report through notify()."""
-    TASK_DONE = "task_done"  # process_task: single task completed
-    RUN_DONE = "run_done"  # _run_dynamic_loop: all tasks done
-    MANUAL_STOP = "manual_stop"  # _run_dynamic_loop: state.stop_requested
-    UNCONVERGED = "unconverged"  # cli(): PipelineStopError
-    HALTED = "halted"  # cli(): HaltError
-    ESCALATED = "escalated"  # cli(): EscalationError
-    ERRORED = "errored"  # cli(): unrecognized Exception
-    FORCE_QUIT = "force_quit"  # _handle_sigint: second Ctrl+C
+    TASK_DONE = "task_done"
+    RUN_DONE = "run_done"
+    MANUAL_STOP = "manual_stop"  # a requested stop, a person's or the usage watcher's
+    UNCONVERGED = "unconverged"  # a verdict on the work: it did not converge
+    HALTED = "halted"  # the run could not go on; no verdict on the work
+    ESCALATED = "escalated"
+    ERRORED = "errored"  # an error the run does not recognise
+    FORCE_QUIT = "force_quit"
 
 
 _WORDS: dict[Outcome, str] = {

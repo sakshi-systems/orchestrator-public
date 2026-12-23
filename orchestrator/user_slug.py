@@ -4,14 +4,14 @@ identity, held in the orchestrator's own code so an installed copy needs
 no skills package — the skills' user-slug.sh is the other implementation
 of the same rule, and both follow it in lockstep.
 
-The rule, docs/features/named-roadmaps.md § "What it is" its governing
-text: the local part of git user.email before its first ``@``, then git
-user.name where that yields nothing, lowercased in ASCII ``A``–``Z``
-alone — never by Unicode case mapping, which reads the Kelvin sign as
-``k`` and İ as an ``i`` plus a combining dot, where the rule reads both
-as a separator — every run of characters outside ``a-z0-9`` one ``-``,
-leading and trailing ``-`` stripped; what yields nothing after all that
-is no slug at all.
+The rule, docs/shared-services/named-roadmaps.md § "What it is" its
+governing text: the local part of git user.email before its first ``@``,
+then git user.name where that yields nothing, lowercased in ASCII
+``A``–``Z`` alone — never by Unicode case mapping, which reads the Kelvin
+sign as ``k`` and İ as an ``i`` plus a combining dot, where the rule
+reads both as a separator — every run of characters outside ``a-z0-9``
+one ``-``, leading and trailing ``-`` stripped; what yields nothing after
+all that is no slug at all.
 """
 
 from __future__ import annotations

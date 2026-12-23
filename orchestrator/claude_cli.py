@@ -211,7 +211,6 @@ def _run_claude(
     prompt: str,
     cwd: str,
     system_prompt: str | None = None,
-    allowed_tools: list[str] | None = None,
     session_id: str | None = None,
     model: str | None = None,
     effort: str | None = None,
@@ -221,16 +220,12 @@ def _run_claude(
     if _CLAUDE_BIN is None:
         _CLAUDE_BIN = _resolve_claude()
 
-    if allowed_tools is None:
-        allowed_tools = ["Read", "Write", "Edit", "Bash", "Glob", "Grep"]
-
     cmd = [
         _CLAUDE_BIN,
         "-p", prompt,
         "--output-format", "stream-json",
         "--verbose",
         "--dangerously-skip-permissions",
-        "--allowedTools", ",".join(allowed_tools),
         "--disallowedTools", TURN_DISALLOWED_TOOLS,
     ]
 
@@ -360,18 +355,10 @@ def _run_claude(
     raise RuntimeError("All retry attempts exhausted")
 
 
-_ROLE_TOOLS: dict[str, tuple[str, ...]] = {
-    "planner": ("Read", "Write", "Glob", "Grep", "Bash"),
-    "plan_reviewer": ("Read", "Write", "Glob", "Grep", "Bash"),
-    "implementer": ("Read", "Write", "Edit", "Bash", "Glob", "Grep"),
-    "code_reviewer": ("Read", "Write", "Glob", "Grep", "Bash"),
-}
-
-
 class ClaudeAgentBackend:
     """Claude implementation of the agent-runtime port.
 
-    Resolves model and effort at construction and keeps tools owned by role.
+    Resolves model and effort at construction.
     Delivers instructions as the system prompt only on a fresh session — a resumed
     session already carries them. Construction validates that the executable
     is available, without invoking it.
@@ -397,21 +384,17 @@ class ClaudeAgentBackend:
         instructions: str,
         session_id: str | None = None,
         exchange: str,
-        bases: tuple[str, ...] | None = None,
     ) -> tuple[str, str]:
-        """Carry out the role's turn. A role the block holds no settings for, or
-        that has no tools here, raises `ValueError` before any process starts."""
+        """Carry out the role's turn. A role the block holds no settings for
+        raises `ValueError` before any process starts."""
         if role not in self.role_settings:
             raise ValueError(f"Claude has no settings for the role {str(role)!r}")
-        if role not in _ROLE_TOOLS:
-            raise ValueError(f"Claude has no tools for the role {str(role)!r}")
         settings = self.role_settings[role]
         return _run_claude(
             prompt=prompt,
             cwd=cwd,
             system_prompt=instructions if not session_id else None,
             session_id=session_id,
-            allowed_tools=list(_ROLE_TOOLS[role]),
             model=settings.model,
             effort=settings.effort,
         )

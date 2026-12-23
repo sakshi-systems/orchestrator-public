@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import re
-import subprocess
-import time
 from pathlib import Path
 
 from .artifact_layout import REVIEWS_DIRNAME, REVIEW_SUFFIX, TEST_RUNS_DIRNAME, TEST_RUN_SUFFIX, call_stem
 from .errors import EscalationError, HaltError
 from .instructions import compose_instructions
-from .ports import AgentBackendProtocol, ImplementerResultProtocol, IterationState, VerifierProtocol, VerifyKind
+from .plan_test_command import kept_text, run_plan_test_command
+from .ports import AgentBackendProtocol, IterationState, VerifierProtocol, VerifyKind
 from .roles import AgentRole
-from .protocol import PLAN_REVIEW_PASS, _escalation_excerpt, _has_escalation, _has_signal, _read_artifact, _read_bases, _write_artifact, _write_session
+from .protocol import PLAN_REVIEW_PASS, REVIEW_PASS, TEST_PASS, _escalation_excerpt, _has_escalation, _has_signal, _read_artifact, _write_artifact, _write_session
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
@@ -28,7 +27,7 @@ def _exchange_of(project_dir: Path, role: AgentRole, artifact: Path) -> str:
 
 def _roadmap_reference(project_dir: Path, roadmap_path: Path) -> str:
     """The roadmap's place in a message: its path relative to the project's
-    root, written with `/` — valid in the run's tree and in a clone of it.
+    root, written with `/` — valid in the run's tree.
     A roadmap outside the project is a defect, raised here, never a path a
     message carries as it is."""
     return roadmap_path.relative_to(project_dir).as_posix()
@@ -51,7 +50,7 @@ REVIEW_VERIFY = VerifyKind(
     fail_tag="review_failed:",
     output_dirname=REVIEWS_DIRNAME,
     output_suffix=REVIEW_SUFFIX,
-    pass_signal="REVIEW_PASS",
+    pass_signal=REVIEW_PASS,
     running_header="REVIEWING",
     pass_line="REVIEW PASSED — see {path}",
     fail_line="Review found issues — see {path}",
@@ -64,7 +63,7 @@ TEST_RUN_VERIFY = VerifyKind(
     fail_tag="test_run_failed:",
     output_dirname=TEST_RUNS_DIRNAME,
     output_suffix=TEST_RUN_SUFFIX,
-    pass_signal="TEST_PASS",
+    pass_signal=TEST_PASS,
     running_header="RUNNING TESTS",
     pass_line="TESTS PASSED — see {path}",
     fail_line="Tests failed — see {path}",
@@ -131,7 +130,6 @@ class Planner:
             instructions=self.system_prompt,
             session_id=self.session_id,
             exchange=exchange,
-            bases=_read_bases(plan_path),
         )
         _write_session(plan_path, "planner", self.session_id)
         _write_artifact(plan_path, answer)
@@ -215,11 +213,10 @@ class CodeReviewer:
         re-review, the previous review, each under its heading, and names
         each repository of the run's tree by what it is with its base and
         the iteration's commit on its ref, so the reviewer reads the
-        changes of each as the difference between its two commits
-        wherever it lives. The run writes the reviewer's answer to
-        review_path; an empty answer halts with EmptyAnswerError and
-        leaves ``step`` at ``implemented:<N>``, so a resumed run repeats
-        the review.
+        changes of each as the difference between its two commits. The run
+        writes the reviewer's answer to review_path; an empty answer halts
+        with EmptyAnswerError and leaves ``step`` at ``implemented:<N>``, so
+        a resumed run repeats the review.
         """
         sections = [
             "## Plan",
@@ -281,7 +278,6 @@ class CodeReviewer:
             instructions=self.system_prompt,
             session_id=self.session_id,
             exchange=_exchange_of(self.project_dir, AgentRole.CODE_REVIEWER, review_path),
-            bases=_read_bases(plan_path),
         )
         _write_session(plan_path, "code-reviewer", self.session_id)
         _write_artifact(review_path, answer)
@@ -339,7 +335,6 @@ class PlanReviewer:
             instructions=self.system_prompt,
             session_id=None,
             exchange=_exchange_of(self.project_dir, AgentRole.PLAN_REVIEWER, review_path),
-            bases=_read_bases(plan_path),
         )
         _write_session(plan_path, f"plan-reviewer-{attempt}", sid)
         _write_artifact(review_path, answer)
@@ -352,18 +347,11 @@ class PlanReviewer:
 
 
 class Implementer:
-    """Implements the plan, then applies the review feedback for the current iteration. Same session.
+    """Implements the plan, then applies the review feedback for the current iteration. Same session."""
 
-    How the turn's work reaches the run's tree is the supplied result
-    implementation's: its preparation runs before the backend call of a task's
-    first call, its channel is appended to the assignment, and its lay runs after
-    the answer is written and not escalated.
-    """
-
-    def __init__(self, project_dir: Path, backend: AgentBackendProtocol, result: ImplementerResultProtocol):
+    def __init__(self, project_dir: Path, backend: AgentBackendProtocol):
         self.project_dir = project_dir
         self.backend = backend
-        self.result = result
         self.system_prompt = compose_instructions(_load_prompt("implementer"))
         self.session_id: str | None = None
 
@@ -389,9 +377,6 @@ class Implementer:
             "`DEVIATION: <plan said / file showed / done>` line for each point "
             "where the file disagreed with the plan."
         )
-        first = self.session_id is None
-        if first:
-            self.result.prepare(plan_path)
         if self.session_id and feedback_path is not None:
             # Continuing with feedback — apply the fixes
             prompt = (
@@ -419,10 +404,6 @@ class Implementer:
                 f"{answer_grammar}"
             )
 
-        channel = self.result.channel_text(plan_path, first=first)
-        if channel:
-            prompt = f"{prompt}\n\n{channel}"
-
         answer, self.session_id = self.backend.run(
             role=AgentRole.IMPLEMENTER,
             prompt=prompt,
@@ -430,7 +411,6 @@ class Implementer:
             instructions=self.system_prompt,
             session_id=self.session_id,
             exchange=_exchange_of(self.project_dir, AgentRole.IMPLEMENTER, answer_path),
-            bases=_read_bases(plan_path),
         )
         _write_session(plan_path, "implementer", self.session_id)
         _write_artifact(answer_path, answer)
@@ -440,8 +420,6 @@ class Implementer:
             _write_session(plan_path, "escalation", f"implementer: {excerpt} ({answer_path})")
             _write_session(plan_path, "step", "escalated")
             raise EscalationError(f"{answer_path}: {excerpt}")
-
-        self.result.lay(plan_path)
 
 
 class TestRunner:
@@ -453,52 +431,12 @@ class TestRunner:
         self.project_dir = project_dir
 
     def verify(self, plan_path: Path, out_path: Path, prev_out_path: Path | None, implementer_answer_path: Path | None, iteration_states: tuple[IterationState, ...]) -> bool:
-        """Extract test command from plan, run it, write output. Returns True if exit code 0.
+        """Run the plan's test command and write its output, ending in the pass
+        line where it passed. Returns True if exit code 0.
 
         Reads nothing from prev_out_path, implementer_answer_path or the
         iteration states — the test run reads only the plan and the tree."""
-        cmd = self._extract_test_command(plan_path)
-        if not cmd:
-            out_path.write_text("ERROR: No '## Test Command' section found in plan.\n", encoding="utf-8")
-            return False
-
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        print(f"\n--- TestRunner: {cmd} ---")
-        start = time.monotonic()
-        result = subprocess.run(
-            cmd, shell=True, cwd=str(self.project_dir),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-        elapsed = time.monotonic() - start
-        output = (
-            f"$ {cmd}\n"
-            f"exit code: {result.returncode}\n"
-            f"elapsed: {elapsed:.1f}s\n\n"
-            f"{result.stdout}"
-        )
-        passed = result.returncode == 0
-        if passed:
-            output += f"\n{TEST_RUN_VERIFY.pass_signal}"
-        out_path.write_text(output, encoding="utf-8")
-        status = "PASSED" if passed else "FAILED"
-        print(f"--- TestRunner: {status} (exit {result.returncode}, {elapsed:.1f}s) ---")
-        return passed
-
-    @staticmethod
-    def _extract_test_command(plan_path: Path) -> str | None:
-        """Read `## Test Command` section from the plan and return the command string."""
-        lines = _read_artifact(plan_path).splitlines()
-        in_section = False
-        for line in lines:
-            if line.strip() == "## Test Command":
-                in_section = True
-                continue
-            if in_section:
-                stripped = line.strip()
-                if stripped.startswith("#"):
-                    break
-                if stripped.startswith("`") and stripped.endswith("`"):
-                    return stripped.strip("`")
-                if stripped:
-                    return stripped
-        return None
+        run = run_plan_test_command(self.project_dir, plan_path)
+        out_path.write_text(kept_text(run), encoding="utf-8")
+        return run.passed

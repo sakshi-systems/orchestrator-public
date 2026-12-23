@@ -34,7 +34,7 @@ Each lock lies in its tree's git directory, so every run of the tree meets the s
 
 The ordinary command alone writes its completion proof, correlated to the invocation's identity, at its terminal boundary:
 - **For the script engine,** success means the queue was exhausted and the run ended normally, with no stop and no escaping exception.
-- **For the scenario engine,** success means the scenario ran to its end with no exception and no stop by the person, whether or not it walked any task.
+- **For the scenario engine,** success means the scenario ran to its end with no exception and no stop that cut it short, whether or not it walked any task.
 
 A run that ends on a handled failure, a halt, an escalation, a startup error or an interruption never proves success. When startup or an abrupt end prevents the proof, it is missing.
 

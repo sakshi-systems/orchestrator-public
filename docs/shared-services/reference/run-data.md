@@ -20,7 +20,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 
 - `--project-dir` is absent, or, in a command that names a roadmap, `--roadmap` is absent or is a value outside the name's form, the refusal naming the option or the value;
 - in a command that names a roadmap, the roadmap does not exist, or the phase or the task is not in it;
-- a flat task's title stands on more than one line of the roadmap, the line numbers being named;
+- a task's address, its number or a flat task's title, stands on more than one line of the roadmap, the line numbers being named;
 - a selector is missing or doubled;
 - `rollback` is given a position that `show` did not list for the task, a task that is done or has no attempt, or a task that more than one run's record holds, the refusal naming the records;
 - `sweep` is given a phase that holds a task whose roadmap line is not done, the tasks being named;
@@ -28,7 +28,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 
 ## The JSON
 
-Every object holds `version`, an integer, `4` at present. The interface changes by version: a field added keeps it, and any change to or removal of a command, a field, a token or a refusal takes the next, except that a version no release has carried yet changes in place.
+Every object holds `version`, an integer, `4` at present. The interface changes by version: a field or a refusal added keeps it, since the form of no answer changes, and any change to or removal of a command, a field, a token or a refusal takes the next, except that a version no release has carried yet changes in place.
 
 `show` holds `scope`, `task` or `phase`, and then:
 
@@ -39,7 +39,7 @@ Every object holds `version`, an integer, `4` at present. The interface changes 
 
 In both scopes `roadmap` is the roadmap's name, the form `--roadmap` takes ([Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase)), so a head passes back what `show` gave it.
 
-`task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the holding engine's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none; for a task of the scenario engine each names a step inside the current task and, for a step in a cycle, its pass, and `rollback` records it as the run's rollback target and does not move the run's position; the script engine's rollback is unchanged.
+`task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the holding engine's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example: the script engine's steps and the words a scenario's role steps keep, `run-test-command` keeping `test-run`. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none; for a task of the scenario engine each names a step inside the current task and, for a step in a cycle, its pass, and `rollback` records it as the run's rollback target and does not move the run's position; the script engine's rollback is unchanged.
 
 `tasks`, in a phase's object, is a list of each task's `address`, `title`, `state`, `escalation` and `observations`.
 
@@ -51,7 +51,7 @@ The deposit `dispose` reads is an object of `version` and `dispositions`, a list
 
 ## Positions
 
-A position is a token of the interface's version. `show` lists the ones a task can take, from the engine that holds the task ([Who holds the task](../resume.md#who-holds-the-task)), and `rollback` accepts only those. `start` is every engine's, and the rest are the holding engine's own: the rows below are the script engine's, and the scenario engine's are in [its rollback positions](../../scenario-engine/reference.md#rollback-positions). The escalation is cleared under every one, and each row says the rest.
+A position is a token of the interface's version. `show` lists the ones a task can take, from the engine that holds the task ([Who holds the task](../resume.md#who-holds-the-task)), and `rollback` accepts only those. `start` is every engine's, and the rest are the holding engine's own: the rows below are the script engine's, and the scenario engine's are in [its rollback positions](../../scenario-engine/reference.md#rollback-positions). The escalation is cleared and the exchange files of the task's calls go under every one, and each row says the rest.
 
 | Token | Listed when | What stays | What goes | The next run |
 |---|---|---|---|---|

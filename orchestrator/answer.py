@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .exchange import deposit
+from .exchange import deposit, message_beside
 
 
 def cli() -> None:
@@ -14,9 +14,10 @@ def cli() -> None:
     the head's bytes.
 
     Every refusal — empty input, input that is not valid UTF-8, a path not
-    ending in `.answer`, a path whose directory does not exist, a deposit that
-    exists, a deposit that cannot be written — prints one line on standard
-    error, writes nothing and exits 1; a deposit exits 0.
+    ending in `.answer`, a path with no message of the same name and id beside
+    it, its call being gone, a deposit that exists, a deposit that cannot be
+    written — prints one line on standard error, writes nothing and exits 1; a
+    deposit exits 0.
     """
     if len(sys.argv) != 2:
         print("usage: orchestrator-answer <deposit path>", file=sys.stderr)
@@ -34,8 +35,8 @@ def cli() -> None:
     if answer_path.suffix != ".answer":
         print("the deposit path must end in .answer", file=sys.stderr)
         sys.exit(1)
-    if not answer_path.parent.is_dir():
-        print("the deposit path's directory does not exist", file=sys.stderr)
+    if not message_beside(answer_path).is_file():
+        print("the call this answer belongs to is gone", file=sys.stderr)
         sys.exit(1)
     try:
         deposit(answer_path, text)

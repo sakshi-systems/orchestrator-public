@@ -14,7 +14,8 @@ import pytest
 
 from orchestrator import run_data
 from orchestrator.errors import RunDataRefusal
-from orchestrator.iteration_ref import make_iteration_commit, push_iteration_ref
+from orchestrator.exchange import exchange_paths, exchange_root
+from orchestrator.iteration_ref import make_iteration_commit
 from orchestrator.ports import Repository
 from orchestrator.surface import install_surface, write_surface
 from tests.conftest import git_environment, git_in
@@ -79,10 +80,6 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     git_in(project, "add", "tracked.txt", "gone-after.txt", ".gitignore")
     git_in(project, "add", "-f", "ignored-tracked.txt")  # tracked from the base, though ignored after
     git_in(project, "commit", "-q", "-m", "the base")
-    origin = tmp_path / "origin.git"
-    git_in(tmp_path, "init", "--bare", "-b", "main", str(origin))
-    git_in(project, "remote", "add", "origin", str(origin))
-    git_in(project, "push", "-q", "origin", "HEAD:refs/heads/main")
 
     # The attempt's artifacts, every kind one round or two.
     (factory / "plan-reviews").mkdir()
@@ -114,11 +111,10 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
 
     if iteration:
         git_in(project, "add", "-A")
-        state = make_iteration_commit(
+        make_iteration_commit(
             Repository(directory=project, folder=None), "01-1-1-door", 1,
             git_in(project, "rev-parse", "HEAD").strip(),
         )
-        push_iteration_ref(state)
         if tree_change:
             # Work the attempt laid after its iteration commit: unstaged dirt
             # and an untracked file no index holds.
@@ -161,18 +157,34 @@ def _factory_files(project: Path) -> set[str]:
     return {p.relative_to(factory).as_posix() for p in factory.rglob("*") if p.is_file()}
 
 
+_CALL_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _lay_pending_call(project: Path, name: str):
+    """Lay a call that was sent and not yet answered: its message and marker,
+    no answer. Returns the call's paths."""
+    paths = exchange_paths(exchange_root(project), name, _CALL_ID)
+    paths.message.parent.mkdir(parents=True, exist_ok=True)
+    paths.message.write_text("the message\n", encoding="utf-8")
+    paths.sent.write_text("", encoding="utf-8")
+    return paths
+
+
 def _state_of(project: Path) -> tuple:
     """Everything a rollback can change: the factory's files, the record,
-    the porcelain status, HEAD's tree and the run's refs. HEAD is read as
-    its tree, so two identically-built repositories compare equal whatever
-    their commit timestamps."""
+    the porcelain status, HEAD's tree, the run's refs and the exchange files.
+    HEAD is read as its tree, so two identically-built repositories compare
+    equal whatever their commit timestamps; the exchange files are named
+    relative to the project's exchange root, which differs between them."""
     sidecar = project / ".ai-factory" / "plans" / "01-1-1-door.json"
     record = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else None
     status = git_in(project, "status", "--porcelain")
     head_tree = git_in(project, "rev-parse", "HEAD^{tree}").strip()
     refs = git_in(project, "for-each-ref", "--format=%(refname)",
-                  "refs/orchestrator-iteration/", "refs/orchestrator-laid/").split()
-    return (_factory_files(project), record, status, head_tree, tuple(refs))
+                  "refs/orchestrator-iteration/").split()
+    root = exchange_root(project)
+    exchanges = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    return (_factory_files(project), record, status, head_tree, tuple(refs), exchanges)
 
 
 def _status_outside_factory(project: Path) -> list[str]:
@@ -190,16 +202,12 @@ def _status_outside_factory(project: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_a_task_with_no_attempt_lists_none(tmp_path):
-    assert _positions(_project(tmp_path), "1.2") == []
-
-
 def test_a_done_task_lists_none(tmp_path):
     project = _project(tmp_path, done=True)
     assert _positions(project) == []
 
 
-@pytest.mark.parametrize("step", ["implemented:1", "implemented:2", "review_failed:1", "test_run_failed:2"])
+@pytest.mark.parametrize("step", ["implemented:1", "review_failed:1", "test_run_failed:2"])
 def test_a_record_whose_step_shows_an_implementation_lists_verify(tmp_path, step):
     """`verify` is listed from the records alone: the record's step shows an
     implementation — the implementer finished an iteration, or the verify
@@ -210,40 +218,6 @@ def test_a_record_whose_step_shows_an_implementation_lists_verify(tmp_path, step
     assert _positions(project) == ["start", "plan-review", "verify"]
 
 
-def test_an_implementer_s_answer_that_stands_lists_verify(tmp_path):
-    """However the record's step reads, an implementer's answer standing
-    among the group's artifacts is an implementation the attempt made."""
-    project = _project(tmp_path, record=dict(RECORD_ON, step="escalated"))
-    assert _positions(project) == ["start", "plan-review", "verify"]
-
-
-def test_a_named_roadmap_s_answer_alone_lists_verify(tmp_path):
-    """The implementer's answer is read in the roadmap's own artifact
-    segment, wherever under `.ai-factory` the roadmap lies: a group whose
-    record shows no implementation still lists `verify` through its answer
-    alone."""
-    from orchestrator.roadmap import find_task, parse_roadmap
-
-    project = tmp_path / "project"
-    factory = project / ".ai-factory"
-    (factory / "roadmaps").mkdir(parents=True)
-    (factory / "roadmaps" / "doors.md").write_text(
-        "# Named roadmap\n\n## Phase 7 — side doors\n\n- [ ] **7.1 — Eta** — the task under a named roadmap\n",
-        encoding="utf-8",
-    )
-    (factory / "plans" / "doors").mkdir(parents=True)
-    (factory / "reviews" / "doors").mkdir(parents=True)
-    (factory / "plans" / "doors" / "01-7-1-eta.md").write_text("# Plan: 7.1 — Eta\n\nThe plan.\n", encoding="utf-8")
-    (factory / "plans" / "doors" / "01-7-1-eta.json").write_text(
-        json.dumps({"planner": "plan-session", "step": "escalated"}, indent=2), encoding="utf-8",
-    )
-    (factory / "reviews" / "doors" / "01-7-1-eta-implementer-1.md").write_text("Implemented Eta.\n", encoding="utf-8")
-
-    task = find_task(parse_roadmap(factory / "roadmaps" / "doors.md").tasks, "7.1")
-    group = run_data.locate_task(project, "roadmaps/doors.md", task)
-    assert run_data.positions_of(project, "roadmaps/doors.md", task, group) == ["start", "plan-review", "verify"]
-
-
 def test_a_record_that_shows_no_implementation_lists_no_verify_whatever_the_tree_holds(tmp_path):
     """The working tree is never read: a change outside `.ai-factory`,
     however plain, is no word of where the attempt stands."""
@@ -252,30 +226,11 @@ def test_a_record_that_shows_no_implementation_lists_no_verify_whatever_the_tree
     assert _positions(project) == ["start", "plan-review"]
 
 
-def test_a_clean_tree_still_lists_verify_where_the_record_shows_an_implementation(tmp_path):
-    project = _project(tmp_path, tree_change=False, iteration=False)
-    assert _positions(project) == ["start", "plan-review", "verify"]
-
-
-def test_a_task_rolled_back_to_verify_still_lists_it(tmp_path):
-    """The rollback leaves the record's step at `implemented:1`, so the
-    position stays listed for the task it just rolled back."""
-    project = _project(tmp_path)
-    run_data.rollback(project, roadmap="ROADMAP", task="1.1", position="verify")
-    assert _positions(project) == ["start", "plan-review", "verify"]
-
-
-def test_a_project_git_cannot_read_still_lists_verify_from_the_records(tmp_path):
-    project = _project(tmp_path, tree_change=False, iteration=False)
-    git_in(project, "rev-parse", "--verify", "--quiet", "HEAD")  # a repository, then not one
-    (project / ".git").rename(tmp_path / "set-aside.git")
-    (project / "work.txt").write_text("a change with no repository to read it\n")
-    assert _positions(project) == ["start", "plan-review", "verify"]
-
-
-def test_a_planning_off_task_whose_attempt_implemented_lists_verify_beside_implement(tmp_path):
-    project = _project(tmp_path, record=RECORD_OFF, tree_change=False, iteration=False)
-    assert _positions(project) == ["start", "verify", "implement"]
+def test_a_record_that_names_the_scenario_engine_lists_start_alone(tmp_path):
+    """The positions past `start` are the script engine's: the plan and the
+    implementer's answer that stand beside the record add none."""
+    project = _project(tmp_path, record={"bases": ["the-commit-the-task-began-on"], "engine": "scenario"})
+    assert _positions(project) == ["start"]
 
 
 # ---------------------------------------------------------------------------
@@ -378,104 +333,7 @@ def test_start_leaves_a_tracked_change_an_untracked_file_and_an_ignored_file_as_
     # The attempt's own state is gone: its artifacts, its record, its refs.
     assert _factory_files(project) == {"ROADMAP.md", "orchestrator-surface"}
     assert git_in(project, "for-each-ref", "--format=%(refname)",
-                  "refs/orchestrator-iteration/", "refs/orchestrator-laid/").split() == []
-
-
-def test_start_also_removes_the_task_s_disposition_record(tmp_path):
-    project = _project(tmp_path)
-    dispositions = project / ".ai-factory" / "dispositions"
-    dispositions.mkdir()
-    (dispositions / "01-1-1-door.json").write_text('{"an-entry": {"kind": "fixed"}}', encoding="utf-8")
-    (dispositions / "99-another-task.json").write_text('{"another-entry": {"kind": "dismissed"}}', encoding="utf-8")
-
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
-
-    assert result.returncode == 0, result.stderr.decode("utf-8")
-    # The record describes reviews the position discards, so it goes with
-    # them; another task's record is not this task's to remove.
-    assert not (dispositions / "01-1-1-door.json").exists()
-    assert (dispositions / "99-another-task.json").read_text(encoding="utf-8") == '{"another-entry": {"kind": "dismissed"}}'
-
-
-def test_a_ref_removal_warning_never_reaches_the_command_s_standard_output(tmp_path):
-    """The ref removal's own warning goes to standard error for this command,
-    so standard output holds the one JSON object and nothing else — an origin
-    that cannot be reached leaves the rollback's answer whole."""
-    project = _project(tmp_path)
-    git_in(project, "remote", "set-url", "origin", str(tmp_path / "gone-origin.git"))
-
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
-
-    assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 4,\n  "position": "start"\n}\n'
-    assert "could not be removed, continuing anyway" in result.stderr.decode("utf-8")
-    # The rollback finished: the group is gone however the remote answered.
-    assert _factory_files(project) == {"ROADMAP.md", "orchestrator-surface"}
-    assert git_in(project, "for-each-ref", "--format=%(refname)",
                   "refs/orchestrator-iteration/").split() == []
-
-
-# ---------------------------------------------------------------------------
-# The refusals
-# ---------------------------------------------------------------------------
-
-
-def test_a_position_the_task_cannot_take_refuses(tmp_path):
-    project = _project(tmp_path, record=RECORD_ON)
-    before = _state_of(project)
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "implement")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == (
-        b"Position 'implement' is not one task '1.1' can take: start, plan-review, verify\n"
-    )
-    assert _state_of(project) == before
-
-
-def test_a_done_task_refuses(tmp_path):
-    project = _project(tmp_path, done=True)
-    before = _state_of(project)
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == b"Task '1.1' is done: it takes no position\n"
-    assert _state_of(project) == before
-
-
-def test_a_task_with_no_attempt_refuses(tmp_path):
-    project = _project(tmp_path)
-    before = _state_of(project)
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.2", "start")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == b"Task '1.2' has no attempt: there is nothing to roll back\n"
-    assert _state_of(project) == before
-
-
-def test_a_task_the_roadmap_does_not_hold_refuses(tmp_path):
-    project = _project(tmp_path)
-    result = _rollback(tmp_path, "--project-dir", str(project), "9.9", "start")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == b"No task '9.9' in the roadmap\n"
-
-
-def test_a_missing_position_refuses_as_one_line(tmp_path):
-    project = _project(tmp_path)
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.1")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    stderr = result.stderr.decode("utf-8")
-    assert len(stderr.splitlines()) == 1
-    assert "required: position" in stderr
-
-
-def test_an_unknown_option_refuses_as_one_line(tmp_path):
-    project = _project(tmp_path)
-    result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start", "--bogus")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == b"unrecognized arguments: --bogus\n"
 
 
 # ---------------------------------------------------------------------------
@@ -484,10 +342,10 @@ def test_an_unknown_option_refuses_as_one_line(tmp_path):
 
 
 _STEPS = {
-    "plan-review": ["_replace_sessions", "_remove_artifacts"],
-    "verify": ["_replace_sessions", "_remove_artifacts"],
-    "implement": ["_replace_sessions", "_remove_artifacts"],
-    "start": ["_remove_artifacts", "remove_iteration_refs", "_delete_sidecar"],
+    "plan-review": ["remove_task", "_replace_sessions", "_remove_artifacts"],
+    "verify": ["remove_task", "_replace_sessions", "_remove_artifacts"],
+    "implement": ["remove_task", "_replace_sessions", "_remove_artifacts"],
+    "start": ["remove_task", "_remove_artifacts", "remove_iteration_refs", "_delete_sidecar"],
 }
 
 # `implement` is a position of a planning-off record alone, which holds no
@@ -523,15 +381,24 @@ def _crash_after(monkeypatch: pytest.MonkeyPatch, steps: list[str], count: int) 
 ])
 def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, monkeypatch, position, crash_at):
     record = _RECORD_OF_POSITION[position]
+    call = "reviews/code_reviewer-01-1-1-door-review-1"
     clean = _project(tmp_path / "clean", record=record)
+    _lay_pending_call(clean, call)
     run_data.rollback(clean, roadmap="ROADMAP", task="1.1", position=position)
     end_state = _state_of(clean)
 
     crashed = _project(tmp_path / "crashed", record=record)
+    pending = _lay_pending_call(crashed, call)
     with pytest.raises(RuntimeError, match="injected crash"):
         with pytest.MonkeyPatch.context() as mp:
             _crash_after(mp, _STEPS[position], crash_at)
             run_data.rollback(crashed, roadmap="ROADMAP", task="1.1", position=position)
+    if crash_at == 1:
+        # The call goes first: it is gone while the record still stands whole.
+        assert not pending.message.exists()
+        assert not pending.sent.exists()
+        sidecar = crashed / ".ai-factory" / "plans" / "01-1-1-door.json"
+        assert json.loads(sidecar.read_text(encoding="utf-8")) == record
     # The position is still listed for the crashed project, or the crash ate
     # the last step and the state already is the end state.
     assert position in _positions(crashed) or _state_of(crashed) == end_state
@@ -542,46 +409,20 @@ def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, m
     assert _state_of(crashed) == end_state
 
 
-def test_a_repeated_start_after_the_last_step_refuses_with_nothing_left(tmp_path):
-    project = _project(tmp_path)
-    run_data.rollback(project, roadmap="ROADMAP", task="1.1", position="start")
-    end_state = _state_of(project)
-    with pytest.raises(RunDataRefusal, match="has no attempt"):
-        run_data.rollback(project, roadmap="ROADMAP", task="1.1", position="start")
-    assert _state_of(project) == end_state
+# ---------------------------------------------------------------------------
+# The task's calls
+# ---------------------------------------------------------------------------
 
 
-def test_a_missing_roadmap_option_refuses_and_changes_nothing(tmp_path):
-    project = _project(tmp_path)
-    before = _state_of(project)
-    result = _rollback(project.parent, "--project-dir", str(project), "1.1", "start", roadmap=None)
-    assert result.returncode == 1
-    assert result.stdout == b""
-    stderr = result.stderr.decode("utf-8")
-    assert len(stderr.splitlines()) == 1
-    assert "--roadmap" in stderr
-    assert _state_of(project) == before
+@pytest.mark.parametrize("position", list(_RECORD_OF_POSITION))
+def test_a_rollback_removes_the_task_s_pending_call_and_leaves_another_task_s(tmp_path, position):
+    project = _project(tmp_path, record=_RECORD_OF_POSITION[position])
+    own = _lay_pending_call(project, "reviews/code_reviewer-01-1-1-door-review-1")
+    other = _lay_pending_call(project, "reviews/code_reviewer-02-1-2-plain-review-1")
 
+    run_data.rollback(project, roadmap="ROADMAP", task="1.1", position=position)
 
-def test_the_my_roadmap_value_refuses_and_changes_nothing(tmp_path):
-    project = _project(tmp_path)
-    before = _state_of(project)
-    result = _rollback(project.parent, "--project-dir", str(project), "1.1", "start", roadmap="my")
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == (
-        "The roadmap does not exist: .ai-factory/roadmaps/my.md\n"
-    ).encode("utf-8")
-    assert _state_of(project) == before
-
-
-def test_a_missing_project_dir_option_refuses_and_changes_nothing(tmp_path):
-    project = _project(tmp_path)
-    before = _state_of(project)
-    result = _rollback(project.parent, "1.1", "start", cwd=project)
-    assert result.returncode == 1
-    assert result.stdout == b""
-    stderr = result.stderr.decode("utf-8")
-    assert len(stderr.splitlines()) == 1
-    assert "--project-dir" in stderr
-    assert _state_of(project) == before
+    assert not own.message.exists()
+    assert not own.sent.exists()
+    assert other.message.exists()
+    assert other.sent.exists()

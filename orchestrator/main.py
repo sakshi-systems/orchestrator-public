@@ -13,28 +13,21 @@ import uuid
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Callable, NamedTuple, NoReturn, Sequence
 
 from .agents import SpecLayer
-from .artifact_layout import (
-    DISPOSITIONS_DIRNAME,
-    PLAN_REVIEWS_DIRNAME,
-    PLANS_DIRNAME,
-    REVIEWS_DIRNAME,
-    TEST_RUNS_DIRNAME,
-)
+from .alert_step import ALERT_KINDS, AlertStep
 from .claude_cli import ClaudeAgentBackend
 from .codex_cli import CodexAgentBackend
-from .closure import DONE, CloseStep
-from .common_settings import CommonSettings, load_common_settings, scenario_settings_file
+from .commands import COMMANDS, CommandStep
+from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
 from .courier import non_send_reason
 from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, UsageRefusal
-from .exchange import answer_command
+from .exchange import answer_command, exchange_root, remove_call
 from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
-from .git_runner import run_git_sync
-from .implementer_result import HermesResult, WorkingTreeResult
 from .locator import HeadAddress, HeadIdentity, LocatorFault, read_address
 from .role_backend import RoleRoutedBackend, backend_key
 from .layout import (
@@ -45,17 +38,20 @@ from .layout import (
     _tests_sibling,
 )
 from .notify import Outcome, report
-from .pipeline import CLOSURE_OWED, IMPLEMENT_MODE, NO_TASK, TEST_MODE, Mode, _artifact_dir, _run_dynamic_loop, process_task
-from .ports import AgentBackendProtocol, ImplementerResultProtocol, Repository, StepKindProtocol
+from .pipeline import IMPLEMENT_MODE, TEST_MODE, _run_dynamic_loop, process_task
+from .ports import DONE, AgentBackendProtocol, RoleSessionsProtocol, StepKindProtocol
+from .protocol import _escalation_excerpt
+from .role_step import ROLE_OUTCOMES, ROLE_PLACEHOLDERS, RoleStep
 from .roles import AgentRole
 from .repositories import find_run_tree
-from .run_data import dispose, owed_phase, refuse, rollback, show, sweep
+from .run_data import dispose, refuse, rollback, show, sweep
 from .run_record import RunRecord
-from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, load_scenario, refusal
-from .scenario_lookup import check_arguments, check_template, resolve_scenario, resolve_template
-from .scenario_run import PositionMiss, resolve_position, run_scenario, top_of
-from .scenario_settings import load_scenario_settings
+from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, filled_names, load_scenario, placed_steps, refusal
+from .scenario_lookup import ResolvedScenario, ResolvedText, check_arguments, check_template, resolve_scenario, resolve_template, resolve_text, text_name
+from .scenario_run import PositionMiss, RunCall, ScenarioEnd, call_of, resolve_position, run_scenario, top_of
+from .scenario_settings import ScenarioSettings, load_scenario_settings
 from .surface import adopt
+from .task_rounds import ROLE_KEPT_STEPS, RoundKeeper
 from . import surface
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
 from .usage import UsageWatcher
@@ -63,63 +59,11 @@ from .user_slug import USER_SLUG_MISSING, user_slug
 from . import state
 
 
-_IMPLEMENTER_RESULT_DIRS = (
-    PLANS_DIRNAME,
-    PLAN_REVIEWS_DIRNAME,
-    REVIEWS_DIRNAME,
-    TEST_RUNS_DIRNAME,
-    DISPOSITIONS_DIRNAME,
-)
-
 # The one help text for the `task` positional of `show` and `rollback`, so the
 # two cannot differ: it names a task's two forms and a flat task's title, as
 # docs/shared-services/reference/run-data.md reads for `TASK`.
 _TASK_HELP = "The task's N.M or a split child's N.M.k, or a flat task's title as its line gives it"
 _ROADMAP_HELP = "the roadmap's name: ROADMAP, ROADMAP_TESTS or a named roadmap's slug"
-
-
-def _factory_tracked(project_dir: Path) -> bool:
-    """Whether the repository the project's .ai-factory lies in holds at least
-    one path beneath it at the commit the run is at, in whichever repository
-    it lies — a link's folder and a repository of its own among them — which is
-    what his clone, built from commits, holds."""
-    try:
-        listed = run_git_sync(
-            ["ls-tree", "-r", "--name-only", "-z", "HEAD"],
-            cwd=project_dir / ".ai-factory",
-        )
-    except OSError:
-        return False
-    return listed.returncode == 0 and any(listed.stdout.split("\0"))
-
-
-def _implementer_result(
-    config: OrchestratorConfig,
-    project_dir: Path,
-    mode: Mode,
-    tree: tuple[Repository, ...],
-) -> ImplementerResultProtocol:
-    """Choose how the implementer's result reaches the run's tree, by its runtime.
-
-    An implementer on Hermes works in his own clone: his result is a pushed
-    branch in every repository of the tree the loops found, laid as each
-    repository's tree outside the run's own artifact paths for the roadmap in
-    play. His clone holds only what commits hold, so where the repository
-    .ai-factory lies in tracks none of it — a folder git ignores or does not
-    track, in the project's repository or in the other, or an .ai-factory in
-    no repository — it cannot have him as its implementer; a link and a
-    repository of its own that track it can.
-    """
-    entry = role_runtimes(config.runtime, config.roles)["implementer"]
-    if entry["runtime"] != "hermes":
-        return WorkingTreeResult()
-    if not _factory_tracked(project_dir):
-        raise SystemExit(
-            "Invalid 'roles' role 'implementer': the repository .ai-factory lies in "
-            "tracks none of it, so his clone holds none of it"
-        )
-    preserved = tuple(_artifact_dir(project_dir, mode, name) for name in _IMPLEMENTER_RESULT_DIRS)
-    return HermesResult(project_dir, tree, preserved)
 
 
 def _print_run_choices(config: OrchestratorConfig) -> None:
@@ -174,51 +118,56 @@ def _register_head_runtime(identity: HeadIdentity) -> None:
     _usage_watcher().register(_read_head_address(identity).runtime)
 
 
-def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_dir: Path, roles: tuple[AgentRole, ...], tree: tuple[Repository, ...]) -> AgentBackendProtocol:
-    """Construct one backend per runtime a role of the run takes and register with the usage watcher the runtimes those roles take.
+def _build_players(
+    players: Mapping[str, Mapping[str, str]],
+    *,
+    claude_agents: Mapping[str, Mapping[str, str]],
+    codex_agents: Mapping[str, Mapping[str, str]],
+    hermes_instances: Mapping[str, Mapping[str, object]],
+    calls_root: Path,
+    settings_file: Path,
+) -> RoleRoutedBackend:
+    """Build one backend per distinct player of the roles, checking the heads before any is built.
 
-    Claude and Codex register by name and a head as the runtime its address names;
-    Hermes carries no usage of its own and registers none. The run's tree is handed
-    to the Hermes backend, whose call checks and names each repository of it, as it
-    is handed to the flow."""
-    print(f"Agent runtime: {config.runtime}")
-    runtimes = role_runtimes(config.runtime, config.roles, roles)
+    Prints each role's line and registers the runtimes with the usage watcher:
+    Claude and Codex by name, a head as the runtime its address names, and
+    Hermes none. A head's call files lie under `calls_root`, and its message
+    names `settings_file`."""
     heads: dict[str, HeadIdentity] = {}
-    for entry in runtimes.values():
+    for entry in players.values():
         if entry["runtime"] == "head":
             head = entry["head"]
             heads[backend_key(entry)] = _head_identity(head)
     _check_heads_reachable([identity for _, identity in sorted(heads.items())])
     backends: dict[str, AgentBackendProtocol] = {}
     built: set[str] = set()
-    for entry in runtimes.values():
+    for entry in players.values():
         key = backend_key(entry)
         if key in built:
             continue
         built.add(key)
         runtime = entry["runtime"]
         if runtime == "claude":
-            backends[key] = ClaudeAgentBackend(config.claude_agents)
+            backends[key] = ClaudeAgentBackend(claude_agents)
         elif runtime == "codex":
-            backends[key] = CodexAgentBackend(config.codex_agents)
+            backends[key] = CodexAgentBackend(codex_agents)
         elif runtime == "hermes":
-            settings = common.hermes_instances[entry["instance"]]
-            backends[key] = HermesAgentBackend(settings["server"], settings["port"], settings["key_file"], tree)
+            settings = hermes_instances[entry["instance"]]
+            backends[key] = HermesAgentBackend(settings["server"], settings["port"], settings["key_file"])
         else:
-            backends[key] = HeadAgentBackend(heads[key])
-    backend = RoleRoutedBackend(backends, runtimes)
-    for role in roles:
-        entry = runtimes[role.value]
+            backends[key] = HeadAgentBackend(heads[key], calls_root, settings_file)
+    backend = RoleRoutedBackend(backends, players)
+    for name, entry in players.items():
         if entry["runtime"] == "hermes":
-            print(f"  {role.value}: hermes {entry['instance']}")
+            print(f"  {name}: hermes {entry['instance']}")
         elif entry["runtime"] == "head":
             head = entry["head"]
-            print(f"  {role.value}: head {head['repository']} {head['owner']} {head['folder']}")
+            print(f"  {name}: head {head['repository']} {head['owner']} {head['folder']}")
         else:
-            settings = backend.role_settings[role]
-            print(f"  {role.value}: {entry['runtime']} {settings.model} ({settings.effort})")
+            settings = backend.role_settings[name]
+            print(f"  {name}: {entry['runtime']} {settings.model} ({settings.effort})")
     registered: set[str] = set()
-    for entry in runtimes.values():
+    for entry in players.values():
         key = backend_key(entry)
         if key in registered:
             continue
@@ -230,15 +179,25 @@ def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_di
     return backend
 
 
-def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSettings, roadmap_relpath: str | None = None) -> str | None:
-    """Write tests for all pending tasks of the test roadmap.
+def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_dir: Path, roles: tuple[AgentRole, ...]) -> AgentBackendProtocol:
+    """Name the run's runtime and build the script engine's players from its settings,
+    a head's calls under the project's exchange root."""
+    print(f"Agent runtime: {config.runtime}")
+    runtimes = role_runtimes(config.runtime, config.roles, roles)
+    return _build_players(
+        runtimes,
+        claude_agents=config.claude_agents,
+        codex_agents=config.codex_agents,
+        hermes_instances=common.hermes_instances,
+        calls_root=exchange_root(project_dir),
+        settings_file=run_settings_file(project_dir, _settings_slug(project_dir)),
+    )
 
-    A given `roadmap_relpath` is the test roadmap and is walked as it is; with none,
-    the test roadmap is the sibling of the script engine's `roadmap_path`."""
-    if roadmap_relpath is None:
-        relpath = _tests_sibling(config.roadmap_path)
-    else:
-        relpath = roadmap_relpath
+
+def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
+    """Write tests for all pending tasks of the test roadmap, the sibling of the
+    script engine's `roadmap_path`."""
+    relpath = _tests_sibling(config.roadmap_path)
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.exists():
         print(f"ERROR: No roadmap found at {roadmap_path}")
@@ -249,23 +208,21 @@ def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSett
         # on the stage it runs.
         config = dataclasses.replace(config, planning=True)
     tree = find_run_tree(project_dir)
-    backend = _make_runtime(config, common, project_dir, mode.roles, tree)
-    implementer_result = _implementer_result(config, project_dir, mode, tree)
+    backend = _make_runtime(config, common, project_dir, mode.roles)
     _print_run_choices(config)
-    return _run_dynamic_loop(
+    _run_dynamic_loop(
         project_dir, roadmap_path, config,
-        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree, alerts=common),
+        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, tree=tree, alerts=common),
         mode=mode,
         alerts=common,
     )
 
 
 def _implement_loop(
-    project_dir: Path, config: OrchestratorConfig, common: CommonSettings, planner_prompt_name: str = "planner", roadmap_relpath: str | None = None,
-    *, stop_for_closure: bool = False,
-) -> str | None:
+    project_dir: Path, config: OrchestratorConfig, common: CommonSettings, planner_prompt_name: str = "planner",
+) -> None:
     """Plan + implement all pending tasks. No review."""
-    relpath = roadmap_relpath or config.roadmap_path
+    relpath = config.roadmap_path
     roadmap_path = project_dir / ".ai-factory" / relpath
     if not roadmap_path.exists():
         print(f"ERROR: No roadmap found at {roadmap_path}")
@@ -282,59 +239,41 @@ def _implement_loop(
         )
         config = dataclasses.replace(config, plan_review_iterations=0)
     tree = find_run_tree(project_dir)
-    backend = _make_runtime(config, common, project_dir, mode.roles, tree)
-    implementer_result = _implementer_result(config, project_dir, mode, tree)
+    backend = _make_runtime(config, common, project_dir, mode.roles)
     _print_run_choices(config)
-    closure_owed = (lambda: owed_phase(project_dir, relpath) is not None) if stop_for_closure else None
-    return _run_dynamic_loop(
+    _run_dynamic_loop(
         project_dir, roadmap_path, config,
-        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, implementer_result=implementer_result, tree=tree, alerts=common),
+        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, tree=tree, alerts=common),
         mode=mode,
-        closure_owed=closure_owed,
         alerts=common,
     )
 
 
-class _WalkLoop(NamedTuple):
-    """A walk value's loop, by the name it has in this module, and whether the
-    loop takes the closure check."""
-
-    loop_name: str
-    closure_check: bool
-
-
-_WALK_LOOPS: dict[str, _WalkLoop] = {
-    "implement": _WalkLoop("_implement_loop", True),
-    "test": _WalkLoop("_test_loop", False),
-}
-
-
-def _walk_stops_for_closure(value: str, options: Mapping[str, str]) -> bool:
-    """Whether a walk of `value` with `options` stops before a task for a phase
-    that owes a closure: only a loop that takes the closure check does."""
-    return _WALK_LOOPS[value].closure_check and options.get("stop") == CLOSURE_OWED
-
-
-def _walk_outcomes(step: Step) -> frozenset[str]:
-    if _walk_stops_for_closure(step.value, step.options):
-        return frozenset({NO_TASK, CLOSURE_OWED})
-    return frozenset({NO_TASK})
-
-
-def _close_outcomes(step: Step) -> frozenset[str]:
+def _alert_outcomes(step: Step) -> frozenset[str]:
     return frozenset({DONE})
+
+
+def _role_outcomes(step: Step) -> frozenset[str]:
+    return ROLE_OUTCOMES
+
+
+def _command_outcomes(step: Step) -> frozenset[str]:
+    return COMMANDS[step.value].outcomes
 
 
 class _KindInputs(NamedTuple):
     """What the run holds when it builds a step kind's callable."""
 
     project_dir: Path
-    config: OrchestratorConfig
     common: CommonSettings
-    template: Path | None
-    heads: Mapping[str, tuple[HeadIdentity, HeadAgentBackend]]
+    templates: Mapping[str, Path]  # template name as written to resolved file
+    texts: Mapping[str, ResolvedText]  # resolved name to its text
     arguments: Mapping[str, str]  # the declared values in declared order
-    instance: str  # the instance's exchange directory, empty where the scenario declares no arguments; only the close step uses it
+    player: AgentBackendProtocol | None  # `None` where no role step stands
+    team: Sequence[HeadIdentity]
+    calls: Path
+    sessions: RoleSessionsProtocol
+    session_keys: Mapping[str, str]  # role whose session goes on to its player's key
 
 
 class _ScenarioKind(NamedTuple):
@@ -345,31 +284,8 @@ class _ScenarioKind(NamedTuple):
     build: Callable[[_KindInputs], StepKindProtocol]
 
 
-def _walk(project_dir: Path, config: OrchestratorConfig, common: CommonSettings, relpath: str, value: str, options: Mapping[str, str]) -> str:
-    """One walk step: run the loop of the mode the step's value names over the
-    roadmap and return the outcome it ended in, ``no-task`` or
-    ``closure-owed``. The loop works on the file the kinds mapped.
-
-    The step's ``stop`` option set to ``closure-owed`` declares the stop before
-    a task for a phase that owes a closure; only the implement loop takes it.
-    A requested stop, a person's or the usage watcher's, still ends the scenario,
-    raised before an outcome is read."""
-    record = _WALK_LOOPS[value]
-    loop = globals()[record.loop_name]
-    if record.closure_check:
-        outcome = loop(
-            project_dir, config, common, roadmap_relpath=relpath, stop_for_closure=_walk_stops_for_closure(value, options),
-        )
-    else:
-        outcome = loop(project_dir, config, common, roadmap_relpath=relpath)
-    if state.stop_requested:
-        raise RunStoppedError("the run's stop was requested")
-    assert outcome is not None  # a loop ends without an outcome only at a requested stop
-    return outcome
-
-
-# The one declared argument the walk and close kinds read, named once for the
-# kinds' declaration and their builders.
+# The one declared argument a step kind reads, named once for the kinds'
+# declarations and their builders.
 _ROADMAP_ARGUMENT = "roadmap"
 
 
@@ -380,120 +296,183 @@ def _declared_roadmap(inputs: _KindInputs) -> str:
     return _resolve_run_roadmap_relpath(inputs.project_dir, relpath)
 
 
-def _build_walk(inputs: _KindInputs) -> StepKindProtocol:
-    return partial(_walk, inputs.project_dir, inputs.config, inputs.common, _declared_roadmap(inputs))
-
-
-def _build_close(inputs: _KindInputs) -> StepKindProtocol:
-    # A close step implies close words, which imply a checked template.
-    assert inputs.template is not None
-    return CloseStep(
+def _build_role(inputs: _KindInputs) -> StepKindProtocol:
+    # A role step implies that the run's players were built.
+    assert inputs.player is not None
+    return RoleStep(
         project_dir=inputs.project_dir,
-        relpath=_declared_roadmap(inputs),
-        template=inputs.template,
-        heads=inputs.heads,
+        templates=inputs.templates,
+        texts=inputs.texts,
+        player=inputs.player,
+        team=inputs.team,
+        calls=inputs.calls,
         arguments=inputs.arguments,
-        instance=inputs.instance,
+        sessions=inputs.sessions,
+        session_keys=inputs.session_keys,
+        rounds=(
+            RoundKeeper(project_dir=inputs.project_dir, roadmap=_declared_roadmap(inputs))
+            if _ROADMAP_ARGUMENT in inputs.arguments else None
+        ),
     )
 
 
+def _build_command(inputs: _KindInputs) -> StepKindProtocol:
+    return CommandStep(
+        project_dir=inputs.project_dir,
+        calls=inputs.calls,
+        roadmap=_declared_roadmap(inputs) if _ROADMAP_ARGUMENT in inputs.arguments else None,
+    )
+
+
+def _build_alert(inputs: _KindInputs) -> StepKindProtocol:
+    return AlertStep(common=inputs.common, project_dir=inputs.project_dir)
+
+
+def _command_argument(step: Step) -> str | None:
+    return _ROADMAP_ARGUMENT if COMMANDS[step.value].reads_roadmap else None
+
+
+def _role_argument(step: Step) -> str | None:
+    return _ROADMAP_ARGUMENT if "keeps" in step.options else None
+
+
 _SCENARIO_KIND_RECORDS: dict[str, _ScenarioKind] = {
-    "walk": _ScenarioKind(
-        step_kind=StepKind(
-            values=tuple(_WALK_LOOPS),
-            options={"stop": StepOption(values=(CLOSURE_OWED,), required=False)},
-            outcomes=_walk_outcomes,
-            argument=_ROADMAP_ARGUMENT,
-        ),
-        build=_build_walk,
-    ),
-    "close": _ScenarioKind(
+    "role": _ScenarioKind(
         step_kind=StepKind(
             values=None,
-            options={"peer": StepOption(values=None, required=True)},
-            outcomes=_close_outcomes,
-            argument=_ROADMAP_ARGUMENT,
+            options={
+                "template": StepOption(values=None, required=True),
+                "texts": StepOption(values=None, required=False, is_list=True),
+                "keeps": StepOption(values=ROLE_KEPT_STEPS, required=False),
+            },
+            outcomes=_role_outcomes,
+            argument=_role_argument,
+            leaves_deposit=True,
         ),
-        build=_build_close,
+        build=_build_role,
+    ),
+    "command": _ScenarioKind(
+        step_kind=StepKind(
+            values=tuple(COMMANDS),
+            options={},
+            outcomes=_command_outcomes,
+            argument=_command_argument,
+            leaves_deposit=True,
+            prints={name: command.prints for name, command in COMMANDS.items() if command.prints},
+        ),
+        build=_build_command,
+    ),
+    "alert": _ScenarioKind(
+        step_kind=StepKind(values=tuple(ALERT_KINDS), options={}, outcomes=_alert_outcomes),
+        build=_build_alert,
     ),
 }
 
 _SCENARIO_KINDS = {key: record.step_kind for key, record in _SCENARIO_KIND_RECORDS.items()}
 
 
-def _is_closure_walk(step: Step) -> bool:
-    """Whether `step` is a walk that declares the stop before a phase that owes a closure."""
-    return step.kind == "walk" and step.options.get("stop") == CLOSURE_OWED
+def _role_steps(scenario: Scenario) -> list[tuple[str, Step]]:
+    """The `(where, step)` of every `role` step, inside cycles and answering
+    steps too."""
+    return [(where, step) for where, step in placed_steps(scenario.steps) if step.kind == "role"]
 
 
-def _check_stop_pairs(path: Path, scenario: Scenario) -> None:
-    """Refuse a declared `closure-owed` stop that no `close` step follows in its
-    cycle, or that stands in no cycle at all."""
-    for i, item in enumerate(scenario.steps):
-        if isinstance(item, Cycle):
-            for j, member in enumerate(item.steps):
-                if _is_closure_walk(member) and not any(
-                    later.kind == "close" for later in item.steps[j + 1:]
-                ):
-                    raise refusal(
-                        path,
-                        f"steps[{i}].cycle.steps[{j}].stop: {CLOSURE_OWED!r} "
-                        "with no 'close' step after it in its cycle",
-                    )
-        elif _is_closure_walk(item):
-            raise refusal(
-                path,
-                f"steps[{i}].stop: {CLOSURE_OWED!r} declared by a walk that stands in no cycle",
-            )
+def _names_of(step: Step) -> tuple[str, ...]:
+    """The names `step` gives a template: its own and those it prints, or, for a
+    step that calls, every name and printed name its call leaves."""
+    if step.call is not None:
+        filled = filled_names(step.call.scenario)
+        return (*filled.names, *filled.printed)
+    return (*(() if step.name is None else (step.name,)), *step.prints)
 
 
-def _close_words(scenario: Scenario) -> list[tuple[str, str]]:
-    """The `(where, word)` of every head word a `close` step names, its value
-    and its `peer`, inside cycles too; empty when the scenario holds no close step."""
-    words: list[tuple[str, str]] = []
+def _step_names(scenario: Scenario) -> list[tuple[Step, tuple[str, ...]]]:
+    """Every step, in the file's order, with the names that can be reached at its
+    place, the steps' own and those they print: those of every step before it,
+    the step it answers among them, and, for a step of a cycle, a member or an
+    answering step, those of every step of that cycle, its own included."""
+    reached: list[tuple[Step, tuple[str, ...]]] = []
+    before: list[str] = []
+    for item in scenario.steps:
+        steps = [step for _, step in placed_steps((item,))]
+        in_cycle = (
+            (*before, *(name for step in steps for name in _names_of(step)))
+            if isinstance(item, Cycle)
+            else None
+        )
+        for step in steps:
+            reached.append((step, tuple(before) if in_cycle is None else in_cycle))
+            before.extend(_names_of(step))
+    return reached
 
-    def collect(step: Step, where: str) -> None:
-        if step.kind == "close":
-            words.append((f"{where}.close", step.value))
-            words.append((f"{where}.peer", step.options["peer"]))
 
-    for i, item in enumerate(scenario.steps):
-        if isinstance(item, Cycle):
-            for j, member in enumerate(item.steps):
-                collect(member, f"steps[{i}].cycle.steps[{j}]")
-        else:
-            collect(item, f"steps[{i}]")
-    return words
+def _role_step_names(scenario: Scenario) -> list[tuple[Step, tuple[str, ...]]]:
+    """Every `role` step, in the file's order, with the names of its own file its
+    template may hold."""
+    return [(step, names) for step, names in _step_names(scenario) if step.kind == "role"]
 
 
 def _held_kinds(scenario: Scenario) -> set[str]:
-    """The `kind` of every step the scenario holds, inside cycles too."""
-    kinds: set[str] = set()
-    for item in scenario.steps:
-        if isinstance(item, Cycle):
-            kinds.update(member.kind for member in item.steps)
-        else:
-            kinds.add(item.kind)
-    return kinds
+    """The `kind` of every step the scenario holds that a kind is built for,
+    inside cycles and answering steps too; a step that calls a scenario is of no
+    such kind."""
+    return {step.kind for _, step in placed_steps(scenario.steps) if step.call is None}
 
 
-def _check_close_words(
+def _check_role_steps(
     path: Path,
-    words: Sequence[tuple[str, str]],
+    steps: Sequence[tuple[str, Step]],
     roles: Mapping[str, Mapping[str, object]],
     settings_file: Path,
 ) -> None:
-    """Refuse the first head word `roles` does not hold, or holds for a player
-    that is not a head; the refusal names the role, the step and the settings file."""
-    for where, word in words:
-        if word not in roles:
-            raise refusal(path, f"{where}: role {word!r} is not held by 'roles' in {settings_file}")
-        runtime = roles[word].get("runtime")
-        if runtime != "head":
-            raise refusal(
-                path,
-                f"{where}: role {word!r} is played by {runtime!r}, and a close step needs a head ({settings_file})",
-            )
+    """Refuse the first `role` step whose role `roles` does not hold; the refusal
+    names the role, the step and the settings file."""
+    for where, step in steps:
+        role = step.value
+        if role not in roles:
+            raise refusal(path, f"{where}.role: role {role!r} is not held by 'roles' in {settings_file}")
+
+
+def _cycle_bounds(scenario: Scenario) -> list[tuple[str, str]]:
+    """The `(where, bound)` of every cycle that holds a bound, in the file's order."""
+    return [
+        (f"steps[{i}].cycle.bound", item.bound)
+        for i, item in enumerate(scenario.steps)
+        if isinstance(item, Cycle) and item.bound is not None
+    ]
+
+
+def _check_bounds(
+    path: Path,
+    scenario: Scenario,
+    bounds: Mapping[str, int],
+    settings_file: Path,
+) -> None:
+    """Refuse the first cycle whose bound `bounds` does not hold; the refusal
+    names the bound, the cycle and the settings file."""
+    for where, bound in _cycle_bounds(scenario):
+        if bound not in bounds:
+            raise refusal(path, f"{where}: bound {bound!r} is not held by 'bounds' in {settings_file}")
+
+
+def _read_texts(
+    project_dir: Path,
+    skills_folder: Path,
+    scenario: Scenario,
+    arguments: Mapping[str, str],
+    held: Mapping[str, ResolvedText] = MappingProxyType({}),
+) -> dict[str, ResolvedText]:
+    """Resolve and read every text the `role` steps name, by resolved name, in the
+    order the file first names it; a file two entries name is read once, and a
+    name `held` already holds is neither read again nor returned. A text that
+    cannot be laid is refused with the place of its entry."""
+    texts: dict[str, ResolvedText] = {}
+    for where, step in _role_steps(scenario):
+        for i, entry in enumerate(step.options.get("texts", ())):
+            name = text_name(entry, arguments)
+            if name not in texts and name not in held:
+                texts[name] = resolve_text(project_dir, skills_folder, name, f"{where}.texts[{i}]")
+    return texts
 
 
 def _head_identity(address: Mapping[str, str]) -> HeadIdentity:
@@ -501,11 +480,275 @@ def _head_identity(address: Mapping[str, str]) -> HeadIdentity:
     return HeadIdentity(Path(address["repository"]), address["owner"], address["folder"])
 
 
+class _LoadedScenario(NamedTuple):
+    """A scenario the run loads: the name it is run or called by, its file and
+    what the file holds."""
+
+    name: str
+    path: Path
+    scenario: Scenario
+
+
+def _loaded_scenarios(top: _LoadedScenario) -> list[_LoadedScenario]:
+    """The top scenario and each one it calls, directly or through another, once
+    for each name, in the order first met."""
+    found = {top.name: top}
+
+    def visit(scenario: Scenario) -> None:
+        for _, step in placed_steps(scenario.steps):
+            if step.call is not None and step.call.name not in found:
+                found[step.call.name] = _LoadedScenario(step.call.name, step.call.path, step.call.scenario)
+                visit(step.call.scenario)
+
+    visit(top.scenario)
+    return list(found.values())
+
+
+def _run_calls(top: RunCall, scenario: Scenario) -> dict[RunCall, Scenario]:
+    """Each different call of the run, a name with its values, and the scenario
+    it runs: the top first, then the calls in the order first met."""
+    calls = {top: scenario}
+
+    def visit(current: Scenario, arguments: Mapping[str, str]) -> None:
+        for _, step in placed_steps(current.steps):
+            if step.call is None:
+                continue
+            made = call_of(step.call, arguments)
+            if made not in calls:
+                calls[made] = step.call.scenario
+                visit(step.call.scenario, dict(made.arguments))
+
+    visit(scenario, dict(top.arguments))
+    return calls
+
+
+def _call_places(top: _LoadedScenario) -> list[tuple[_LoadedScenario, frozenset[str]]]:
+    """Each place a scenario is called from, the top first, as the scenario and
+    its outer names: what the calling step could name at its place, by this same
+    rule up the chain of calls, less the names and printed names the called
+    scenario, or one it calls in turn, fills, since a call empties them. The
+    top has none. A scenario called from two places with the same outer names is
+    listed once."""
+    places: list[tuple[_LoadedScenario, frozenset[str]]] = []
+    visited: set[tuple[str, frozenset[str]]] = set()
+
+    def visit(current: _LoadedScenario, outer: frozenset[str]) -> None:
+        if (current.name, outer) in visited:
+            return
+        visited.add((current.name, outer))
+        places.append((current, outer))
+        for step, names in _step_names(current.scenario):
+            if step.call is None:
+                continue
+            left = (outer | frozenset(names)) - frozenset(_names_of(step))
+            visit(_LoadedScenario(step.call.name, step.call.path, step.call.scenario), left)
+
+    visit(top, frozenset())
+    return places
+
+
+class _LoadedRun(NamedTuple):
+    """What a run holds of its scenarios once they are loaded and checked, before
+    any settings are loaded."""
+
+    scenario: Scenario  # the top's
+    arguments: Mapping[str, str]  # the top's declared values in declared order
+    scenarios: Sequence[_LoadedScenario]  # every scenario the run loads, the top first
+    calls: Mapping[RunCall, Scenario]  # each different call, the top first
+    templates: Mapping[str, Path]  # template name as written to resolved file
+
+
+def _load_run(project_dir: Path, name: str, argument_texts: Sequence[str]) -> _LoadedRun:
+    """Load the scenario `name` with every scenario it calls and check each: the
+    templates of its role steps, at every place its scenario is called from; and
+    the `--arg` values of the top. Refuses as `ScenarioRefusal`. A scenario
+    with no role step reads no template. The line of each scenario that shadows
+    a shipped one is printed once every check has passed."""
+    resolved: dict[str, ResolvedScenario] = {name: resolve_scenario(name, project_dir)}
+
+    def resolve(called: str) -> Path:
+        # The loader asks once for each name, so nothing is resolved twice.
+        resolved[called] = resolve_scenario(called, project_dir)
+        return resolved[called].path
+
+    scenario = load_scenario(resolved[name].path, _SCENARIO_KINDS, resolve)
+    top = _LoadedScenario(name, resolved[name].path, scenario)
+    scenarios = _loaded_scenarios(top)
+    arguments = check_arguments(name, scenario.arguments, argument_texts)
+    calls = _run_calls(RunCall(name, tuple(arguments.items())), scenario)
+
+    templates: dict[str, Path] = {}
+
+    def check(template_name: str, closed_set: Sequence[str]) -> None:
+        if template_name not in templates:
+            templates[template_name] = resolve_template(project_dir, template_name)
+        check_template(templates[template_name], closed_set)
+
+    for loaded, outer in _call_places(top):
+        declared = loaded.scenario.arguments
+        # Each step is checked against its own kind's closed set, also where two
+        # steps name one file.
+        for step, step_names in _role_step_names(loaded.scenario):
+            check(step.options["template"], (*ROLE_PLACEHOLDERS, *declared, *step_names, *outer))
+    for called, found in resolved.items():
+        if found.shadows:
+            print(f"Scenario {called!r}: the project's {found.path} runs in place of the shipped one")
+    return _LoadedRun(scenario, arguments, scenarios, calls, templates)
+
+
+def _check_run(
+    project_dir: Path,
+    common: CommonSettings,
+    loaded: _LoadedRun,
+    settings: ScenarioSettings,
+    settings_file: Path,
+) -> dict[str, ResolvedText]:
+    """Make the checks that follow the settings and return the texts of the
+    role steps of every call, refusing as `ScenarioRefusal`.
+
+    The roles a role step names and the bounds a cycle names come from the
+    scenario engine's settings, and the texts a role step names are
+    resolved by each call's values and read here, once for the run. All of it
+    comes before any runtime is built."""
+    for _, path, scenario in loaded.scenarios:
+        _check_role_steps(path, _role_steps(scenario), settings.roles, settings_file)
+        _check_bounds(path, scenario, settings.bounds, settings_file)
+    paths = {name: path for name, path, _ in loaded.scenarios}
+    texts: dict[str, ResolvedText] = {}
+    for call, scenario in loaded.calls.items():
+        try:
+            texts.update(_read_texts(project_dir, common.skills_folder, scenario, dict(call.arguments), texts))
+        except ScenarioRefusal as exc:
+            # A step's place alone does not say which file it stands in.
+            raise refusal(paths[call.name], str(exc)) from exc
+    return texts
+
+
+def _print_run_lines(loaded: _LoadedRun, texts: Mapping[str, ResolvedText], settings: ScenarioSettings) -> None:
+    """Print the run's cycle bounds, templates and texts, each once."""
+    for bound in dict.fromkeys(
+        bound for called in loaded.scenarios for _, bound in _cycle_bounds(called.scenario)
+    ):
+        print(f"Cycle bound {bound!r}: {settings.bounds[bound]} passes")
+    for name, template in loaded.templates.items():
+        print(f"Template {name!r}: {template}")
+    for name, resolved_text in texts.items():
+        print(f"Text {name!r}: {resolved_text.path}")
+
+
+def _scenario_loop(
+    project_dir: Path,
+    common: CommonSettings,
+    *,
+    name: str,
+    loaded: _LoadedRun,
+    texts: Mapping[str, ResolvedText],
+    record: RunRecord,
+    settings: ScenarioSettings,
+    settings_file: Path,
+    from_start: bool,
+) -> None:
+    """Assemble the players of the scenario `name` and of those it calls and the
+    step kinds of each call, run it from where its record stands and raise the
+    outcome of a run that did not finish."""
+    role_steps = {called.name: _role_steps(called.scenario) for called in loaded.scenarios}
+    # A team comes with a role step: the entry under the name of the scenario
+    # that holds the step, and none without the step or the entry.
+    teams: dict[str, list[HeadIdentity]] = {
+        called: [_head_identity(settings.roles[word]["head"]) for word in settings.teams[called]]
+        for called, steps in role_steps.items() if steps and called in settings.teams
+    }
+    # The teams' heads are reached before any step runs, each once.
+    identities = list(dict.fromkeys(identity for team in teams.values() for identity in team))
+    _check_heads_reachable(identities)
+    # Each of them spends the login its address names.
+    for identity in identities:
+        _register_head_runtime(identity)
+    player = None
+    # The roles the steps of every scenario name, in the order they first appear.
+    entries = {step.value: settings.roles[step.value] for steps in role_steps.values() for _, step in steps}
+    # A head's entry holds no `session`.
+    session_keys = {
+        role: backend_key(entry) for role, entry in entries.items() if entry.get("session") == "scenario"
+    }
+    if entries:
+        claude_agents, codex_agents = (
+            {
+                role: {"model": entry["model"], "effort": entry["effort"]}
+                for role, entry in entries.items() if entry["runtime"] == runtime
+            }
+            for runtime in ("claude", "codex")
+        )
+        player = _build_players(
+            entries,
+            claude_agents=claude_agents,
+            codex_agents=codex_agents,
+            hermes_instances=common.hermes_instances,
+            calls_root=record.calls,
+            settings_file=settings_file,
+        )
+    # The kinds of every call are built before the record is read or removed, so
+    # a missing roadmap halts the run first.
+    kinds_by_call: dict[RunCall, dict[str, StepKindProtocol]] = {}
+    for call, scenario in loaded.calls.items():
+        inputs = _KindInputs(
+            project_dir, common, loaded.templates, texts, dict(call.arguments), player,
+            teams.get(call.name, []), record.calls, record, session_keys,
+        )
+        kinds_by_call[call] = {
+            kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
+        }
+    if from_start:
+        record.remove()
+    # A kept record says where the run goes on. One that cannot be trusted halts
+    # before any step and stays as it is.
+    kept = record.read()
+    if kept is None:
+        start = top_of(loaded.scenario)
+    else:
+        position, deposits, values = kept
+        try:
+            start = resolve_position(loaded.scenario, position)._replace(deposits=deposits, values=values)
+        except PositionMiss as miss:
+            raise HaltError(
+                "The run's record names a step the scenario file no longer holds\n"
+                f"{record.path}\n{miss}"
+            ) from None
+    # The returned end tells a run that spent a cycle's bound, an escalated run
+    # and a stopped run from a finished one: a stop requested during the last
+    # step leaves a finished run.
+    end = run_scenario(
+        loaded.scenario, kinds_by_call[RunCall(name, tuple(loaded.arguments.items()))], record, start,
+        lambda: state.stop_requested, settings.bounds, loaded.arguments, kinds_by_call,
+    )
+    if end is ScenarioEnd.EXHAUSTED:
+        # The call of the step the position stands at is removed, so a restart
+        # asks its head anew instead of reading the answer that stands.
+        position, _, _ = record.read()
+        remove_call(record.calls, "/".join(position))
+        raise PipelineStopError(f"A cycle spent its bound\n{name}\n{record.path}")
+    if end is ScenarioEnd.ESCALATED:
+        position, _, _ = record.read()
+        place = "/".join(position)
+        deposit = record.deposit_path(position)
+        excerpt = _escalation_excerpt(deposit.read_text(encoding="utf-8"))
+        # The call's files and the step's copy are removed, so a restart asks
+        # the role anew instead of reading the answer that stands and ending
+        # again.
+        remove_call(record.calls, place)
+        deposit.unlink(missing_ok=True)
+        role = position[-1].split("-", 1)[1]
+        raise EscalationError(f"{role} ({place}): {excerpt}")
+    if end is ScenarioEnd.STOPPED:
+        print("\n>>> Stop requested — halting.")
+        report(common, Outcome.MANUAL_STOP, project_dir.name, None, _run_summary())
+        raise RunStoppedError("the run's stop was requested")
+
+
 def _run_lifecycle(
     project_dir: Path,
-    config: OrchestratorConfig,
     common: CommonSettings,
-    loop: Callable[[Path, OrchestratorConfig, CommonSettings], None],
+    loop: Callable[[Path, CommonSettings], None],
     banner: str,
 ) -> None:
     """The run's lifecycle: reset the run's state, install the interrupt
@@ -525,7 +768,7 @@ def _run_lifecycle(
     state.usage_watcher = watcher
     watcher.start()
     try:
-        time_str = _with_caffeinate(loop, project_dir, config, common)
+        time_str = _with_caffeinate(loop, project_dir, common)
     finally:
         watcher.stop()
         state.usage_watcher = None
@@ -541,10 +784,11 @@ def _run_outcome_chain(
 ) -> bool:
     """Call `run` and map its exceptions to the run's outcomes: each of a stop,
     a halt and an escalation prints its frame, reports and exits with status 0;
-    a walk a requested stop ended (`RunStoppedError`) exits with status 0, prints
-    no frame and sends no report of its own: `_with_caffeinate` has printed
-    `>>> Ran for … before stopping.` before it, and the loop has reported the
-    stop;
+    a scenario a requested stop ended at a boundary between steps
+    (`RunStoppedError`) exits with status 0, prints no frame and sends no report
+    of its own: `_with_caffeinate` has printed
+    `>>> Ran for … before stopping.` before it, and the stop has been reported
+    already;
     any other exception is reported as an error and re-raised. Returns True
     when `run` returns."""
     try:
@@ -585,12 +829,16 @@ def _run_outcome_chain(
 
 def run_implement(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
     """Implement only — plan + implement tasks, no review pass."""
-    _run_lifecycle(project_dir, config, common, _implement_loop, "IMPLEMENT")
+    _run_lifecycle(
+        project_dir, common, lambda project_dir, common: _implement_loop(project_dir, config, common), "IMPLEMENT",
+    )
 
 
 def run_test(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
     """Test mode — plan + implement tests, gate on real test runner output."""
-    _run_lifecycle(project_dir, config, common, _test_loop, "TEST")
+    _run_lifecycle(
+        project_dir, common, lambda project_dir, common: _test_loop(project_dir, config, common), "TEST",
+    )
 
 
 def _write_completion_proof(completion_path: Path, invocation_id: str, succeeded: bool) -> None:
@@ -612,7 +860,7 @@ def _settings_slug(project_dir: Path) -> str | None:
     project that holds neither directory derives no slug and the run reads no
     person's file. Where a directory exists and no slug can be derived the run
     exits at its start with the shared no-slug text — a startup error, raised
-    before the configuration loads, so no config exists to report a halt through.
+    before any settings are loaded, so there are none to report a halt through.
     """
     factory = project_dir / ".ai-factory"
     if not (factory / "run-settings").is_dir() and not (factory / "scenario-settings").is_dir():
@@ -756,9 +1004,9 @@ def cli() -> None:
     if args.command in ("show", "rollback", "sweep"):
         # The commands answer from the run's data alone: they read no settings
         # and touch none of the run's state, handlers or loops. A rollback
-        # changes the run's records, artifacts and working tree — the head's
-        # exchange files among the things it leaves where they stand — and a
-        # sweep removes the run's artifacts of a finished phase alone.
+        # changes the run's records and artifacts and removes the exchange
+        # files of the task's calls, and a sweep removes the run's artifacts
+        # of a finished phase alone.
         try:
             if args.command == "show":
                 show(project_dir, roadmap=args.roadmap, task=args.task, phase=args.phase)
@@ -773,97 +1021,57 @@ def cli() -> None:
     completed_normally = False
     try:
         if args.command == "run":
-            # A refused scenario starts nothing: the load, the stop pairs, the
-            # --arg values and the closure template are refused before the
-            # configuration is loaded, and no runtime is built. A scenario with
-            # no close step reads no template.
-            template = None
+            # A refused scenario starts nothing: the load, the --arg values and
+            # the templates of the role steps, those of every called scenario
+            # too, are refused before any settings are loaded, and no runtime
+            # is built.
             try:
-                resolved = resolve_scenario(args.scenario, project_dir)
-                scenario = load_scenario(resolved.path, _SCENARIO_KINDS)
-                _check_stop_pairs(resolved.path, scenario)
-                arguments = check_arguments(args.scenario, scenario.arguments, args.arg)
-                close_words = _close_words(scenario)
-                if close_words:
-                    template = resolve_template(project_dir)
-                    check_template(template, scenario.arguments)
+                loaded = _load_run(project_dir, args.scenario, args.arg)
             except ScenarioRefusal as e:
                 refuse(e)
-            if resolved.shadows:
-                print(f"Scenario {args.scenario!r}: the project's {resolved.path} runs in place of the shipped one")
         slug = _settings_slug(project_dir)
         common = load_common_settings(project_dir, slug)
-        config = load_config(project_dir, slug, common.hermes_instances)
 
         if args.command == "run":
             # The scenario engine's own settings load on every run, so a
             # malformed file is a startup exit whether or not the scenario
             # names a role.
             scenario_settings = load_scenario_settings(project_dir, slug, common.hermes_instances)
-            heads: dict[str, tuple[HeadIdentity, HeadAgentBackend]] = {}
-            if close_words:
-                # The one scenario refusal that follows the settings: the
-                # heads a close step names come from the scenario engine's
-                # settings, and it comes before any runtime is built.
-                try:
-                    _check_close_words(
-                        resolved.path,
-                        close_words,
-                        scenario_settings.roles,
-                        scenario_settings_file(project_dir, slug),
-                    )
-                except ScenarioRefusal as e:
-                    refuse(e)
-                for word in sorted({word for _, word in close_words}):
-                    identity = _head_identity(scenario_settings.roles[word]["head"])
-                    heads[word] = (identity, HeadAgentBackend(identity))
+            record = RunRecord(project_dir, args.scenario, loaded.arguments.values())
+            settings_file = scenario_settings_file(project_dir, slug)
+            try:
+                texts = _check_run(project_dir, common, loaded, scenario_settings, settings_file)
+            except ScenarioRefusal as e:
+                refuse(e)
+            _print_run_lines(loaded, texts, scenario_settings)
+            scenario_loop = partial(
+                _scenario_loop,
+                name=args.scenario,
+                loaded=loaded,
+                texts=texts,
+                record=record,
+                settings=scenario_settings,
+                settings_file=settings_file,
+                from_start=args.from_start,
+            )
 
-            def scenario_loop(p: Path, c: OrchestratorConfig, cm: CommonSettings) -> None:
-                # The heads a close step names are reached before any step runs.
-                _check_heads_reachable([identity for identity, _ in heads.values()])
-                # A head the close step names spends the login its address names.
-                for identity, _ in heads.values():
-                    _register_head_runtime(identity)
-                record = RunRecord(project_dir, args.scenario, arguments.values())
-                # A start with new values gets new deposits; a scenario that
-                # declares no arguments keeps today's place.
-                instance = "/".join(["instances", args.scenario, *arguments.values()]) if arguments else ""
-                inputs = _KindInputs(project_dir, config, common, template, heads, arguments, instance)
-                # The kinds are built before the record is read or removed, so
-                # a missing roadmap halts the run first.
-                kinds: dict[str, StepKindProtocol] = {
-                    kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
-                }
-                if args.from_start:
-                    record.remove()
-                # A kept record says where the run goes on. One that cannot be
-                # trusted halts before any step and stays as it is.
-                position = record.read()
-                if position is None:
-                    start = top_of(scenario)
-                else:
-                    try:
-                        start = resolve_position(scenario, position)
-                    except PositionMiss as miss:
-                        raise HaltError(
-                            "The run's record names a step the scenario file no longer holds\n"
-                            f"{record.path}\n{miss}"
-                        ) from None
-                run_scenario(scenario, kinds, record, start)
-
-            run = lambda: _run_lifecycle(project_dir, config, common, scenario_loop, "SCENARIO")
-        elif args.command == "test":
-            run = lambda: run_test(project_dir, config, common)
-        elif args.command == "implement":
-            run = lambda: run_implement(project_dir, config, common)
+            run = lambda: _run_lifecycle(project_dir, common, scenario_loop, "SCENARIO")
+        else:
+            config = load_config(project_dir, slug, common.hermes_instances)
+            if args.command == "test":
+                run = lambda: run_test(project_dir, config, common)
+            elif args.command == "implement":
+                run = lambda: run_implement(project_dir, config, common)
         completed_normally = _run_outcome_chain(common, project_dir, run)
     finally:
         if completion_path is not None:
             try:
-                # A scenario's end is its proof: only a task walk sets queue
-                # exhaustion, so a scenario with no walk never would.
+                # A scenario's end is its proof: `queue_exhausted` is set by
+                # the script engine's loop alone, so a scenario never sets it.
+                # It reads no stop flag: a stop that cut the scenario short has
+                # raised before the run returned.
                 if args.command == "run":
-                    succeeded = completed_normally and not state.stop_requested
+                    succeeded = completed_normally
                 else:
                     succeeded = completed_normally and state.queue_exhausted and not state.stop_requested
                 _write_completion_proof(completion_path, invocation_id, succeeded)

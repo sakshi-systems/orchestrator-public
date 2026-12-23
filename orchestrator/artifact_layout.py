@@ -1,13 +1,18 @@
 """The run's artifact names, held once: the directory of each artifact kind,
 a task's file names, the patterns that list a task's files of each kind, the
-plans directory's groups, and the reading of a file name back into its kind
-and round, and a call's stem with the prefixes of a task's calls."""
+plans directory's groups and its next number, and the reading of a file name
+back into its kind and round, a call's stem with the prefixes of a task's
+calls, and the table of a task's steps: the word each is given by, with its
+directory, the file name of a round and the pattern that lists its rounds."""
 
 from __future__ import annotations
 
 import enum
 import re
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import MappingProxyType
+from typing import NamedTuple
 
 from .roles import AgentRole
 
@@ -23,6 +28,13 @@ PLAN_REVIEW_SUFFIX = "-plan-review-{n}.md"
 IMPLEMENTER_ANSWER_SUFFIX = "-implementer-{n}.md"
 REVIEW_SUFFIX = "-review-{n}.md"
 TEST_RUN_SUFFIX = "-test-{n}.txt"
+
+# The words a task's steps are given by.
+PLAN_STEP = "plan"
+PLAN_REVIEW_STEP = "plan-review"
+IMPLEMENT_STEP = "implement"
+REVIEW_STEP = "review"
+TEST_RUN_STEP = "test-run"
 
 
 class ArtifactKind(enum.StrEnum):
@@ -125,6 +137,27 @@ def test_run_pattern(seq: str, slug: str) -> str:
     return f"{task_stem(seq, slug)}{TEST_RUN_SUFFIX.format(n='*')}"
 
 
+class StepFiles(NamedTuple):
+    """Where the rounds of one of a task's steps lie: the artifact directory,
+    the file name of a round, from the number, the slug and the round, and the
+    pattern that lists the task's rounds, from the number and the slug."""
+
+    dirname: str
+    name: Callable[[str, str, int], str]
+    pattern: Callable[[str, str], str]
+
+
+# A task's steps in run order. The plan is one file whatever the round, so its
+# pattern is its very name.
+TASK_STEPS: Mapping[str, StepFiles] = MappingProxyType({
+    PLAN_STEP: StepFiles(PLANS_DIRNAME, lambda seq, slug, round_: plan_name(seq, slug), plan_name),
+    PLAN_REVIEW_STEP: StepFiles(PLAN_REVIEWS_DIRNAME, plan_review_name, plan_review_pattern),
+    IMPLEMENT_STEP: StepFiles(REVIEWS_DIRNAME, implementer_answer_name, implementer_answer_pattern),
+    REVIEW_STEP: StepFiles(REVIEWS_DIRNAME, review_name, review_pattern),
+    TEST_RUN_STEP: StepFiles(TEST_RUNS_DIRNAME, test_run_name, test_run_pattern),
+})
+
+
 def plan_groups(plans_dir: Path, slug: str) -> dict[str, Path]:
     """The plans directory's groups for a task's slug: every plan and sidecar
     pair whose stem is `<number>-<slug>`, keyed by stem and mapped to the
@@ -138,6 +171,19 @@ def plan_groups(plans_dir: Path, slug: str) -> dict[str, Path]:
         if separator and prefix.isascii() and prefix.isdigit() and candidate_slug == slug:
             groups[f.stem] = f.with_suffix(PLAN_SUFFIX)
     return groups
+
+
+def next_number(directory: Path) -> int:
+    """Return the next sequential number based on existing files in directory."""
+    existing = [f for f in directory.glob("*") if f.suffix in (PLAN_SUFFIX, SIDECAR_SUFFIX) and not f.is_dir()]
+    numbers = [
+        int(parts[0])
+        for f in existing
+        if (parts := f.stem.split("-", 1))[0].isascii() and parts[0].isdigit()
+    ]
+    if numbers:
+        return max(numbers) + 1
+    return sum(f.suffix == PLAN_SUFFIX for f in existing) + 1
 
 
 _STEM_RE = re.compile(r"[0-9]+-.+")

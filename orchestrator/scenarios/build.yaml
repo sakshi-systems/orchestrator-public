@@ -1,0 +1,19 @@
+# build: the implementer builds and the code reviewer reads, until the review passes
+arguments: [roadmap]
+steps:
+  - cycle:
+      until: REVIEW_PASS
+      bound: build
+      steps:
+        - role: implementer
+          template: implementer.md
+          texts: [implementer]
+          name: answer
+          keeps: implement
+        - command: share-state          # the tree's state, new files too, as the task's iteration commit, for the reviewer
+          name: state
+        - role: code-reviewer
+          template: reviewer.md
+          texts: [reviewer]
+          name: verdict
+          keeps: review

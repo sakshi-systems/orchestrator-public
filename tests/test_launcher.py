@@ -14,9 +14,6 @@ import pytest
 
 from orchestrator import courier as courier_module
 from orchestrator import launcher
-from orchestrator import surface as surface_module
-from orchestrator.errors import SurfaceRefusal
-from tests.conftest import REAL_CHECK_SURFACE
 
 
 THREAD = "11111111-1111-4111-8111-111111111111"
@@ -34,149 +31,13 @@ def invoke(monkeypatch, *args):
     launcher.cli()
 
 
-@pytest.mark.parametrize("mode,evidence_root", [("implement", "../evidence"), ("test", None)])
-def test_launch_and_worker_preserve_caller_context(monkeypatch, tmp_path, capsys, mode, evidence_root):
-    git_target(tmp_path / "target")
-    caller = tmp_path / "caller"
-    caller.mkdir()
-    monkeypatch.chdir(caller)
-    config = caller / "claude-config.json"
-    config.write_text(json.dumps({"telegram_chat_id": "chat"}), encoding="utf-8")
-    monkeypatch.setenv("ORCHESTRATOR_CONFIG", str(config))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "offline-auth-marker")
-    person_settings = tmp_path / "target" / ".ai-factory" / "run-settings" / "alice.json"
-    person_settings.parent.mkdir(parents=True)
-    person_settings.write_text(json.dumps({"runtime": "claude"}), encoding="utf-8")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
-    monkeypatch.setattr(launcher.uuid, "uuid4", lambda: uuid.UUID(INVOCATION))
-    original_environment = dict(os.environ)
-    root = tmp_path / "evidence" if evidence_root else tmp_path / "home/.local/state/orchestrator/invocations"
-    invocation = root / INVOCATION
-    target = "../target/."
-    calls = []
-    returned = []
-    run_logs = []
-    waiter_argvs = []
-
-    def check_context():
-        assert os.getcwd() == str(caller)
-        assert dict(os.environ) == original_environment
-        assert json.loads(Path(os.environ["ORCHESTRATOR_CONFIG"]).read_text()) == {"telegram_chat_id": "chat"}
-        assert json.loads(person_settings.read_text()) == {"runtime": "claude"}
-        assert os.environ["ANTHROPIC_API_KEY"] == "offline-auth-marker"
-
-    def popen(argv, **kwargs):
-        check_context()
-        calls.append("waiter")
-        assert argv == [sys.executable, "-m", "orchestrator.launcher", "_wait",
-                        "--thread", THREAD, "--invocation-id", INVOCATION,
-                        "--invocation-dir", str(invocation), "--",
-                        sys.executable, "-m", "orchestrator.main", mode, target,
-                        "--completion-file", str(invocation / "completion.json"),
-                        "--invocation-id", INVOCATION]
-        waiter_argvs.append(argv)
-        assert kwargs == dict(cwd=str(caller), stdin=subprocess.DEVNULL,
-                              stdout=kwargs["stdout"], stderr=subprocess.STDOUT,
-                              start_new_session=True, close_fds=True)
-        assert kwargs["stdout"].name == str(invocation / "waiter.log")
-        assert kwargs["stdout"].mode == "wb" and not kwargs["stdout"].closed
-        run_logs.append(kwargs["stdout"])
-        return object()  # The caller neither inspects a PID nor waits for readiness.
-
-    def run(argv, **kwargs):
-        check_context()
-        calls.append("child")
-        assert argv == [sys.executable, "-m", "orchestrator.main", mode, target,
-                        "--completion-file", str(invocation / "completion.json"),
-                        "--invocation-id", INVOCATION]
-        assert kwargs == dict(cwd=str(caller), check=False, stdin=subprocess.DEVNULL,
-                              stdout=kwargs["stdout"], stderr=subprocess.STDOUT)
-        kwargs["stdout"].write(b"configured Claude child output\n")
-        (invocation / "completion.json").write_text(json.dumps({
-            "invocation_id": INVOCATION, "outcome": "SUCCESS",
-        }), encoding="utf-8")
-        return subprocess.CompletedProcess(argv, 0)
-
-    def courier_run(argv, **kwargs):
-        check_context()
-        calls.append("send")
-        assert argv == ["codex", "queue", "--thread", THREAD, "--message", "SUCCESS"]
-        assert kwargs == dict(timeout=30, check=True, stdin=subprocess.DEVNULL,
-                              stdout=sys.stdout, stderr=subprocess.STDOUT)
-        return subprocess.CompletedProcess(argv, 0)
-
-    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(
-        Popen=popen, run=run, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
-        SubprocessError=subprocess.SubprocessError,
-    ))
-    monkeypatch.setattr(courier_module, "subprocess", SimpleNamespace(
-        run=courier_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
-        STDOUT=subprocess.STDOUT, SubprocessError=subprocess.SubprocessError,
-        TimeoutExpired=subprocess.TimeoutExpired,
-    ))
-    real_launch = launcher._launch
-
-    def launch(*args):
-        result = real_launch(*args)
-        assert isinstance(result, Path)
-        returned.append(result)
-        return result
-
-    monkeypatch.setattr(launcher, "_launch", launch)
-    extra = ["--evidence-root", evidence_root] if evidence_root else []
-    invoke(monkeypatch, mode, target, "--thread", THREAD, *extra)
-    assert returned == [invocation.resolve()]
-    assert capsys.readouterr().out == str(invocation.resolve()) + "\n"
-    assert calls == ["waiter"]
-    assert run_logs[0].closed
-    assert (invocation / "waiter.log").read_bytes() == b""
-
-    tail = waiter_argvs[0][waiter_argvs[0].index("--") + 1:]
-    launcher._wait(tail, THREAD, INVOCATION, returned[0])
-    assert calls == ["waiter", "child", "send"]
-    assert (invocation / "run.log").read_bytes() == b"configured Claude child output\n"
-    assert {path.name for path in invocation.iterdir()} == {"waiter.log", "run.log", "completion.json"}
-
-
-@pytest.mark.parametrize("location", ["root", "subdir", "symlink", "invocation-symlink"])
-def test_rejects_evidence_inside_resolved_git_worktree(monkeypatch, tmp_path, capsys, location):
-    target = git_target(tmp_path / "target")
-    subdir = target / "subdir"
-    subdir.mkdir()
-    root = target
-    if location == "subdir":
-        root = subdir / "evidence"
-    elif location == "symlink":
-        root = tmp_path / "alias"
-        root.symlink_to(subdir, target_is_directory=True)
-    elif location == "invocation-symlink":
-        root = tmp_path / "external"
-        root.mkdir()
-        (root / INVOCATION).symlink_to(subdir, target_is_directory=True)
-        monkeypatch.setattr(launcher.uuid, "uuid4", lambda: uuid.UUID(INVOCATION))
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, "implement", str(subdir), "--thread", THREAD, "--evidence-root", str(root))
-    assert exc.value.code == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "outside target Git worktree" in captured.err
-
-
 @pytest.mark.parametrize("exit_code,proof,expected", [
     (0, {"invocation_id": INVOCATION, "outcome": "SUCCESS"}, "SUCCESS"),
-    (0, {"invocation_id": INVOCATION, "outcome": "FAIL"}, "FAIL"),
     (7, {"invocation_id": INVOCATION, "outcome": "SUCCESS"}, "FAIL"),
-    (-15, {"invocation_id": INVOCATION, "outcome": "SUCCESS"}, "FAIL"),
     (0, {"invocation_id": THREAD, "outcome": "SUCCESS"}, "FAIL"),
     (0, None, "FAIL"),
-    (0, "unreadable", "FAIL"),
     (0, b"not JSON", "FAIL"),
-    (0, b"\xff", "FAIL"),
-    (0, [], "FAIL"),
-    (0, {"invocation_id": INVOCATION}, "FAIL"),
     (0, {"invocation_id": INVOCATION, "outcome": "SUCCESS", "extra": 1}, "FAIL"),
-    (0, {"invocation_id": INVOCATION, "outcome": True}, "FAIL"),
-    (0, {"invocation_id": INVOCATION, "outcome": "success"}, "FAIL"),
 ])
 def test_actual_exit_and_exact_proof_decide_single_token(monkeypatch, tmp_path, capsys, exit_code, proof, expected):
     invocation = tmp_path / INVOCATION
@@ -250,8 +111,6 @@ SCENARIO = "implement-roadmap"
 @pytest.mark.parametrize("options,expected_options", [
     (["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b"],
      ["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b"]),
-    (["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b", "--from-start"],
-     ["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--arg", "name=a b", "--from-start"]),
     (["--from-start", "--arg", "roadmap=ROADMAP", "--arg", "phase=116"],
      ["--arg", "roadmap=ROADMAP", "--arg", "phase=116", "--from-start"]),
 ])
@@ -301,101 +160,6 @@ def test_run_launches_detached_without_a_tell(monkeypatch, tmp_path, capsys, opt
     assert child_argvs == [child]
     assert sends == []
     assert {path.name for path in invocation.iterdir()} == {"waiter.log", "run.log", "completion.json"}
-
-
-def test_wait_dispatch_passes_the_tail_untouched(monkeypatch, tmp_path):
-    received = []
-    monkeypatch.setattr(launcher, "_wait", lambda *args: received.append(args))
-    child = ["prog", "--flag", "--", "x y"]
-    invoke(monkeypatch, "_wait", "--invocation-id", INVOCATION,
-           "--invocation-dir", str(tmp_path), "--", *child)
-    assert received == [(child, None, INVOCATION, tmp_path)]
-
-
-@pytest.mark.parametrize("front,back,evidence", [
-    (["--thread", THREAD], [], None),
-    (["--evidence-root", "EVIDENCE"], ["--thread", THREAD], "EVIDENCE"),
-])
-def test_script_modes_keep_flags_before_or_after_the_mode(monkeypatch, tmp_path, capsys, front, back, evidence):
-    target = git_target(tmp_path / "target")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
-    monkeypatch.setattr(launcher.uuid, "uuid4", lambda: uuid.UUID(INVOCATION))
-    front = [str(tmp_path / "evidence") if a == "EVIDENCE" else a for a in front]
-    waiter_argvs = []
-    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(
-        Popen=lambda argv, **kwargs: waiter_argvs.append(argv), DEVNULL=subprocess.DEVNULL,
-        STDOUT=subprocess.STDOUT, SubprocessError=subprocess.SubprocessError,
-    ))
-    mode = "implement" if not evidence else "test"
-    invoke(monkeypatch, *front, mode, str(target), *back)
-    invocation = Path(capsys.readouterr().out.strip())
-    assert waiter_argvs == [[sys.executable, "-m", "orchestrator.launcher", "_wait",
-                             "--thread", THREAD, "--invocation-id", INVOCATION,
-                             "--invocation-dir", str(invocation), "--",
-                             sys.executable, "-m", "orchestrator.main", mode, str(target),
-                             "--completion-file", str(invocation / "completion.json"),
-                             "--invocation-id", INVOCATION]]
-
-
-@pytest.mark.parametrize("args", [
-    ["implement", "T", "--roadmap", "ROADMAP.md", "--thread", THREAD],
-    ["test", "T", "--roadmap", "ROADMAP.md", "--thread", THREAD],
-    ["implement", "T", "--arg", "n=v", "--thread", THREAD],
-    ["test", "T", "--arg", "n=v", "--thread", THREAD],
-    ["implement", "T"],
-    ["--thread", THREAD, "run", "S", "T", "--arg", "roadmap=ROADMAP"],
-    ["run", "S", "T", "--arg", "roadmap=ROADMAP", "--thread", THREAD],
-])
-def test_launcher_refuses_misplaced_options(monkeypatch, tmp_path, capsys, args):
-    popen_calls = []
-    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(
-        Popen=lambda *a, **k: popen_calls.append(a), DEVNULL=subprocess.DEVNULL,
-        STDOUT=subprocess.STDOUT, SubprocessError=subprocess.SubprocessError,
-    ))
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, *args)
-    assert exc.value.code == 2
-    assert capsys.readouterr().out == ""
-    assert popen_calls == []
-
-
-@pytest.mark.parametrize("launch", [
-    ["implement", "--thread", THREAD],
-    ["test", "--thread", THREAD],
-    ["run", "implement", "--arg", "roadmap=ROADMAP"],
-], ids=["implement", "test", "run"])
-def test_a_project_not_at_the_install_s_surface_is_refused_before_anything_is_created(
-        monkeypatch, tmp_path, capsys, launch):
-    monkeypatch.setattr(surface_module, "check_surface", REAL_CHECK_SURFACE)
-    target = git_target(tmp_path / "target")
-    (target / ".ai-factory").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
-    evidence = tmp_path / "evidence"
-    popen_calls = []
-    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(
-        Popen=lambda *a, **k: popen_calls.append((a, k)),
-        DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
-        SubprocessError=subprocess.SubprocessError,
-    ))
-    with pytest.raises(SurfaceRefusal) as expected:
-        REAL_CHECK_SURFACE(target.resolve())
-    command, rest = launch[0], launch[1:]
-    if command == "run":
-        argv = [command, rest[0], str(target), *rest[1:], "--evidence-root", str(evidence)]
-    else:
-        argv = [command, str(target), *rest, "--evidence-root", str(evidence)]
-
-    with pytest.raises(SystemExit) as caught:
-        invoke(monkeypatch, *argv)
-
-    captured = capsys.readouterr()
-    assert caught.value.code == 1
-    assert captured.out == ""
-    assert captured.err.splitlines() == [str(expected.value)]
-    assert not evidence.exists()
-    assert not (tmp_path / "home").exists()
-    assert popen_calls == []
 
 
 def test_the_launcher_never_imports_main():

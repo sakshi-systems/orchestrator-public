@@ -1,16 +1,24 @@
 from __future__ import annotations
 
-import shlex
 from pathlib import Path
 
 import pytest
 
 from orchestrator.errors import ScenarioRefusal
-from orchestrator.main import _SCENARIO_KINDS, _check_stop_pairs
-from orchestrator.scenario_file import Cycle, Scenario, Step, load_scenario
-from orchestrator.scenario_lookup import SCENARIOS_DIR, TEMPLATES_DIR, fill_template, resolve_scenario
+from orchestrator.instructions import SHARED_PROMPTS_DIR
+from orchestrator.main import _SCENARIO_KINDS, _LoadedScenario, _call_places, _load_run, _role_step_names
+from orchestrator.role_step import ROLE_PLACEHOLDERS
+from orchestrator.scenario_file import load_scenario
+from orchestrator.scenario_lookup import (
+    SCENARIOS_DIR,
+    TEMPLATES_DIR,
+    check_template,
+    fill_template,
+    resolve_scenario,
+    resolve_text,
+)
 
-BODY = "steps:\n  - walk: test\n"
+BODY = "steps:\n  - command: commit\n"
 
 
 def _project_scenario(tmp_path: Path, name: str) -> Path:
@@ -33,56 +41,12 @@ def test_shipped_file_used_when_project_has_none(tmp_path):
     assert resolved.shadows is False
 
 
-def test_project_only_name(tmp_path):
-    path = _project_scenario(tmp_path, "nightly")
-    resolved = resolve_scenario("nightly", tmp_path)
-    assert resolved.path == path
-    assert resolved.shadows is False
-
-
-def test_separator_is_refused_even_when_path_exists(tmp_path):
-    _project_scenario(tmp_path, "sub/x")
-    with pytest.raises(ScenarioRefusal):
-        resolve_scenario("sub/x", tmp_path)
-
-
-@pytest.mark.parametrize("name", ["", ".", ".."])
-def test_non_component_names_are_refused(tmp_path, name):
-    with pytest.raises(ScenarioRefusal):
-        resolve_scenario(name, tmp_path)
-
-
-def test_unknown_name_names_both_places(tmp_path):
-    with pytest.raises(ScenarioRefusal) as info:
-        resolve_scenario("nope", tmp_path)
-    first = str(info.value).splitlines()[0]
-    assert str(tmp_path / ".ai-factory" / "scenarios" / "nope.yaml") in first
-    assert str(SCENARIOS_DIR / "nope.yaml") in first
-
-
-@pytest.mark.parametrize("name", ["implement", "test"])
-def test_shipped_files_load(name):
-    path = SCENARIOS_DIR / f"{name}.yaml"
-    scenario = load_scenario(path, _SCENARIO_KINDS)
-    if name == "implement":
-        assert scenario.steps == (
-            Cycle("no-task", (
-                Step("walk", "implement", {"stop": "closure-owed"}),
-                Step("close", "builder", {"peer": "razor"}),
-            )),
-        )
-    else:
-        assert scenario.steps == (Step("walk", name),)
-    assert scenario.arguments == ("roadmap",)
-    _check_stop_pairs(path, scenario)
-
-
 def test_the_shipped_closure_template_carries_each_value_it_is_filled_with():
     values = {
         "phase": "4242",
         "roadmap": "sentinel-roadmap",
         "project": "/sentinel/project",
-        "peer": "repository: /sentinel/peer-repo, owner: sentinel-owner, folder: sentinel-folder",
+        "team": "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder",
     }
 
     filled = fill_template(TEMPLATES_DIR / "closure.md", values)
@@ -90,82 +54,149 @@ def test_the_shipped_closure_template_carries_each_value_it_is_filled_with():
     for name, value in values.items():
         assert value in filled, name
         assert "{" + name + "}" not in filled, name
-    # A template that loses {peer} runs on and never names the helper head.
-    assert "repository: /sentinel/peer-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
+    # A head's identity is prose, so it stands in the message unquoted; a
+    # template that loses {team} runs on and never names the helper heads.
+    assert "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
+    assert "'repository:" not in filled
+    assert "{peer}" not in (TEMPLATES_DIR / "closure.md").read_text(encoding="utf-8")
 
 
-def _command_on_line(filled: str, marker: str) -> str:
-    (line,) = [line for line in filled.splitlines() if marker in line]
-    start = line.index("`") + 1
-    return line[start:line.index("`", start)]
+def test_each_shipped_atom_template_holds_the_names_it_works_from():
+    required = {
+        "brief.md": ("{step}",),
+        "reading.md": ("{brief}",),
+        "reconcile.md": ("{brief}", "{razor}", "{architect}"),
+        "write.md": ("{decision}",),
+    }
+    scenario = load_scenario(SCENARIOS_DIR / "atom.yaml", _SCENARIO_KINDS)
+
+    visited = set()
+    for step, names in _role_step_names(scenario):
+        template = step.options["template"]
+        text = check_template(TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names))
+        for name in required[template]:
+            assert name in text, template
+        # The readers' closed set allows the declared argument, so the start check
+        # would let through a template that names the step to them.
+        if template == "reading.md":
+            assert "{step}" not in text, template
+        visited.add(template)
+
+    assert visited == set(required)
 
 
-@pytest.mark.parametrize("project", ["/tmp/my project", "/tmp/max's project"])
-def test_the_closure_commands_carry_a_project_path_as_one_argument(project):
-    values = {
-        "phase": "4242",
-        "roadmap": "alice",
-        "project": project,
-        "peer": "sentinel-peer",
+def test_each_shipped_planning_and_build_template_holds_the_names_it_works_from():
+    required = {
+        "planner.md": ("{task}", "{roadmap}", "{plan}", "{planreview}"),
+        "plan-review.md": ("{plan}",),
+        "implementer.md": ("{task}", "{roadmap}", "{plan}", "{verdict}"),
+        "reviewer.md": ("{plan}", "{answer}", "{verdict}", "{state}"),
+    }
+    # A caller holds these names and passes them on; alone neither file does.
+    called_with = {"planning": ("task",), "build": ("task", "plan")}
+
+    visited = set()
+    for file_name, outer in called_with.items():
+        scenario = load_scenario(SCENARIOS_DIR / f"{file_name}.yaml", _SCENARIO_KINDS)
+        for step, names in _role_step_names(scenario):
+            template = step.options["template"]
+            text = check_template(
+                TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names, *outer)
+            )
+            for name in required[template]:
+                assert name in text, template
+            visited.add(template)
+
+    assert visited == set(required)
+
+
+def test_the_shipped_test_hands_the_implementer_the_test_run_as_its_verdict():
+    path = SCENARIOS_DIR / "test.yaml"
+    scenario = load_scenario(path, _SCENARIO_KINDS, lambda called: SCENARIOS_DIR / f"{called}.yaml")
+
+    visited = set()
+    # `test` holds no role step itself: each stands in a scenario it calls, and is
+    # checked with the names its callers hold at that place.
+    for loaded, outer in _call_places(_LoadedScenario("test", path, scenario)):
+        for step, names in _role_step_names(loaded.scenario):
+            template = step.options["template"]
+            text = check_template(
+                TEMPLATES_DIR / template,
+                (*ROLE_PLACEHOLDERS, *loaded.scenario.arguments, *names, *outer),
+            )
+            if loaded.name == "test-build":
+                # The cycle's verdict is the test run; a template that loses the
+                # name runs on and never shows the implementer what failed.
+                assert "{verdict}" in text, template
+            visited.add((loaded.name, template))
+
+    assert visited == {
+        ("planning", "planner.md"),
+        ("planning", "plan-review.md"),
+        ("test-build", "implementer.md"),
+        ("close-phase", "closure.md"),
     }
 
-    filled = fill_template(TEMPLATES_DIR / "closure.md", values)
 
-    show = shlex.split(_command_on_line(filled, "orchestrator show"))
-    assert show[show.index("--project-dir") + 1] == project
-    assert show[show.index("--roadmap") + 1] == "alice"
-    assert show[show.index("--phase") + 1] == "4242"
-    dispose = shlex.split(_command_on_line(filled, "orchestrator dispose"))
-    assert dispose[dispose.index("--project-dir") + 1] == project
+def test_the_shipped_implement_loads_with_each_template_inside_its_steps_closed_set(tmp_path):
+    # Loading checks every template at each place its scenario is called from.
+    loaded = _load_run(tmp_path, "implement", ["roadmap=ROADMAP"])
 
-
-def test_the_peer_is_filled_as_prose_without_quoting():
-    peer = "repository: /x y, owner: o, folder: f"
-    values = {"phase": "1", "roadmap": "a", "project": "/p", "peer": peer}
-
-    filled = fill_template(TEMPLATES_DIR / "closure.md", values)
-
-    assert peer in filled
-    assert "'" + peer not in filled
-    assert peer + "'" not in filled
+    shipped = ("planner.md", "plan-review.md", "implementer.md", "reviewer.md", "closure.md")
+    assert loaded.templates == {name: TEMPLATES_DIR / name for name in shipped}
 
 
-def _stop_walk():
-    return Step("walk", "implement", {"stop": "closure-owed"})
+def test_the_projects_text_wins_over_the_shipped_prompt_of_its_name(tmp_path):
+    skills = tmp_path / "skills"
+    shipped = resolve_text(tmp_path, skills, "planner", "steps[0].texts[0]")
+    assert shipped.path == SHARED_PROMPTS_DIR / "planner.md"
+    assert shipped.text == (SHARED_PROMPTS_DIR / "planner.md").read_text(encoding="utf-8")
+
+    own = tmp_path / ".ai-factory" / "scenarios" / "texts" / "planner.md"
+    own.parent.mkdir(parents=True)
+    own.write_text("Our own way.\n", encoding="utf-8")
+
+    resolved = resolve_text(tmp_path, skills, "planner", "steps[0].texts[0]")
+    assert (resolved.path, resolved.text) == (own, "Our own way.\n")
 
 
-def _close():
-    return Step("close", "builder", {"peer": "razor"})
+def _skill(skills: Path, name: str, content: str) -> Path:
+    path = skills / name / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(content, encoding="utf-8")
+    return path
 
 
-def test_a_stopping_walk_with_the_close_only_before_it_is_refused(tmp_path):
-    scenario = Scenario((Cycle("no-task", (_close(), _stop_walk())),))
+def test_a_skill_is_found_and_laid_without_its_frontmatter(tmp_path):
+    body = "\nDo it this way.\n\n---\n\nAnd then that.\n"
+    skills = tmp_path / "skills"
+    path = _skill(skills, "some-skill", "---\nname: some-skill\ndisable-model-invocation: true\n---\n" + body)
 
+    resolved = resolve_text(tmp_path, skills, "some-skill", "steps[0].texts[0]")
+
+    assert (resolved.path, resolved.text) == (path, body)
+
+
+def test_the_shipped_prompt_wins_over_a_skill_of_its_name(tmp_path):
+    skills = tmp_path / "skills"
+    _skill(skills, "planner", "A skill of the same name.\n")
+
+    resolved = resolve_text(tmp_path, skills, "planner", "steps[0].texts[0]")
+
+    assert resolved.path == SHARED_PROMPTS_DIR / "planner.md"
+
+
+def test_a_missing_text_is_refused_on_one_line_with_its_place_and_the_places_looked_in(tmp_path):
+    skills = tmp_path / "skills"
     with pytest.raises(ScenarioRefusal) as info:
-        _check_stop_pairs(tmp_path / "scenario.yaml", scenario)
+        resolve_text(tmp_path, skills, "nowhere", "steps[2].texts[1]")
 
     first = str(info.value).splitlines()[0]
-    assert "steps[0].cycle.steps[1].stop" in first
-    assert "'closure-owed'" in first
-
-
-def test_a_stopping_walk_in_a_cycle_with_no_close_is_refused(tmp_path):
-    scenario = Scenario((Cycle("no-task", (_stop_walk(), Step("walk", "test"))),))
-
-    with pytest.raises(ScenarioRefusal) as info:
-        _check_stop_pairs(tmp_path / "scenario.yaml", scenario)
-
-    first = str(info.value).splitlines()[0]
-    assert "steps[0].cycle.steps[0].stop" in first
-    assert "'closure-owed'" in first
-
-
-def test_a_stopping_walk_that_stands_in_no_cycle_is_refused(tmp_path):
-    scenario = Scenario((_stop_walk(),))
-
-    with pytest.raises(ScenarioRefusal) as info:
-        _check_stop_pairs(tmp_path / "scenario.yaml", scenario)
-
-    first = str(info.value).splitlines()[0]
-    assert "steps[0].stop" in first
-    assert "stands in no cycle" in first
+    for part in (
+        "steps[2].texts[1]",
+        "'nowhere'",
+        str(tmp_path / ".ai-factory" / "scenarios" / "texts" / "nowhere.md"),
+        str(SHARED_PROMPTS_DIR / "nowhere.md"),
+        str(skills / "nowhere" / "SKILL.md"),
+    ):
+        assert part in first, part

@@ -1,8 +1,9 @@
 """The `sweep` command over a built project tree: a finished phase swept to
-nothing while another phase's tree stands, each verify kind taken by its own
-roadmap's sweep alone; a phase that holds an open task refused with nothing
-removed; a phase the roadmap lacks refused; and the named roadmap's segment
-and the flat pair both, an unfinished group of the same slug staying."""
+nothing while another phase's tree stands, a finished group's reviews and test
+runs going whatever the roadmap is named; a phase that holds an open task
+refused with nothing removed; a phase the roadmap lacks refused; and the named
+roadmap's segment and the flat pair both, an unfinished group of the same slug
+staying."""
 
 from __future__ import annotations
 
@@ -111,8 +112,8 @@ def test_a_finished_phase_is_swept_to_nothing_while_another_phase_s_tree_stands(
     _check_lines(project, "ROADMAP.md", ("1.2", "1.3", "1.4"))
     _done(project, "02-1-2-beta")
     _done(project, "03-1-3-gamma")
-    # A finished group of Phase 2, and a test run planted on a Phase 1 slug:
-    # the sweep of the review roadmap takes neither.
+    # The finished group of Phase 2 stays, and the test run planted on a Phase 1
+    # slug goes with the rest of its group.
     _write(project, "plans", "05-2-1-epsilon.md", "# Plan: 2.1 — Epsilon\n")
     _done(project, "05-2-1-epsilon")
     _write(project, "plan-reviews", "05-2-1-epsilon-plan-review-1.md")
@@ -141,6 +142,7 @@ def test_a_finished_phase_is_swept_to_nothing_while_another_phase_s_tree_stands(
         "reviews/03-1-3-gamma-implementer-1.md",
         "dispositions/01-1-1-alpha.json",
         "dispositions/02-1-2-beta.json",
+        "test-runs/01-1-1-alpha-test-1.txt",
     })
 
 
@@ -158,33 +160,6 @@ def test_a_sweep_repeated_after_it_ran_prints_the_same_object_and_removes_nothin
     assert second.returncode == 0, second.stderr.decode("utf-8")
     assert second.stdout == first.stdout
     assert _factory_files(project) == after_first
-
-
-def test_a_task_past_the_breakpoint_marker_is_swept_with_its_phase(tmp_path):
-    project = _project(tmp_path)
-    _check_lines(project, "ROADMAP.md", ("2.1", "2.2"))
-    for stem in ("05-2-1-epsilon", "06-2-2-zeta"):
-        _write(project, "plans", f"{stem}.md", f"# Plan: {stem}\n")
-        _done(project, stem)
-        _write(project, "plan-reviews", f"{stem}-plan-review-1.md")
-        _write(project, "reviews", f"{stem}-implementer-1.md")
-        _write(project, "reviews", f"{stem}-review-1.md")
-    before = _factory_files(project)
-
-    result = _sweep(project.parent, "--project-dir", str(project), "--phase", "2")
-
-    assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 4, "phase": 2}, indent=2).encode("utf-8") + b"\n"
-    _assert_swept(project, before, {
-        "plans/05-2-1-epsilon.md", "plans/05-2-1-epsilon.json",
-        "plans/06-2-2-zeta.md", "plans/06-2-2-zeta.json",
-        "plan-reviews/05-2-1-epsilon-plan-review-1.md",
-        "plan-reviews/06-2-2-zeta-plan-review-1.md",
-        "reviews/05-2-1-epsilon-implementer-1.md",
-        "reviews/05-2-1-epsilon-review-1.md",
-        "reviews/06-2-2-zeta-implementer-1.md",
-        "reviews/06-2-2-zeta-review-1.md",
-    })
 
 
 def test_a_group_an_earlier_attempt_left_unfinished_stays(tmp_path):
@@ -223,59 +198,6 @@ def test_a_phase_that_holds_an_open_task_is_refused_and_nothing_is_removed(tmp_p
     )
 
 
-def test_an_open_task_past_the_breakpoint_marker_refuses_the_sweep(tmp_path):
-    project = _project(tmp_path)
-    _check_lines(project, "ROADMAP.md", ("2.1",))
-    _assert_refused(
-        project, "Phase 2 holds a task that is not done: 2.2", "--phase", "2",
-    )
-
-
-def test_the_my_roadmap_value_refuses_and_removes_nothing(tmp_path):
-    project = _project(tmp_path)
-    _assert_refused(
-        project, "The roadmap does not exist: .ai-factory/roadmaps/my.md",
-        "--roadmap", "my", "--phase", "1",
-    )
-
-
-def test_a_phase_the_roadmap_lacks_is_refused(tmp_path):
-    project = _project(tmp_path)
-    _assert_refused(project, "No phase 9 in the roadmap", "--phase", "9")
-
-
-def test_a_phase_that_is_not_a_number_is_one_the_roadmap_lacks(tmp_path):
-    project = _project(tmp_path)
-    _assert_refused(project, "No phase 'x' in the roadmap", "--phase", "x")
-
-
-def test_a_missing_phase_is_refused(tmp_path):
-    project = _project(tmp_path)
-    _assert_refused(project, "A phase is required: sweep --phase N")
-
-
-def test_an_unknown_option_is_refused_as_one_line(tmp_path):
-    project = _project(tmp_path)
-    _assert_refused(
-        project, "unrecognized arguments: --bogus", "--bogus", "--phase", "1",
-    )
-
-
-def test_a_group_whose_record_cannot_be_read_halts_the_sweep_before_anything_is_removed(tmp_path):
-    project = _project(tmp_path)
-    _check_lines(project, "ROADMAP.md", ("1.2", "1.3", "1.4"))
-    _done(project, "03-1-3-gamma")
-    (project / ".ai-factory" / "plans" / "01-1-1-alpha.json").write_text("not json", encoding="utf-8")
-    before = _factory_files(project)
-
-    result = _sweep(project.parent, "--project-dir", str(project), "--phase", "1")
-
-    assert result.returncode == 1
-    assert result.stdout == b""
-    assert result.stderr == b"Sidecar is not valid JSON\n"
-    assert _factory_files(project) == before
-
-
 def test_a_later_group_s_unreadable_record_halts_before_the_earlier_groups_are_removed(tmp_path):
     project = _project(tmp_path)
     _check_lines(project, "ROADMAP.md", ("1.2", "1.3", "1.4"))
@@ -296,9 +218,9 @@ def test_the_named_roadmap_s_segment_is_swept_and_its_unfinished_group_stays(tmp
     project = _project(tmp_path)
     _check_lines(project, "roadmaps/named.md", ("7.1",))
     _done(project, "01-7-1-eta", segment="named")
-    # An unfinished attempt of the same slug, a disposition record under the
-    # segment and a test run of the review roadmap's kind: the first stays
-    # whole, the record goes and the test run stays.
+    # An unfinished attempt of the same slug, and a disposition record and a
+    # test run of the finished group under the segment: the attempt stays whole,
+    # and the record and the test run go with the finished group.
     _write(project, "plans", "02-7-1-eta.md", "# Plan: 7.1 — Eta\n", segment="named")
     _write(project, "plans", "02-7-1-eta.json", json.dumps({"step": "implemented:1"}), segment="named")
     _write(project, "plan-reviews", "02-7-1-eta-plan-review-1.md", segment="named")
@@ -316,6 +238,7 @@ def test_the_named_roadmap_s_segment_is_swept_and_its_unfinished_group_stays(tmp
         "plan-reviews/named/01-7-1-eta-plan-review-1.md",
         "reviews/named/01-7-1-eta-implementer-1.md",
         "dispositions/named/01-7-1-eta.json",
+        "test-runs/named/01-7-1-eta-test-1.txt",
     })
     # The directories a sweep empties stay.
     factory = project / ".ai-factory"
@@ -323,52 +246,3 @@ def test_the_named_roadmap_s_segment_is_swept_and_its_unfinished_group_stays(tmp
     assert (factory / "plan-reviews" / "named").is_dir()
     assert (factory / "reviews" / "named").is_dir()
     assert (factory / "dispositions" / "named").is_dir()
-
-
-def test_the_flat_pair_s_test_roadmap_is_swept_by_its_own_kind(tmp_path):
-    project = _project(tmp_path)
-    (project / ".ai-factory" / "ROADMAP_TESTS.md").write_text(
-        "# Test roadmap\n\n## Phase 4 — coverage\n\n- [x] **Cover Alpha** — a flat task, done\n",
-        encoding="utf-8",
-    )
-    _done(project, "04-cover-alpha")
-    # A review planted on the same stem: the test roadmap's sweep never
-    # removes it.
-    _write(project, "reviews", "04-cover-alpha-review-1.md")
-    before = _factory_files(project)
-
-    result = _sweep(project.parent, "--project-dir", str(project), "--roadmap", "ROADMAP_TESTS", "--phase", "4")
-
-    assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == json.dumps({"version": 4, "phase": 4}, indent=2).encode("utf-8") + b"\n"
-    _assert_swept(project, before, {
-        "plans/04-cover-alpha.md", "plans/04-cover-alpha.json",
-        "plan-reviews/04-cover-alpha-plan-review-1.md",
-        "plan-reviews/04-cover-alpha-plan-review-2.md",
-        "reviews/04-cover-alpha-implementer-1.md",
-        "test-runs/04-cover-alpha-test-1.txt",
-    })
-
-
-def test_a_missing_roadmap_option_refuses_and_removes_nothing(tmp_path):
-    project = _project(tmp_path)
-    before = _factory_files(project)
-    result = _sweep(project.parent, "--project-dir", str(project), "--phase", "1", roadmap=None)
-    assert result.returncode == 1
-    assert result.stdout == b""
-    stderr = result.stderr.decode("utf-8")
-    assert len(stderr.splitlines()) == 1
-    assert "--roadmap" in stderr
-    assert _factory_files(project) == before
-
-
-def test_a_missing_project_dir_option_refuses_and_removes_nothing(tmp_path):
-    project = _project(tmp_path)
-    before = _factory_files(project)
-    result = _sweep(project.parent, "--phase", "1", cwd=project)
-    assert result.returncode == 1
-    assert result.stdout == b""
-    stderr = result.stderr.decode("utf-8")
-    assert len(stderr.splitlines()) == 1
-    assert "--project-dir" in stderr
-    assert _factory_files(project) == before

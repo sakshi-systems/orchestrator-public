@@ -154,6 +154,8 @@ def _detect_step(
 
     Steps: "plan", "plan_review", "implement", <verify.step>, "escalated".
     Counter is the attempt/iteration number to use next.
+    A selected record that names an engine is the scenario engine's task and halts before
+    anything else of it is read.
     `runtimes` is the effective runtime of each role, as a record keyed by role; the
     record's `runtime` is compared against it whole — a legacy single-string owner (or
     none) reads as that runtime, or Claude, for every role, and a role the record's
@@ -164,13 +166,18 @@ def _detect_step(
     exhausted budget; an over-budget one halts. Counters inferred from artifacts are checked by the caller.
     The returned plan_path is the canonical path discovered from the lowest-seq file matching
     the slug whose sidecar is not `done` (handles the case where a previous run was interrupted and the current run computes
-    a different seq via _next_number).
+    a different seq via next_number).
     """
     selected = select_task_group(plan_path.parent, slug)
     if selected is None:
         return ("plan", 1, plan_path)
     plan_path = selected
     sessions = _read_sessions(plan_path)
+    if "engine" in sessions:
+        raise HaltError(
+            f"A task is held by the scenario engine\n{sidecar_path(plan_path)}\n"
+            "Roll the task back to `start` to free it."
+        )
     seq = plan_path.stem.split("-", 1)[0]
 
     raw = sessions.get("step", "")

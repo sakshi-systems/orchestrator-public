@@ -8,7 +8,18 @@ import pytest
 
 from orchestrator import answer, exchange
 from orchestrator.artifact_layout import task_call_prefixes
-from orchestrator.exchange import deposit, exchange_paths, remove_call, remove_task
+from orchestrator.exchange import (
+    answer_copy,
+    deposit,
+    exchange_paths,
+    exchange_root,
+    remove_call,
+    remove_task,
+    standing_id,
+)
+
+MESSAGE_ID = "0123456789abcdef0123456789abcdef"
+OTHER_ID = "fedcba9876543210fedcba9876543210"
 
 
 @pytest.fixture
@@ -27,12 +38,14 @@ def test_the_paths_sit_under_the_digest_of_the_resolved_project(tmp_path, root):
     project.mkdir()
     resolved = project.resolve()
 
-    paths = exchange_paths(project, "reviews/john-doe", "code_reviewer-01-slug-review-1")
+    paths = exchange_paths(
+        exchange_root(project), "reviews/john-doe/code_reviewer-01-slug-review-1", MESSAGE_ID,
+    )
 
     digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
-    assert paths.message == root / digest / "reviews/john-doe" / "code_reviewer-01-slug-review-1.message.md"
-    assert paths.sent == root / digest / "reviews/john-doe" / "code_reviewer-01-slug-review-1.sent"
-    assert paths.answer == root / digest / "reviews/john-doe" / "code_reviewer-01-slug-review-1.answer"
+    assert paths.message == root / digest / "reviews/john-doe" / f"code_reviewer-01-slug-review-1.{MESSAGE_ID}.message.md"
+    assert paths.sent == root / digest / "reviews/john-doe" / f"code_reviewer-01-slug-review-1.{MESSAGE_ID}.sent"
+    assert paths.answer == root / digest / "reviews/john-doe" / f"code_reviewer-01-slug-review-1.{MESSAGE_ID}.answer"
 
 
 def test_a_deposit_appears_whole_and_the_first_answer_stands(tmp_path):
@@ -49,30 +62,6 @@ def test_a_deposit_appears_whole_and_the_first_answer_stands(tmp_path):
     assert not any(entry.name.startswith(".deposit-") for entry in directory.iterdir())
 
 
-def test_a_failed_deposit_removes_its_temporary_file(tmp_path):
-    directory = tmp_path / "deposits"
-    directory.mkdir()
-    answer_path = directory / "x.answer"
-    deposit(answer_path, "the first answer\n")
-
-    with pytest.raises(FileExistsError):
-        deposit(answer_path, "the second answer\n")
-
-    assert sorted(entry.name for entry in directory.iterdir()) == ["x.answer"]
-
-
-def test_remove_call_removes_the_three_files_and_ignores_missing(tmp_path):
-    directory = tmp_path / "calls"
-    directory.mkdir()
-    message = directory / "c.message.md"
-    sent = directory / "c.sent"
-    message.write_text("m", encoding="utf-8")
-
-    remove_call(exchange.ExchangePaths(message=message, sent=sent, answer=directory / "c.answer"))
-
-    assert not message.exists() and not sent.exists()
-
-
 def _task_files(root, project, plan_name="01-slug", segment=None):
     """Lay the exchange files of one task: the planner's, the plan reviewer's
     and the reviewer's, under the project's digest."""
@@ -80,12 +69,12 @@ def _task_files(root, project, plan_name="01-slug", segment=None):
     laid = []
     base = Path(root, digest)
     for directory, role, name in (
-        ("plans", "planner", f"{plan_name}.message.md"),
-        ("plans", "planner", f"{plan_name}.sent"),
-        ("plan-reviews", "plan_reviewer", f"{plan_name}-plan-review-1.message.md"),
-        ("plan-reviews", "plan_reviewer", f"{plan_name}-plan-review-1.answer"),
-        ("reviews", "code_reviewer", f"{plan_name}-review-1.message.md"),
-        ("reviews", "code_reviewer", f"{plan_name}-review-1.sent"),
+        ("plans", "planner", f"{plan_name}.{MESSAGE_ID}.message.md"),
+        ("plans", "planner", f"{plan_name}.{MESSAGE_ID}.sent"),
+        ("plan-reviews", "plan_reviewer", f"{plan_name}-plan-review-1.{MESSAGE_ID}.message.md"),
+        ("plan-reviews", "plan_reviewer", f"{plan_name}-plan-review-1.{MESSAGE_ID}.answer"),
+        ("reviews", "code_reviewer", f"{plan_name}-review-1.{MESSAGE_ID}.message.md"),
+        ("reviews", "code_reviewer", f"{plan_name}-review-1.{MESSAGE_ID}.sent"),
     ):
         path = base / directory
         if segment:
@@ -101,9 +90,9 @@ def test_remove_task_removes_the_task_s_files_and_no_other_task_s(tmp_path, root
     project = _project(tmp_path)
     project.mkdir()
     laid, base = _task_files(root, project)
-    other = base / "plans" / "planner-07-other.message.md"
+    other = base / "plans" / f"planner-07-other.{MESSAGE_ID}.message.md"
     other.write_text("x", encoding="utf-8")
-    bystander = base / "reviews" / "code_reviewer-07-other.answer"
+    bystander = base / "reviews" / f"code_reviewer-07-other.{MESSAGE_ID}.answer"
     bystander.parent.mkdir(parents=True, exist_ok=True)
     bystander.write_text("x", encoding="utf-8")
     plan = project / ".ai-factory" / "plans" / "01-slug.md"
@@ -115,25 +104,60 @@ def test_remove_task_removes_the_task_s_files_and_no_other_task_s(tmp_path, root
     assert other.exists() and bystander.exists()
 
 
-def test_remove_task_under_a_segment_removes_only_that_segment_s_files(tmp_path, root):
+def test_a_sweep_stopped_at_its_first_file_that_is_no_message_has_taken_every_message(
+    tmp_path, root, monkeypatch,
+):
     project = _project(tmp_path)
     project.mkdir()
-    laid, base = _task_files(root, project, segment="john-doe")
-    other_segment, _ = _task_files(root, project, plan_name="01-slug", segment="other")
-    plan = project / ".ai-factory" / "plans" / "john-doe" / "01-slug.md"
-
-    remove_task(project, plan, task_call_prefixes(plan.stem))
-
-    assert not any(path.exists() for path in laid)
-    assert all(path.exists() for path in other_segment)
-
-
-def test_remove_task_raises_nothing_for_a_missing_directory(tmp_path, root):
-    project = _project(tmp_path)
-    project.mkdir()
+    calls = [
+        exchange_paths(exchange_root(project), f"reviews/code_reviewer-01-slug-review-{number}", MESSAGE_ID)
+        for number in (1, 2)
+    ]
+    for paths in calls:
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
     plan = project / ".ai-factory" / "plans" / "01-slug.md"
+    plan.parent.mkdir(parents=True)
+    listed, unlinked = Path.iterdir, Path.unlink
 
-    remove_task(project, plan, task_call_prefixes(plan.stem))  # no exchange directory exists at all
+    def by_name(directory):
+        """List by name, which puts a call's answer before its message."""
+        return iter(sorted(listed(directory), key=lambda entry: entry.name))
+
+    def messages_only(path, missing_ok=False):
+        if not path.name.endswith(".message.md"):
+            raise OSError("the removal failed")
+        unlinked(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "iterdir", by_name)
+    monkeypatch.setattr(Path, "unlink", messages_only)
+    with pytest.raises(OSError, match="the removal failed"):
+        remove_task(project, plan, task_call_prefixes(plan.stem))
+
+    assert not any(paths.message.exists() for paths in calls)
+    assert all(paths.answer.exists() for paths in calls)
+
+
+def test_a_call_s_files_are_found_and_removed_by_its_name_taken_literally(tmp_path):
+    root = tmp_path / "calls"
+    name = "0-cycle/1/0-a[b]"
+    assert standing_id(root, name) is None  # no directory yet
+    copy = answer_copy(root, name)
+    copy.parent.mkdir(parents=True)
+    copy.write_text("x", encoding="utf-8")
+    assert standing_id(root, name) is None  # the copy is no message
+    paths = exchange_paths(root, name, MESSAGE_ID)
+    for path in paths:
+        path.write_text("x", encoding="utf-8")
+    orphan = exchange_paths(root, name, OTHER_ID)
+    orphan.sent.write_text("x", encoding="utf-8")
+    orphan.answer.write_text("x", encoding="utf-8")
+
+    assert standing_id(root, name) == MESSAGE_ID
+    remove_call(root, name)
+
+    assert list(copy.parent.iterdir()) == [copy]
 
 
 # ---------------------------------------------------------------------------
@@ -169,68 +193,24 @@ class _Stdin:
         raise AssertionError("the command must read standard input as bytes")
 
 
-@pytest.mark.parametrize("name,stdin,cause", [
-    ("x.answer", b"   \n", "the answer is empty"),
-    ("x.txt", b"the answer", "the deposit path must end in .answer"),
-    ("absent/x.answer", b"the answer", "the deposit path's directory does not exist"),
-    ("x.answer", b"the \xff\xfe answer", "the answer is not valid UTF-8"),
-])
-def test_every_refusal_writes_nothing_and_exits_one(tmp_path, monkeypatch, capsys, name, stdin, cause):
-    """Every row's path sits under a directory that exists, except the row
-    refused for a directory that does not, and each row asserts the one line
-    the command printed names its own cause, so no row passes on another
-    refusal."""
-    directory = tmp_path / "deposits"
-    directory.mkdir()
-    answer_path = directory / name
-
-    code = _cli(monkeypatch, capsys, [str(answer_path)], stdin)
-
-    assert code == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.strip() == cause
-    if name.startswith("absent/"):
-        assert not answer_path.parent.exists()
-    else:
-        assert list(directory.iterdir()) == []  # nothing was written there
-
-
-def test_a_deposit_exits_zero_and_a_second_answer_leaves_the_first(tmp_path, monkeypatch, capsys):
-    directory = tmp_path / "deposits"
-    directory.mkdir()
-    answer_path = directory / "x.answer"
-
-    assert _cli(monkeypatch, capsys, [str(answer_path)], b"the answer\n") == 0
-    assert answer_path.read_text(encoding="utf-8") == "the answer\n"
-
-    assert _cli(monkeypatch, capsys, [str(answer_path)], b"the second\n") == 1
-    assert answer_path.read_text(encoding="utf-8") == "the answer\n"
-
-
 def test_an_answer_holding_non_ascii_text_is_deposited_byte_for_byte(tmp_path, monkeypatch, capsys):
     directory = tmp_path / "deposits"
     directory.mkdir()
-    answer_path = directory / "x.answer"
+    paths = exchange_paths(directory, "x", MESSAGE_ID)
+    paths.message.write_text("the message", encoding="utf-8")
     raw = "Réponse — révision, проверка, 検証\n".encode("utf-8")
 
-    assert _cli(monkeypatch, capsys, [str(answer_path)], raw) == 0
-    assert answer_path.read_bytes() == raw
+    assert _cli(monkeypatch, capsys, [str(paths.answer)], raw) == 0
+    assert paths.answer.read_bytes() == raw
 
 
-def test_a_deposit_that_cannot_be_written_is_refused_in_one_line(tmp_path, monkeypatch, capsys):
-    from orchestrator import answer
-
-    def _refuse(path, text):
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(answer, "deposit", _refuse)
+def test_an_answer_whose_message_is_gone_is_refused_and_nothing_is_written(tmp_path, monkeypatch, capsys):
     directory = tmp_path / "deposits"
     directory.mkdir()
-    code = _cli(monkeypatch, capsys, [str(directory / "x.answer")], b"the answer")
+    other = exchange_paths(directory, "x", OTHER_ID)
+    other.message.write_text("the message", encoding="utf-8")
+    gone = exchange_paths(directory, "x", MESSAGE_ID)
 
-    assert code == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert len(captured.err.strip().splitlines()) == 1
-    assert "Permission denied" in captured.err
+    assert _cli(monkeypatch, capsys, [str(gone.answer)], b"a late answer\n") == 1
+    assert capsys.readouterr().err == "the call this answer belongs to is gone\n"
+    assert list(directory.iterdir()) == [other.message]

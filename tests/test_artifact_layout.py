@@ -1,6 +1,6 @@
 """Tests for orchestrator.artifact_layout: the run's artifact names, held once."""
 
-from pathlib import Path
+import pytest
 
 from orchestrator import artifact_layout as layout
 from orchestrator.artifact_layout import (
@@ -16,18 +16,12 @@ from orchestrator.artifact_layout import (
     TEST_RUN_SUFFIX,
     ArtifactKind,
     artifact_dir,
-    implementer_answer_name,
-    implementer_answer_pattern,
+    next_number,
     plan_groups,
     plan_name,
-    plan_review_name,
     plan_review_pattern,
     read_file_name,
-    review_name,
-    review_pattern,
-    sidecar_name,
     sidecar_path,
-    task_stem,
 )
 
 SEQ = "07"
@@ -71,41 +65,8 @@ def test_artifact_kind_values_are_pinned():
 # --- the builders of a task's file names ---
 # ---------------------------------------------------------------------------
 
-def test_task_stem_joins_the_sequence_number_and_the_slug():
-    assert task_stem(SEQ, SLUG) == STEM
-
-
 def test_plan_name_is_pinned_by_value():
     assert plan_name(SEQ, SLUG) == f"{STEM}.md"
-
-
-def test_sidecar_name_is_pinned_by_value():
-    assert sidecar_name(SEQ, SLUG) == f"{STEM}.json"
-
-
-def test_disposition_name_is_pinned_by_value():
-    assert layout.disposition_name(SEQ, SLUG) == f"{STEM}.json"
-
-
-def test_plan_review_name_is_pinned_by_value():
-    assert plan_review_name(SEQ, SLUG, 3) == f"{STEM}-plan-review-3.md"
-
-
-def test_implementer_answer_name_is_pinned_by_value():
-    assert implementer_answer_name(SEQ, SLUG, 2) == f"{STEM}-implementer-2.md"
-
-
-def test_review_name_is_pinned_by_value():
-    assert review_name(SEQ, SLUG, 4) == f"{STEM}-review-4.md"
-
-
-def test_test_run_name_is_pinned_by_value():
-    assert layout.test_run_name(SEQ, SLUG, 5) == f"{STEM}-test-5.txt"
-
-
-def test_sidecar_path_replaces_the_plan_s_own_suffix(tmp_path):
-    plan_path = tmp_path / f"{STEM}.md"
-    assert sidecar_path(plan_path) == plan_path.with_suffix(".json")
 
 
 def test_sidecar_path_replaces_only_the_last_suffix(tmp_path):
@@ -114,38 +75,13 @@ def test_sidecar_path_replaces_only_the_last_suffix(tmp_path):
     assert sidecar_path(plan_path) == tmp_path / "07-fix-1.2.json"
 
 
-def test_artifact_dir_is_flat_without_a_segment(tmp_path):
-    assert artifact_dir(tmp_path, PLANS_DIRNAME, None) == tmp_path / ".ai-factory" / "plans"
-
-
 def test_artifact_dir_carries_the_segment_below_the_kind(tmp_path):
     assert artifact_dir(tmp_path, PLANS_DIRNAME, "john-doe") == tmp_path / ".ai-factory" / "plans" / "john-doe"
-
-
-def test_artifact_dir_creates_nothing(tmp_path):
-    artifact_dir(tmp_path, REVIEWS_DIRNAME, None)
-    assert not (tmp_path / ".ai-factory").exists()
 
 
 # ---------------------------------------------------------------------------
 # --- the patterns that list a task's files of each kind ---
 # ---------------------------------------------------------------------------
-
-def test_plan_review_pattern_is_pinned_by_value():
-    assert plan_review_pattern(SEQ, SLUG) == f"{STEM}-plan-review-*.md"
-
-
-def test_implementer_answer_pattern_is_pinned_by_value():
-    assert implementer_answer_pattern(SEQ, SLUG) == f"{STEM}-implementer-*.md"
-
-
-def test_review_pattern_is_pinned_by_value():
-    assert review_pattern(SEQ, SLUG) == f"{STEM}-review-*.md"
-
-
-def test_test_run_pattern_is_pinned_by_value():
-    assert layout.test_run_pattern(SEQ, SLUG) == f"{STEM}-test-*.txt"
-
 
 def test_the_patterns_list_exactly_the_task_s_files(tmp_path):
     (tmp_path / f"{STEM}-plan-review-1.md").touch()
@@ -169,18 +105,44 @@ def test_plan_groups_take_every_numbered_pair_of_the_slug(tmp_path):
     }
 
 
-def test_plan_groups_map_a_lone_sidecar_to_its_plan_path(tmp_path):
-    (tmp_path / "10-neo-slug.json").touch()
-    assert plan_groups(tmp_path, "neo-slug") == {"10-neo-slug": tmp_path / "10-neo-slug.md"}
+# ---------------------------------------------------------------------------
+# next_number: max-based numbering over well-formed files
+# ---------------------------------------------------------------------------
 
 
-def test_plan_groups_leave_other_shapes_out(tmp_path):
-    (tmp_path / "03-other-slug.md").touch()          # another task's slug
-    (tmp_path / "neo-slug.md").touch()               # no sequence number
-    (tmp_path / "x-neo-slug.md").touch()             # a non-number prefix
-    (tmp_path / "notes.txt").touch()                 # not a plan or a sidecar
-    (tmp_path / "04-neo-slug").mkdir()               # a directory is never a group
-    assert plan_groups(tmp_path, "neo-slug") == {}
+def test_next_number_empty_directory_returns_one(tmp_path):
+    """Should return 1 when the directory is empty (the `if not existing: return 1` branch)."""
+    assert next_number(tmp_path) == 1
+
+
+def test_next_number_gap_returns_one_past_highest(tmp_path):
+    """Should return one past the highest number, not the count, when files exist with a gap
+    (pinning max+1 vs. a naive count+1 that would return 4)."""
+    (tmp_path / "01-a.md").write_text("")
+    (tmp_path / "02-b.md").write_text("")
+    (tmp_path / "05-c.md").write_text("")
+    assert next_number(tmp_path) == 6
+
+
+# ---------------------------------------------------------------------------
+# next_number: double-digit rollover and the lexicographic-sort boundary
+# ---------------------------------------------------------------------------
+
+
+def test_next_number_mixed_width_resolves_numerically(tmp_path):
+    """Should resolve a mixed-width set by numeric value, not string order: "9-a.md" and
+    "10-b.md" yield max(9, 10) + 1 == 11, regardless of how the stems would sort as strings."""
+    (tmp_path / "9-a.md").write_text("")
+    (tmp_path / "10-b.md").write_text("")
+    assert next_number(tmp_path) == 11
+
+
+@pytest.mark.parametrize("suffix", [".md", ".json"])
+def test_next_number_reserves_both_extensions_and_ignores_temporary_files(tmp_path, suffix):
+    (tmp_path / f"9-closed{suffix}").write_text('{"step":"done"}')
+    (tmp_path / "10-pending.json.tmp").write_text("temporary")
+    (tmp_path / "20-pending.md.tmp").write_text("temporary")
+    assert next_number(tmp_path) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -196,25 +158,10 @@ def test_every_written_name_reads_back_into_its_kind_and_round():
     assert read_file_name(f"{STEM}-test-5.txt") == (ArtifactKind.TEST_RUN, 5)
 
 
-def test_every_built_name_reads_back_the_round_it_was_built_with():
-    assert read_file_name(plan_name(SEQ, SLUG)) == (ArtifactKind.PLAN, None)
-    assert read_file_name(sidecar_name(SEQ, SLUG)) == (ArtifactKind.SIDECAR, None)
-    assert read_file_name(plan_review_name(SEQ, SLUG, 12)) == (ArtifactKind.PLAN_REVIEW, 12)
-    assert read_file_name(implementer_answer_name(SEQ, SLUG, 9)) == (ArtifactKind.IMPLEMENTER_ANSWER, 9)
-    assert read_file_name(review_name(SEQ, SLUG, 8)) == (ArtifactKind.REVIEW, 8)
-    assert read_file_name(layout.test_run_name(SEQ, SLUG, 7)) == (ArtifactKind.TEST_RUN, 7)
-
-
 def test_a_plan_review_never_reads_as_the_review_of_a_slug_ending_in_plan():
     # The name carries both infixes; the plan review is read first.
     name = f"{STEM}-plan-review-3.md"
     assert read_file_name(name) == (ArtifactKind.PLAN_REVIEW, 3)
-
-
-def test_a_kind_s_infix_without_a_round_reads_as_the_plan_s_slug():
-    assert read_file_name("07-plan-review.md") == (ArtifactKind.PLAN, None)
-    assert read_file_name("07-review.md") == (ArtifactKind.PLAN, None)
-    assert read_file_name("07-implementer.md") == (ArtifactKind.PLAN, None)
 
 
 def test_a_name_without_a_numbered_stem_reads_as_none():
@@ -222,15 +169,3 @@ def test_a_name_without_a_numbered_stem_reads_as_none():
     assert read_file_name("notes.json") is None
     assert read_file_name("neo-slug.md") is None
     assert read_file_name("review-2.md") is None
-
-
-def test_a_number_without_a_slug_reads_as_none():
-    assert read_file_name("07.md") is None
-    assert read_file_name("07.json") is None
-    assert read_file_name("07-.md") is None
-
-
-def test_a_bare_test_suffix_reads_as_none():
-    # `.txt` belongs to a test run alone, and this name carries no round.
-    assert read_file_name(f"{STEM}.txt") is None
-    assert read_file_name(f"{STEM}-review-4.txt") is None

@@ -27,9 +27,9 @@ def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:
 
 
 def _resolve_run_roadmap_relpath(project_dir: Path, roadmap: str) -> str:
-    """The roadmap `orchestrator run` works on: the file the `walk` and
-    `close` kinds mapped the declared ``roadmap`` argument to, mapped no
-    further here. A missing file halts and names that file.
+    """The roadmap `orchestrator run` works on: the file the kinds that read the
+    declared ``roadmap`` argument mapped it to, mapped no further here. A
+    missing file halts and names that file.
     """
     if not (project_dir / ".ai-factory" / roadmap).exists():
         raise HaltError(f"The roadmap does not exist: .ai-factory/{roadmap}")

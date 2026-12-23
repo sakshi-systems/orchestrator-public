@@ -1,0 +1,20 @@
+# One step of the cycle, thought through by the team before it is written
+arguments: [step]
+steps:
+  - role: builder
+    template: brief.md
+    texts: ["{step}", roadmap-engine]
+    name: brief
+  - role: razor
+    template: reading.md
+    name: razor
+  - role: architect
+    template: reading.md
+    name: architect
+  - role: builder
+    template: reconcile.md
+    texts: ["{step}", roadmap-engine]
+    name: decision
+  - role: builder
+    template: write.md
+    texts: ["{step}", roadmap-engine]

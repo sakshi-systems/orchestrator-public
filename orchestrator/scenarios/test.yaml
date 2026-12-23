@@ -1,4 +1,9 @@
-# The test flow over the project's test roadmap
+# test: every open task of the test roadmap the run names, one after another; the test-task scenario closes a phase when its last task has landed
 arguments: [roadmap]
 steps:
-  - walk: test
+  - cycle:
+      until: no-task
+      steps:
+        - command: next-task            # prints task or no-task
+        - scenario: test-task
+  - alert: done

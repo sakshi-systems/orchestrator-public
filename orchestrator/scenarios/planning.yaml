@@ -1,0 +1,17 @@
+# planning: the planner writes the plan, and the plan reviewer reads it until it passes
+arguments: [roadmap, planner]
+steps:
+  - cycle:
+      until: PLAN_REVIEW_PASS
+      bound: plan-review
+      steps:
+        - role: planner                 # writes the plan, then revises it in its own session
+          template: planner.md
+          texts: ["{planner}"]
+          name: plan
+          keeps: plan
+        - role: plan-reviewer
+          template: plan-review.md
+          texts: [reviewer]
+          name: planreview
+          keeps: plan-review

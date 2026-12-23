@@ -20,4 +20,4 @@ A review may carry, before its signal, a section headed `## Deferred observation
 
 ## The file protocol
 
-Roles never talk to each other. Every result is an answer the engine writes as a file of its own under `.ai-factory/`, as UTF-8, and the next role receives what it needs inline in its message. A client outside the run, a skill included, reaches these files only through [the run's commands](run-data.md) and never reads or writes them. Where they lie is in [Named roadmaps](named-roadmaps.md#where-a-roadmaps-artifacts-lie).
+Roles never talk to each other. Every result of the script engine, and every answer a scenario's step keeps, is an answer the engine writes as a file of its own under `.ai-factory/`, as UTF-8, and the next role receives what it needs in its message, inline in the script engine and by the file's path in a scenario. A client outside the run, a skill included, reaches these files only through [the run's commands](run-data.md) and never reads or writes them. Where they lie is in [Named roadmaps](named-roadmaps.md#where-a-roadmaps-artifacts-lie).

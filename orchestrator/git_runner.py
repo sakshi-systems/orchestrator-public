@@ -12,10 +12,9 @@ files and directories a call creates are readable by group and others
 whatever Sakshi's umask, because a review's tree is read by a role
 user, not by Sakshi.
 
-The run's adapters — the hosted role's reach and the implementer's
-branch — call git synchronously through ``run_git_sync``: bound as the
-caller names it, with the terminal prompt off, with every pathspec
-literal, and with the exit status left to the caller to judge.
+The run's own code calls git synchronously through ``run_git_sync``:
+bound as the caller names it, with the terminal prompt off, with every
+pathspec literal, and with the exit status left to the caller to judge.
 """
 
 from __future__ import annotations
@@ -350,19 +349,3 @@ def run_git_sync(arguments: Sequence[str], *, cwd: str | Path,
         proc.args, proc.returncode,
         _as_text(stdout, "surrogateescape"),
         _as_text(stderr, "backslashreplace"))
-
-
-def _paths_of(result: subprocess.CompletedProcess) -> set[str]:
-    """The NUL-separated paths git printed, empty where it printed none."""
-    return {path for path in result.stdout.split("\0") if path}
-
-
-def _changed_paths(cwd: Path, base: str, tip: str) -> set[str]:
-    """The paths that differ between the two commits, relative to `cwd`, a
-    rename listed as the deletion of its source and the addition of its
-    destination whatever the repository's `diff.renames` setting says."""
-    diff = run_git_sync(
-        ["diff", "--no-renames", "--name-only", "-z", "--relative", base, tip], cwd=cwd,
-    )
-    return _paths_of(diff)
-

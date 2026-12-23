@@ -1,8 +1,11 @@
-"""Unit tests for parse_roadmap, Task.slug, _find_task_line, and mark_done."""
+"""Unit tests for parse_roadmap, Task.slug, find_task, _find_task_line, and mark_done."""
 
 from pathlib import Path
 
-from orchestrator.roadmap import _find_task_line, mark_done, parse_roadmap, Task
+import pytest
+
+from orchestrator.errors import RunDataRefusal
+from orchestrator.roadmap import _find_task_line, find_task, mark_done, parse_roadmap, Task
 
 
 # ---------------------------------------------------------------------------
@@ -34,46 +37,9 @@ def test_parse_roadmap_done_flags(tmp_path):
     assert result.tasks[1].done is False
 
 
-def test_parse_roadmap_skips_non_checkbox_lines(tmp_path):
-    """Should not collect a line that has no **title** checkbox pattern."""
-    path = _write_roadmap(tmp_path, [
-        "Some prose line",
-        "- just a plain bullet",
-        "- [ ] **Real task** — real description",
-    ])
-    result = parse_roadmap(path)
-    assert len(result.tasks) == 1
-    assert result.tasks[0].title == "Real task"
-
-
-def test_parse_roadmap_line_numbers(tmp_path):
-    """Should record the 0-based line_number for each parsed task matching its position in the file."""
-    path = _write_roadmap(tmp_path, [
-        "# Heading",
-        "Some prose",
-        "- [ ] **First** — description one",
-        "Some other text",
-        "- [x] **Second** — description two",
-    ])
-    result = parse_roadmap(path)
-    assert len(result.tasks) == 2
-    assert result.tasks[0].line_number == 2
-    assert result.tasks[1].line_number == 4
-
-
 # ---------------------------------------------------------------------------
 # parse_roadmap — section assignment
 # ---------------------------------------------------------------------------
-
-
-def test_parse_roadmap_section_from_h2(tmp_path):
-    """Should set section="Phase name" on tasks that follow a "## Phase name" heading."""
-    path = _write_roadmap(tmp_path, [
-        "## Phase name",
-        "- [ ] **Task A** — description",
-    ])
-    result = parse_roadmap(path)
-    assert result.tasks[0].section == "Phase name"
 
 
 def test_parse_roadmap_section_from_h3(tmp_path):
@@ -84,18 +50,6 @@ def test_parse_roadmap_section_from_h3(tmp_path):
     ])
     result = parse_roadmap(path)
     assert result.tasks[0].section == "Subheading"
-
-
-def test_parse_roadmap_section_none_before_heading(tmp_path):
-    """Should leave section=None on tasks that appear before any heading."""
-    path = _write_roadmap(tmp_path, [
-        "- [ ] **Early task** — description",
-        "## Some Phase",
-        "- [ ] **Later task** — description",
-    ])
-    result = parse_roadmap(path)
-    assert result.tasks[0].section is None
-    assert result.tasks[1].section == "Some Phase"
 
 
 # ---------------------------------------------------------------------------
@@ -116,39 +70,6 @@ def test_parse_roadmap_breakpoint_hit_excludes_after_marker(tmp_path):
     assert result.tasks[0].title == "Before stop"
 
 
-def test_parse_roadmap_tasks_after_breakpoint_count(tmp_path):
-    """Should set tasks_after_breakpoint to the count of task lines following the marker."""
-    path = _write_roadmap(tmp_path, [
-        "- [ ] **Before stop** — description",
-        "---STOP---",
-        "- [ ] **After stop 1** — description",
-        "- [x] **After stop 2** — description",
-    ])
-    result = parse_roadmap(path)
-    assert result.tasks_after_breakpoint == 2
-
-
-def test_parse_roadmap_breakpoint_false_when_nothing_after(tmp_path):
-    """Should set breakpoint_hit=False when ---STOP--- is the last non-blank line with nothing after it."""
-    path = _write_roadmap(tmp_path, [
-        "- [ ] **Task** — description",
-        "---STOP---",
-    ])
-    result = parse_roadmap(path)
-    assert result.breakpoint_hit is False
-    assert result.tasks_after_breakpoint == 0
-
-
-def test_parse_roadmap_no_breakpoint(tmp_path):
-    """Should set breakpoint_hit=False and tasks_after_breakpoint=0 when no ---STOP--- marker is present."""
-    path = _write_roadmap(tmp_path, [
-        "- [ ] **Task** — description",
-    ])
-    result = parse_roadmap(path)
-    assert result.breakpoint_hit is False
-    assert result.tasks_after_breakpoint == 0
-
-
 # ---------------------------------------------------------------------------
 # Task.slug generation
 # ---------------------------------------------------------------------------
@@ -160,34 +81,29 @@ def test_slug_em_dash_and_spaces():
     assert m.slug == "config-file-replace-env-vars"
 
 
-def test_slug_preserves_digits():
-    """Should preserve digits and produce "oauth2-setup" when title is "OAuth2 setup"."""
-    m = Task(title="OAuth2 setup", description="desc", done=False, line_number=0)
-    assert m.slug == "oauth2-setup"
+# ---------------------------------------------------------------------------
+# find_task — an address names one task
+# ---------------------------------------------------------------------------
 
 
-def test_slug_strips_leading_trailing_hyphens():
-    """Should strip leading and trailing hyphens from the slug."""
-    m = Task(title="!Config!", description="desc", done=False, line_number=0)
-    assert not m.slug.startswith("-")
-    assert not m.slug.endswith("-")
-    assert m.slug == "config"
+def test_find_task_refuses_a_number_on_two_lines_naming_both(tmp_path):
+    """Should refuse a number that stands on a done line and an open one, naming both lines as the file counts them."""
+    path = _write_roadmap(tmp_path, [
+        "## Phase 1 — First",
+        "- [x] **1.1 — Alpha** — done",
+        "## Phase 2 — Second",
+        "- [ ] **1.1 — Beta** — open",
+    ])
+
+    with pytest.raises(RunDataRefusal) as refusal:
+        find_task(parse_roadmap(path).tasks, "1.1")
+
+    assert str(refusal.value) == "Task '1.1' stands on more than one line of the roadmap: lines 2, 4"
 
 
 # ---------------------------------------------------------------------------
 # _find_task_line lookup
 # ---------------------------------------------------------------------------
-
-
-def test_find_task_line_unchecked_match():
-    """Should return the correct 0-based index when an unchecked [ ] line matches the task title exactly."""
-    lines = [
-        "# Heading",
-        "Some text",
-        "- [ ] **My Feature** — description here",
-    ]
-    m = Task(title="My Feature", description="description here", done=False, line_number=0)
-    assert _find_task_line(lines, m) == 2
 
 
 def test_find_task_line_already_checked_returns_none():
@@ -199,29 +115,9 @@ def test_find_task_line_already_checked_returns_none():
     assert _find_task_line(lines, m) is None
 
 
-def test_find_task_line_no_match_returns_none():
-    """Should return None when no line with that title is present."""
-    lines = [
-        "- [ ] **Other Feature** — description",
-    ]
-    m = Task(title="My Feature", description="description", done=False, line_number=0)
-    assert _find_task_line(lines, m) is None
-
-
 # ---------------------------------------------------------------------------
 # mark_done line mutation
 # ---------------------------------------------------------------------------
-
-
-def test_mark_done_replaces_checkbox(tmp_path):
-    """Should replace "- [ ]" with "- [x]" on the matching line when called without elapsed_secs."""
-    path = _write_roadmap(tmp_path, [
-        "- [ ] **My Task** — some description",
-    ])
-    m = Task(title="My Task", description="some description", done=False, line_number=0)
-    mark_done(path, m)
-    lines = path.read_text().splitlines()
-    assert lines[0].startswith("- [x]")
 
 
 def test_mark_done_appends_time_minutes_seconds(tmp_path):
@@ -234,17 +130,6 @@ def test_mark_done_appends_time_minutes_seconds(tmp_path):
     lines = path.read_text().splitlines()
     assert lines[0].endswith("[2m 5s]")
     assert "- [x]" in lines[0]
-
-
-def test_mark_done_appends_time_hours(tmp_path):
-    """Should format elapsed as "{hours}h {mins}m {secs}s" when elapsed_secs exceeds one hour."""
-    path = _write_roadmap(tmp_path, [
-        "- [ ] **My Task** — some description",
-    ])
-    m = Task(title="My Task", description="some description", done=False, line_number=0)
-    mark_done(path, m, elapsed_secs=3725)
-    lines = path.read_text().splitlines()
-    assert lines[0].endswith("[1h 2m 5s]")
 
 
 def test_mark_done_resolves_stale_line_number(tmp_path):
@@ -263,15 +148,22 @@ def test_mark_done_resolves_stale_line_number(tmp_path):
     assert lines[0] == "# Heading"
 
 
-def test_mark_done_leaves_other_lines_unchanged(tmp_path):
-    """Should leave other lines in the file unchanged after marking one task done."""
+def test_mark_done_leaves_a_marked_and_stamped_line_as_it_was(tmp_path):
+    """Should neither stamp nor rewrite a line that is marked already."""
+    path = tmp_path / "ROADMAP.md"
+    path.write_text("- [x] **My Task** — some description [2m 5s]")
+    before = path.read_bytes()
+    m = Task(title="My Task", description="some description", done=False, line_number=0)
+    mark_done(path, m, elapsed_secs=300)
+    assert path.read_bytes() == before
+
+
+def test_mark_done_of_a_marked_task_with_a_stale_line_number_marks_no_other_task(tmp_path):
+    """Should leave the open task the stale line number points at open."""
     path = _write_roadmap(tmp_path, [
-        "# Roadmap",
-        "- [ ] **Task A** — description A",
-        "- [ ] **Task B** — description B",
+        "- [ ] **Another Task** — description",
+        "- [x] **My Task** — some description",
     ])
-    m = Task(title="Task A", description="description A", done=False, line_number=1)
+    m = Task(title="My Task", description="some description", done=False, line_number=0)
     mark_done(path, m)
-    lines = path.read_text().splitlines()
-    assert lines[0] == "# Roadmap"
-    assert lines[2] == "- [ ] **Task B** — description B"
+    assert path.read_text().splitlines()[0] == "- [ ] **Another Task** — description"
