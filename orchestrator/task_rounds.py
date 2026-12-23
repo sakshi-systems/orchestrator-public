@@ -28,6 +28,7 @@ from .artifact_layout import (
 )
 from .errors import HaltError, RunDataRefusal
 from .layout import _artifact_subdir
+from .ports import TASK
 from .protocol import (
     _escalation_excerpt,
     _has_escalation,
@@ -38,11 +39,10 @@ from .protocol import (
 from .roadmap import Task, find_task, parse_roadmap
 from .run_data import TaskGroup, locate_task
 
-# The name a run holds the task's address under; also the outcome of the command
-# that took a task.
-TASK = "task"
 # The steps whose round a role step keeps.
 ROLE_KEPT_STEPS = (PLAN_STEP, PLAN_REVIEW_STEP, IMPLEMENT_STEP, REVIEW_STEP)
+# The way out for a run whose position stands inside a task with no record.
+_START_OVER = "Start the run with --from-start"
 
 
 def call_task(project_dir: Path, roadmap: str, named: Mapping[str, str], subject: str) -> Task:
@@ -68,22 +68,25 @@ def call_task(project_dir: Path, roadmap: str, named: Mapping[str, str], subject
 
 def require_scenario_engine(plan_path: Path) -> None:
     """Halt where the group's record names no engine: the task is the script
-    engine's."""
+    engine's. The halt names the way out of each case: the rollback to `start`
+    frees an unfinished task, and a done one, which that rollback refuses, is
+    left by a start with `--from-start`."""
     if "engine" not in _read_sessions(plan_path):
         raise HaltError(
             f"A task is held by the script engine\n{sidecar_path(plan_path)}\n"
-            "Roll the task back to `start` to free it."
+            "Roll the task back to `start` to free it.\n"
+            "Where the task is done, start the run with --from-start instead."
         )
 
 
 def task_group(project_dir: Path, roadmap: str, task: Task, subject: str) -> TaskGroup:
     """The group of a call's task, a finished one too. The commands working on
     a task's record all take it from here. A task with no group halts the run
-    naming the `subject` and the task's address, and a group whose record names
-    no engine halts it as the script engine's."""
+    naming the `subject`, the task's address and the start with `--from-start`,
+    and a group whose record names no engine halts it as the script engine's."""
     group = locate_task(project_dir, roadmap, task)
     if group is None:
-        raise HaltError(f"A command's task has no record\n{subject}\n{task.address}")
+        raise HaltError(f"A command's task has no record\n{subject}\n{task.address}\n{_START_OVER}")
     require_scenario_engine(group.plan_path)
     return group
 
@@ -99,7 +102,8 @@ def keep_round(
     rounds, and a round's number is its index there plus one, read from the
     record and never from the disk. A text from the place of the word's last
     round is that round again and replaces its file; any other place is a new
-    round. The plan is one file and one place, replaced by each text.
+    round. The plan's places are kept as any other word's, while its file is
+    one and each text replaces it.
 
     `seconds` is the time the call or the command that gave the text took. It is
     added, rounded to whole seconds, to the record's `elapsed` in the write that
@@ -115,9 +119,7 @@ def keep_round(
     elapsed = int(record.get("elapsed", "0")) + round(seconds)
     places = rounds.get(word, [])
     place = list(place)
-    if word == PLAN_STEP:
-        places = [place]
-    elif not places or places[-1] != place:
+    if not places or places[-1] != place:
         places = [*places, place]
     files = TASK_STEPS[word]
     directory = artifact_dir(project_dir, files.dirname, _artifact_subdir(roadmap))
@@ -161,9 +163,6 @@ class RoundKeeper:
         task = call_task(self._project_dir, self._roadmap, named, word)
         group = locate_task(self._project_dir, self._roadmap, task)
         if group is None:
-            raise HaltError(
-                f"A role's answer has no task record to be kept in\n{task.address}\n"
-                "Start the run with --from-start"
-            )
+            raise HaltError(f"A role's answer has no task record to be kept in\n{task.address}\n{_START_OVER}")
         require_scenario_engine(group.plan_path)
         return group

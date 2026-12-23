@@ -39,7 +39,12 @@ def test_a_failed_replace_keeps_the_previous_record_and_leaves_no_temporary(tmp_
     with pytest.raises(OSError, match="the replace failed"):
         record.write(("1-y",), {}, {})
 
-    assert json.loads(record.path.read_text(encoding="utf-8")) == {"position": ["0-x"], "deposits": {}, "values": {}}
+    assert json.loads(record.path.read_text(encoding="utf-8")) == {
+        "position": ["0-x"],
+        "deposits": {},
+        "values": {},
+        "held": {"0-x": {"deposits": {}, "values": {}}},
+    }
     assert os.listdir(record.path.parent) == [record.path.name]
 
 
@@ -116,6 +121,7 @@ def test_a_write_of_the_position_keeps_the_sessions_and_an_unknown_key(tmp_path)
         "position": ["1-y"],
         "deposits": {"verdict": ["0-x"]},
         "values": {"task": "1.1"},
+        "held": {"1-y": {"deposits": {"verdict": ["0-x"]}, "values": {"task": "1.1"}}},
         "sessions": {"": {"implementer": _entry(session)}},
         "unknown": [1],
     }
@@ -207,7 +213,57 @@ def test_the_first_session_of_an_absent_file_creates_it_with_the_sessions_alone(
 
     record.write(["1-y"], {}, {})
 
-    assert _held(record) == {"position": ["1-y"], "deposits": {}, "values": {}, "sessions": sessions}
+    assert _held(record) == {
+        "position": ["1-y"],
+        "deposits": {},
+        "values": {},
+        "held": {"1-y": {"deposits": {}, "values": {}}},
+        "sessions": sessions,
+    }
+
+
+def test_each_place_written_keeps_the_deposits_and_values_of_its_own_write(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    nested = ("1-cycle", "1", "0-a")
+
+    record.write(("0-x",), {"verdict": ("0-w",)}, {"task": "1.1"})
+    record.write(nested, {"verdict": ("0-x",), "task": ("0-x",)}, {"task": "1.2"})
+
+    assert _held(record)["held"] == {
+        "0-x": {"deposits": {"verdict": ["0-w"]}, "values": {"task": "1.1"}},
+        "1-cycle/1/0-a": {"deposits": {"verdict": ["0-x"], "task": ["0-x"]}, "values": {"task": "1.2"}},
+    }
+
+
+def test_a_write_of_a_place_again_replaces_its_entry_whole(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    record.write(("0-x",), {"verdict": ("0-w",), "task": ("0-w",)}, {"task": "1.1"})
+
+    record.write(("0-x",), {"plan": ("0-v",)}, {"phase": "7"})
+
+    assert _held(record)["held"] == {"0-x": {"deposits": {"plan": ["0-v"]}, "values": {"phase": "7"}}}
+
+
+def test_keeping_and_removing_a_session_keeps_what_each_place_held(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    record.write(("0-x",), {"verdict": ("0-w",)}, {"task": "1.1"})
+    record.write(("1-y",), {}, {})
+    held = _held(record)["held"]
+
+    record.keep_session((), "implementer", RoleSession("id-1", "claude", ("1-y",)))
+
+    assert _held(record)["held"] == held
+
+    record.remove_session((), "implementer")
+
+    assert _held(record)["held"] == held
+
+
+def test_a_record_with_no_held_and_no_place_for_a_printed_name_reads_as_laid(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    _lay(record, {"position": ["1-y"], "deposits": {"verdict": ["0-x"]}, "values": {"task": "1.1"}})
+
+    assert record.read() == (["1-y"], {"verdict": ["0-x"]}, {"task": "1.1"})
 
 
 _SESSION = {"identity": "id-1", "player": "claude", "turn": ["0-x"]}
@@ -256,3 +312,276 @@ def test_sessions_of_another_form_halt_every_act_and_leave_the_file(tmp_path, se
             act()
         assert str(record.path) in str(halted.value)
         assert record.path.read_bytes() == laid
+
+
+_HELD_ENTRY = {"deposits": {"verdict": ["0-x"]}, "values": {"task": "1.1"}}
+
+
+def _of_one_place(entry):
+    return {"0-x": entry}
+
+
+@pytest.mark.parametrize("held", [
+    None,
+    [],
+    "",
+    _of_one_place([]),
+    _of_one_place(None),
+    _of_one_place({"values": {}}),
+    _of_one_place({"deposits": {}}),
+    _of_one_place({**_HELD_ENTRY, "extra": "x"}),
+    _of_one_place({**_HELD_ENTRY, "deposits": []}),
+    _of_one_place({**_HELD_ENTRY, "deposits": {"verdict": "0-x"}}),
+    _of_one_place({**_HELD_ENTRY, "deposits": {"verdict": ["0-x", 1]}}),
+    _of_one_place({**_HELD_ENTRY, "values": []}),
+    _of_one_place({**_HELD_ENTRY, "values": {"task": 1}}),
+])
+def test_a_held_of_another_form_halts_every_act_and_leaves_the_file(tmp_path, held):
+    record = RunRecord(tmp_path, "s", ())
+    _lay(record, {"position": ["0-x"], "held": held})
+    laid = record.path.read_bytes()
+    session = RoleSession("id-2", "claude", ("0-x",))
+    acts = (
+        record.read,
+        lambda: record.session((), "implementer"),
+        lambda: record.keep_session((), "implementer", session),
+        lambda: record.remove_session((), "implementer"),
+        lambda: record.write(["1-y"], {}, {}),
+    )
+
+    for act in acts:
+        with pytest.raises(HaltError) as halted:
+            act()
+        assert str(record.path) in str(halted.value)
+        assert record.path.read_bytes() == laid
+
+
+def test_a_target_is_set_beside_every_other_key_and_kept_by_every_other_write(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    _lay(record, {"unknown": [1]})
+    record.write(("0-x",), {"verdict": ("0-x",)}, {"task": "1.1"})
+    session = RoleSession("id-1", "claude", ("0-x",))
+    record.keep_session((), "implementer", session)
+    before = _held(record)
+
+    record.set_target(("0-x",))
+
+    assert _held(record) == {**before, "target": ["0-x"]}
+    assert record.standing_target() == ["0-x"]
+
+    record.write(("1-y",), {}, {})
+
+    assert record.standing_target() == ["0-x"]
+
+    record.keep_session((), "code-reviewer", session)
+
+    assert record.standing_target() == ["0-x"]
+
+    record.remove_session((), "implementer")
+
+    assert record.standing_target() == ["0-x"]
+
+
+def test_a_record_with_no_target_gives_none(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+
+    assert record.standing_target() is None
+    assert not record.path.exists()
+
+    record.write(("0-x",), {}, {})
+
+    assert record.standing_target() is None
+
+
+@pytest.mark.parametrize("target", [None, "0-x", {}, ["0-x", 1]])
+def test_a_target_of_another_form_halts_every_act_and_leaves_the_file(tmp_path, target):
+    record = RunRecord(tmp_path, "s", ())
+    _lay(record, {"position": ["0-x"], "target": target})
+    laid = record.path.read_bytes()
+    session = RoleSession("id-2", "claude", ("0-x",))
+    acts = (
+        record.read,
+        lambda: record.session((), "implementer"),
+        lambda: record.keep_session((), "implementer", session),
+        lambda: record.remove_session((), "implementer"),
+        lambda: record.write(["1-y"], {}, {}),
+        record.standing_target,
+        lambda: record.set_target(["1-y"]),
+        record.take_target,
+        lambda: record.remove_calls_from(["0-x"]),
+    )
+
+    for act in acts:
+        with pytest.raises(HaltError) as halted:
+            act()
+        assert str(record.path) in str(halted.value)
+        assert record.path.read_bytes() == laid
+
+
+_MESSAGE_IDS = ("0" * 32, "1" * 32)
+
+
+def _lay_call(record, place):
+    """Lay the files of one call at `place`, the exchange files of two ids and
+    the step's deposit, and return their paths."""
+    paths = [
+        path
+        for message_id in _MESSAGE_IDS
+        for path in exchange.exchange_paths(record.calls, "/".join(place), message_id)
+    ]
+    paths.append(record.deposit_path(place))
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    return paths
+
+
+def _standing(files):
+    return [path.exists() for path in files]
+
+
+def test_a_removal_from_a_place_takes_the_calls_at_and_after_it_and_keeps_the_record(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    earlier = [("0-a",), ("1-cycle", "2", "0-a")]
+    taken = [("1-cycle", "2", "1-b"), ("1-cycle", "10", "0-a"), ("2-z",)]
+    spared = ("1-cycle", "10", "1-b")
+    files = {}
+    for place in (*earlier, *taken, spared):
+        record.write(place, {}, {})
+        files[place] = _lay_call(record, place)
+    laid = record.path.read_bytes()
+
+    record.remove_calls_from(("1-cycle", "2", "1-b"), spare=spared)
+
+    for place in taken:
+        assert not any(_standing(files[place])), place
+    for place in (*earlier, spared):
+        assert all(_standing(files[place])), place
+    assert record.path.read_bytes() == laid
+
+
+_EARLIER = ("0-cycle", "2", "0-a")
+_TARGET = ("0-cycle", "2", "1-b")
+_LATER = (("0-cycle", "10", "0-a"), ("1-z",))
+
+
+def _laid_for_a_take(tmp_path):
+    """A record with a target between an earlier place and two later ones, the
+    files of each place's call, and what the take leaves in the record."""
+    record = RunRecord(tmp_path, "s", ())
+    _lay(record, {"unknown": [1]})
+    at_target = {"deposits": {"task": list(_EARLIER)}, "values": {"task": "1.1"}}
+    record.write(_EARLIER, {}, {})
+    record.write(_TARGET, at_target["deposits"], at_target["values"])
+    for place in _LATER:
+        record.write(place, {"task": _EARLIER, "verdict": _TARGET}, {"task": "1.2", "note": "x"})
+    record.set_target(_TARGET)
+    files = {place: _lay_call(record, place) for place in (_EARLIER, _TARGET, *_LATER)}
+    taken = {
+        "position": list(_TARGET),
+        **at_target,
+        "held": {
+            "/".join(_EARLIER): {"deposits": {}, "values": {}},
+            "/".join(_TARGET): at_target,
+        },
+        "unknown": [1],
+    }
+    return record, files, taken
+
+
+def _assert_calls_taken(files):
+    assert all(_standing(files[_EARLIER]))
+    for place in (_TARGET, *_LATER):
+        assert not any(_standing(files[place])), place
+
+
+def test_a_take_makes_the_target_the_position_with_what_its_step_was_first_handed(tmp_path):
+    record, files, taken = _laid_for_a_take(tmp_path)
+
+    record.take_target()
+
+    assert _held(record) == taken
+    assert record.standing_target() is None
+    _assert_calls_taken(files)
+
+
+def test_a_take_stopped_before_the_replacement_ends_the_same_when_repeated(tmp_path, monkeypatch):
+    record, files, taken = _laid_for_a_take(tmp_path)
+    laid = record.path.read_bytes()
+    real = exchange.os.replace
+
+    def refuse(source, destination):
+        raise OSError("the replace failed")
+
+    monkeypatch.setattr(exchange.os, "replace", refuse)
+    with pytest.raises(OSError, match="the replace failed"):
+        record.take_target()
+
+    assert record.path.read_bytes() == laid
+    _assert_calls_taken(files)
+
+    monkeypatch.setattr(exchange.os, "replace", real)
+    record.take_target()
+
+    assert _held(record) == taken
+    _assert_calls_taken(files)
+
+
+def test_a_take_drops_the_sessions_whose_last_turn_is_at_or_after_the_target(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    target = ("1-call", "1-b")
+    record.write(("1-call", "0-a"), {}, {})
+    record.write(target, {}, {})
+    before = RoleSession("id-before", "claude", ("0-a",))
+    within = RoleSession("id-within", "claude", ("1-call", "0-a"))
+    record.keep_session((), "planner", before)
+    record.keep_session((), "implementer", RoleSession("id-at", "claude", target))
+    record.keep_session(("1-call",), "implementer", within)
+    # The call's place stands before the target and the role's turn after it.
+    record.keep_session(("1-call",), "code-reviewer", RoleSession("id-after", "claude", ("1-call", "2-c")))
+    record.keep_session(("1-call", "2-c"), "implementer", RoleSession("id-under", "claude", ("1-call", "2-c", "0-x")))
+    record.set_target(target)
+
+    record.take_target()
+
+    assert _held(record)["sessions"] == {
+        "": {"planner": _entry(before)},
+        "1-call": {"implementer": _entry(within)},
+    }
+
+
+def test_a_take_of_a_target_with_no_entry_halts_naming_both_and_removes_nothing(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+    files = []
+    for place in (("0-a",), ("6-z",)):
+        record.write(place, {}, {})
+        files.extend(_lay_call(record, place))
+    record.set_target(("5-cycle", "1", "0-a"))
+    laid = record.path.read_bytes()
+
+    with pytest.raises(HaltError) as halted:
+        record.take_target()
+
+    assert str(record.path) in str(halted.value)
+    assert "5-cycle/1/0-a" in str(halted.value)
+    assert record.path.read_bytes() == laid
+    assert all(_standing(files))
+
+
+def test_a_take_with_no_target_recorded_changes_nothing(tmp_path):
+    record = RunRecord(tmp_path, "s", ())
+
+    record.take_target()
+
+    assert not record.path.exists()
+
+    files = []
+    for place in (("0-a",), ("1-b",)):
+        record.write(place, {}, {})
+        files.extend(_lay_call(record, place))
+    laid = record.path.read_bytes()
+
+    record.take_target()
+
+    assert record.path.read_bytes() == laid
+    assert all(_standing(files))

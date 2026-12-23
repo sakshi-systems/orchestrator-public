@@ -149,7 +149,7 @@ def _task_of(project: Path, address: str):
 
 def _positions(project: Path, address: str = "1.1", relpath: str = "ROADMAP.md") -> list[str]:
     task = _task_of(project, address)
-    return run_data.positions_of(project, relpath, task, run_data.locate_task(project, relpath, task))
+    return run_data.positions_of(project, relpath, "ROADMAP", task, run_data.locate_task(project, relpath, task))
 
 
 def _factory_files(project: Path) -> set[str]:
@@ -227,8 +227,9 @@ def test_a_record_that_shows_no_implementation_lists_no_verify_whatever_the_tree
 
 
 def test_a_record_that_names_the_scenario_engine_lists_start_alone(tmp_path):
-    """The positions past `start` are the script engine's: the plan and the
-    implementer's answer that stand beside the record add none."""
+    """Where no run's record holds the task, `start` is listed alone: the script
+    engine's positions are not read from a scenario engine's record, so the plan
+    and the implementer's answer that stand beside it add none."""
     project = _project(tmp_path, record={"bases": ["the-commit-the-task-began-on"], "engine": "scenario"})
     assert _positions(project) == ["start"]
 

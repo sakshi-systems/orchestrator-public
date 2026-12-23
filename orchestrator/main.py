@@ -39,7 +39,8 @@ from .layout import (
 )
 from .notify import Outcome, report
 from .pipeline import IMPLEMENT_MODE, TEST_MODE, _run_dynamic_loop, process_task
-from .ports import DONE, AgentBackendProtocol, RoleSessionsProtocol, StepKindProtocol
+from .places import segment_value
+from .ports import DONE, TASK, AgentBackendProtocol, RoleSessionsProtocol, StepKindProtocol
 from .protocol import _escalation_excerpt
 from .role_step import ROLE_OUTCOMES, ROLE_PLACEHOLDERS, RoleStep
 from .roles import AgentRole
@@ -625,7 +626,8 @@ def _check_run(
 
 
 def _print_run_lines(loaded: _LoadedRun, texts: Mapping[str, ResolvedText], settings: ScenarioSettings) -> None:
-    """Print the run's cycle bounds, templates and texts, each once."""
+    """Print the run's cycle bounds, templates and texts, each once, and the team
+    of each scenario that holds a step a head plays."""
     for bound in dict.fromkeys(
         bound for called in loaded.scenarios for _, bound in _cycle_bounds(called.scenario)
     ):
@@ -634,6 +636,10 @@ def _print_run_lines(loaded: _LoadedRun, texts: Mapping[str, ResolvedText], sett
         print(f"Template {name!r}: {template}")
     for name, resolved_text in texts.items():
         print(f"Text {name!r}: {resolved_text.path}")
+    for called in loaded.scenarios:
+        if any(settings.roles[step.value]["runtime"] == "head" for _, step in _role_steps(called.scenario)):
+            team = ", ".join(settings.teams.get(called.name, [])) or "alone"
+            print(f"Team of {called.name!r}: {team}")
 
 
 def _scenario_loop(
@@ -700,33 +706,40 @@ def _scenario_loop(
         }
     if from_start:
         record.remove()
-    # A kept record says where the run goes on. One that cannot be trusted halts
-    # before any step and stays as it is.
+    # A recorded rollback target is taken first, whatever position the record
+    # holds, so the position resolved below is the target's.
+    record.take_target()
+    # A kept record says where the run goes on. A position no step holds, the
+    # kept one or that of a rollback target taken inside the run, halts, naming
+    # the record, which stays as it is.
     kept = record.read()
-    if kept is None:
-        start = top_of(loaded.scenario)
-    else:
-        position, deposits, values = kept
-        try:
+    try:
+        if kept is None:
+            start = top_of(loaded.scenario)
+        else:
+            position, deposits, values = kept
             start = resolve_position(loaded.scenario, position)._replace(deposits=deposits, values=values)
-        except PositionMiss as miss:
-            raise HaltError(
-                "The run's record names a step the scenario file no longer holds\n"
-                f"{record.path}\n{miss}"
-            ) from None
-    # The returned end tells a run that spent a cycle's bound, an escalated run
-    # and a stopped run from a finished one: a stop requested during the last
-    # step leaves a finished run.
-    end = run_scenario(
-        loaded.scenario, kinds_by_call[RunCall(name, tuple(loaded.arguments.items()))], record, start,
-        lambda: state.stop_requested, settings.bounds, loaded.arguments, kinds_by_call,
-    )
+        # The returned end tells a run that spent a cycle's bound, an escalated
+        # run and a stopped run from a finished one: a stop requested during the
+        # last step leaves a finished run.
+        end = run_scenario(
+            loaded.scenario, kinds_by_call[RunCall(name, tuple(loaded.arguments.items()))], record, start,
+            lambda: state.stop_requested, settings.bounds, loaded.arguments, kinds_by_call,
+        )
+    except PositionMiss as miss:
+        raise HaltError(
+            "The run's record names a step the scenario file no longer holds\n"
+            f"{record.path}\n{miss}"
+        ) from None
     if end is ScenarioEnd.EXHAUSTED:
         # The call of the step the position stands at is removed, so a restart
         # asks its head anew instead of reading the answer that stands.
-        position, _, _ = record.read()
-        remove_call(record.calls, "/".join(position))
-        raise PipelineStopError(f"A cycle spent its bound\n{name}\n{record.path}")
+        position, _, values = record.read()
+        place = "/".join(position)
+        remove_call(record.calls, place)
+        raise PipelineStopError(
+            f"A cycle spent its bound\n{name}, task {values.get(TASK) or 'none'}, at {place}\n{record.path}"
+        )
     if end is ScenarioEnd.ESCALATED:
         position, _, _ = record.read()
         place = "/".join(position)
@@ -737,7 +750,7 @@ def _scenario_loop(
         # again.
         remove_call(record.calls, place)
         deposit.unlink(missing_ok=True)
-        role = position[-1].split("-", 1)[1]
+        role = segment_value(position[-1])
         raise EscalationError(f"{role} ({place}): {excerpt}")
     if end is ScenarioEnd.STOPPED:
         print("\n>>> Stop requested — halting.")

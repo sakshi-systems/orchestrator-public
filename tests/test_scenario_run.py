@@ -27,16 +27,33 @@ _CALLS = Path("/calls")
 
 
 class LoggingRecord:
-    """A run record that logs its calls into a list the steps may share, and
-    keeps a copy of the names and of the printed values each write carried."""
+    """A run record that logs its writes, takes and removal into a list the steps
+    may share, keeps a copy of the names and of the printed values each write
+    carried, and holds the rollback target a test scripts with `set_target`."""
 
     def __init__(self, events: list | None = None) -> None:
         self.events = [] if events is None else events
         self.written: list[dict] = []
         self.written_values: list[dict] = []
+        self._target: tuple[list[str], dict, dict] | None = None
+        self._taken: tuple[list[str], dict, dict] | None = None
 
-    def read(self) -> None:
-        return None
+    def read(self) -> tuple[list[str], dict, dict] | None:
+        return self._taken
+
+    def set_target(self, place, deposits=None, values=None) -> None:
+        """Record `place` as the rollback target, a take of which leaves
+        `deposits` and `values` to be read."""
+        self._target = (list(place), dict(deposits or {}), dict(values or {}))
+
+    def standing_target(self) -> list[str] | None:
+        return None if self._target is None else list(self._target[0])
+
+    def take_target(self) -> None:
+        if self._target is None:
+            return
+        self.events.append(("take",))
+        self._taken, self._target = self._target, None
 
     def write(self, position, deposits, values) -> None:
         self.events.append(("write", tuple(position)))
@@ -311,6 +328,7 @@ def test_a_printed_value_is_empty_until_printed_then_reaches_the_next_step_and_t
     run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
 
     assert named == ["", "1.1", "1.2"]
+    assert record.written == [{}, {"task": ("0-take",)}, {"task": ("1-take-again",)}]
     assert record.written_values == [{}, {"task": "1.1"}, {"task": "1.2"}]
 
 
@@ -636,7 +654,7 @@ def test_the_move_into_a_branch_carries_what_the_answered_step_left():
 
     run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
 
-    assert record.written[1] == {"first": ("0-x",)}
+    assert record.written[1] == {"first": ("0-x",), "task": ("0-x",)}
     assert record.written_values[1] == {"task": "1.1"}
     assert named == [{"first": str(record.deposit_path(("0-x",))), "task": "1.1"}]
 
@@ -806,7 +824,7 @@ def test_a_call_from_a_branch_reads_nothing_of_an_earlier_one():
         ("step", "make"),
         ("remove",),
     ]
-    assert record.written == [{}, {}, {"plan": ("0-c", "1-make")}, {}, {}]
+    assert record.written == [{}, {}, {"plan": ("0-c", "1-make"), "task": ("0-c", "1-make")}, {}, {}]
     assert record.written_values == [{}, {}, {"task": "1.1"}, {}, {}]
     assert [named for value, named in seen if value == "look"] == [{"plan": "", "task": ""}] * 2
 
@@ -828,7 +846,8 @@ def test_what_an_earlier_call_left_reaches_a_later_one_that_does_not_fill_it():
         ("step", "build"),
         ("remove",),
     ]
-    assert record.written == [{}, {"plan": ("0-planning", "0-make")}]
+    made = ("0-planning", "0-make")
+    assert record.written == [{}, {"plan": made, "task": made}]
     assert record.written_values == [{}, {"task": "1.1"}]
     assert seen[-1] == ("build", {"plan": _path("0-planning", "0-make"), "task": "1.1"})
 
@@ -890,7 +909,8 @@ def test_a_callee_sees_what_its_caller_holds_and_the_last_left_wins():
     assert named["after"] == {
         "spec": _path("0-own"), "plan": _path("2-sub", "1-again"), "phase": "7", "task": "1.2",
     }
-    assert record.written[-1] == {"spec": ("0-own",), "plan": ("2-sub", "1-again")}
+    again = ("2-sub", "1-again")
+    assert record.written[-1] == {"spec": ("0-own",), "phase": ("0-own",), "plan": again, "task": again}
 
 
 _USING = Scenario(steps=(Step("a", "make", name="plan", prints=("task",)), Step("a", "use")))
@@ -1062,7 +1082,7 @@ def test_a_climb_nothing_answers_ends_the_run_and_keeps_the_record(outcome):
     assert events == [("write", asked_at), ("step", "ask")]
 
 
-@pytest.mark.parametrize(("scenario", "events"), [
+@pytest.mark.parametrize(("scenario", "events", "deposits"), [
     (
         Scenario(steps=(
             Step("a", "own", name="plan", prints=("task",)),
@@ -1070,6 +1090,7 @@ def test_a_climb_nothing_answers_ends_the_run_and_keeps_the_record(outcome):
             Step("a", "after"),
         )),
         [("write", ("0-own",)), ("step", "own"), ("write", ("1-sub", "0-make"))],
+        {},
     ),
     (
         Scenario(steps=(
@@ -1077,9 +1098,10 @@ def test_a_climb_nothing_answers_ends_the_run_and_keeps_the_record(outcome):
             Step("a", "after"),
         )),
         [("write", ("0-sub", "0-own")), ("step", "own"), ("write", ("0-sub", "1-second"))],
+        {"task": ("0-sub", "0-own")},
     ),
 ], ids=["after-the-move-into-a-call", "inside-a-call"])
-def test_a_stop_around_a_call_ends_the_whole_run(scenario, events):
+def test_a_stop_around_a_call_ends_the_whole_run(scenario, events, deposits):
     logged: list = []
     stop: list[bool] = []
     record = LoggingRecord(logged)
@@ -1093,7 +1115,7 @@ def test_a_stop_around_a_call_ends_the_whole_run(scenario, events):
 
     assert end is ScenarioEnd.STOPPED
     assert logged == events
-    assert record.written[-1] == {}
+    assert record.written[-1] == deposits
 
 
 _CALLEE = Scenario(steps=(Step("a", "s"), Cycle("ok", (Step("a", "m"),))))
@@ -1233,3 +1255,235 @@ def test_a_restart_inside_a_call_hands_the_place_the_first_run_did():
 
     assert first == [("in", ("0-c",)), ("member", ("0-c",))]
     assert again == [("member", ("0-c",))]
+
+
+def _targeting(record: LoggingRecord, step, value: str, place, deposits=None, values=None):
+    """A step callable running `step` that records `place` as the rollback target
+    during the first run of the step whose value is `value`."""
+    recorded: list[bool] = []
+
+    def run(call):
+        if call.value == value and not recorded:
+            recorded.append(True)
+            record.set_target(place, deposits, values)
+        return step(call)
+
+    return run
+
+
+def test_a_target_recorded_in_an_answering_branch_waits_for_the_steps_left_in_it():
+    events: list = []
+    record = LoggingRecord(events)
+    rescue = Scenario(steps=(Step("a", "head"), Step("a", "commit")))
+    scenario = Scenario(steps=(
+        Step("a", "work"),
+        Cycle("stop", (_answered("x", _call_step("rescue", rescue)),)),
+    ))
+    step = _targeting(record, _logged(events, {"x": ["yes", "stop"]}), "head", ("0-work",))
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-work",)),
+        ("step", "work"),
+        ("write", ("1-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("write", ("1-cycle", "1", "0-x", "yes", "0-rescue", "0-head")),
+        ("step", "head"),
+        ("write", ("1-cycle", "1", "0-x", "yes", "0-rescue", "1-commit")),
+        ("step", "commit"),
+        ("write", ("1-cycle", "2", "0-x")),
+        ("take",),
+        ("write", ("0-work",)),
+        ("step", "work"),
+        ("write", ("1-cycle", "1", "0-x")),
+        ("step", "x"),
+        ("remove",),
+    ]
+
+
+def test_a_target_inside_the_branch_is_taken_at_the_next_move():
+    events: list = []
+    record = LoggingRecord(events)
+    scenario = Scenario(steps=(_answered("x", Step("a", "p"), Step("a", "q"), Step("a", "r")),))
+    at_p = ("0-x", "yes", "0-p")
+    at_q = ("0-x", "yes", "1-q")
+    at_r = ("0-x", "yes", "2-r")
+    step = _targeting(record, _logged(events, {"x": ["yes"]}), "q", at_p)
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", at_p),
+        ("step", "p"),
+        ("write", at_q),
+        ("step", "q"),
+        ("write", at_r),
+        ("take",),
+        ("write", at_p),
+        ("step", "p"),
+        ("write", at_q),
+        ("step", "q"),
+        ("write", at_r),
+        ("step", "r"),
+        ("remove",),
+    ]
+
+
+def test_a_target_recorded_by_a_step_in_no_branch_is_taken_at_the_next_move():
+    events: list = []
+    record = LoggingRecord(events)
+    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y"), Step("a", "z")))
+    step = _targeting(record, _logged(events), "y", ("0-x",))
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("1-y",)),
+        ("step", "y"),
+        ("write", ("2-z",)),
+        ("take",),
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("1-y",)),
+        ("step", "y"),
+        ("write", ("2-z",)),
+        ("step", "z"),
+        ("remove",),
+    ]
+
+
+def test_a_target_standing_at_the_tops_end_is_taken_before_the_record_goes():
+    events: list = []
+    record = LoggingRecord(events)
+    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y")))
+    step = _targeting(record, _logged(events), "y", ("0-x",))
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("1-y",)),
+        ("step", "y"),
+        ("take",),
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("1-y",)),
+        ("step", "y"),
+        ("remove",),
+    ]
+
+
+def test_a_climbing_end_takes_no_target_and_leaves_it_standing():
+    events: list = []
+    record = LoggingRecord(events)
+    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y")))
+    step = _targeting(record, _logged(events, {"y": ["ESCALATION"]}), "y", ("0-x",))
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.ESCALATED
+    assert events == [("write", ("0-x",)), ("step", "x"), ("write", ("1-y",)), ("step", "y")]
+    assert record.standing_target() == ["0-x"]
+
+
+@pytest.mark.parametrize(("steps", "moved"), [
+    ((Step("a", "x"), Step("a", "y"), Step("a", "z")), [("write", ("2-z",))]),
+    ((Step("a", "x"), Step("a", "y")), []),
+], ids=["at-a-move", "at-the-tops-end"])
+def test_a_stop_is_asked_after_a_take_and_ends_the_run_there(steps, moved):
+    events: list = []
+    record = LoggingRecord(events)
+    stop: list[bool] = []
+    scenario = Scenario(steps=steps)
+    targeted = _targeting(record, _logged(events), "y", ("0-x",))
+
+    def step(call):
+        if call.value == "y":
+            stop.append(True)
+        return targeted(call)
+
+    def stop_requested() -> bool:
+        events.append(("asked",))
+        return bool(stop)
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), stop_requested)
+
+    assert end is ScenarioEnd.STOPPED
+    assert events == [
+        ("write", ("0-x",)),
+        ("step", "x"),
+        ("write", ("1-y",)),
+        ("asked",),
+        ("step", "y"),
+        *moved,
+        ("take",),
+        ("asked",),
+    ]
+
+
+def test_the_run_goes_on_with_the_names_and_values_the_record_holds_after_a_take():
+    events: list = []
+    seen: list = []
+    record = LoggingRecord(events)
+    scenario = Scenario(steps=(
+        Step("a", "make", name="plan", prints=("task",)),
+        Step("a", "use"),
+        Step("a", "y"),
+        Step("a", "z"),
+    ))
+    deposits = {"plan": ("0-earlier",)}
+    values = {"task": "0.9"}
+    step = _targeting(
+        record, _scripted(events, seen, {"make": [_MADE]}), "y", ("1-use",), deposits, values,
+    )
+
+    end = run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert events == [
+        ("write", ("0-make",)),
+        ("step", "make"),
+        ("write", ("1-use",)),
+        ("step", "use"),
+        ("write", ("2-y",)),
+        ("step", "y"),
+        ("write", ("3-z",)),
+        ("take",),
+        ("write", ("1-use",)),
+        ("step", "use"),
+        ("write", ("2-y",)),
+        ("step", "y"),
+        ("write", ("3-z",)),
+        ("step", "z"),
+        ("remove",),
+    ]
+    assert record.written_values[3] == {"task": "1.1"}
+    assert record.written[4:6] == [deposits] * 2
+    assert record.written_values[4:6] == [values] * 2
+    assert [named for value, named in seen if value == "use"] == [
+        {"plan": _path("0-make"), "task": "1.1"},
+        {"plan": _path("0-earlier"), "task": "0.9"},
+    ]
+
+
+def test_a_taken_target_no_step_holds_is_missed():
+    events: list = []
+    record = LoggingRecord(events)
+    scenario = Scenario(steps=(Step("a", "x"), Step("a", "y"), Step("a", "z")))
+    step = _targeting(record, _logged(events), "y", ("5-gone",))
+
+    with pytest.raises(PositionMiss) as missed:
+        run_scenario(scenario, {"a": step}, record, top_of(scenario), lambda: False)
+
+    assert str(missed.value) == "5-gone"
+    assert events[-2:] == [("write", ("2-z",)), ("take",)]

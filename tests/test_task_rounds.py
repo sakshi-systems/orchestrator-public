@@ -11,7 +11,7 @@ from orchestrator import task_rounds
 from orchestrator.errors import HaltError
 from orchestrator.roadmap import parse_roadmap
 from orchestrator.run_data import locate_task
-from orchestrator.task_rounds import RoundKeeper, keep_round
+from orchestrator.task_rounds import RoundKeeper, keep_round, task_group
 
 NAMED = {"task": "1.2"}
 BASES = ["0" * 40]
@@ -110,16 +110,22 @@ def test_the_number_comes_from_the_record_and_not_from_the_disk(tmp_path):
     assert _reviews(project) == {f"{stem}-review-1.md": "first\n", f"{stem}-review-7.md": "stray\n"}
 
 
-def test_the_plan_is_one_file_and_one_place_replaced_by_each_answer(tmp_path):
+def test_the_plan_keeps_every_place_and_its_file_stays_one(tmp_path):
     project, stem = _project(tmp_path)
+    plans = project / ".ai-factory" / "plans"
 
     _keep(project, FIRST, "first plan\n", word="plan")
     _keep(project, SECOND, "second plan\n", word="plan")
 
-    plans = project / ".ai-factory" / "plans"
     assert sorted(path.name for path in plans.glob("*")) == [f"{stem}.json", f"{stem}.md"]
     assert (plans / f"{stem}.md").read_text(encoding="utf-8") == "second plan\n"
-    assert _record(project, stem)["rounds"] == {"plan": [SECOND]}
+    assert _record(project, stem)["rounds"] == {"plan": [FIRST, SECOND]}
+
+    _keep(project, SECOND, "second plan, again\n", word="plan")
+
+    assert sorted(path.name for path in plans.glob("*")) == [f"{stem}.json", f"{stem}.md"]
+    assert (plans / f"{stem}.md").read_text(encoding="utf-8") == "second plan, again\n"
+    assert _record(project, stem)["rounds"] == {"plan": [FIRST, SECOND]}
 
 
 def test_the_file_holds_the_answer_and_the_rest_of_the_record_stays(tmp_path):
@@ -214,10 +220,28 @@ def test_check_with_no_record_halts_naming_the_task(tmp_path):
     ]
 
 
+def test_a_command_s_task_with_no_record_halts_naming_the_way_out(tmp_path):
+    project, stem = _project(tmp_path)
+    (project / ".ai-factory" / "plans" / f"{stem}.json").unlink()
+    [task] = parse_roadmap(project / ".ai-factory" / "ROADMAP.md").tasks
+
+    with pytest.raises(HaltError) as halt:
+        task_group(project, "ROADMAP.md", task, "share-state")
+
+    assert str(halt.value).splitlines() == [
+        "A command's task has no record", "share-state", "1.2", "Start the run with --from-start",
+    ]
+
+
 def test_check_at_a_record_with_no_engine_halts_as_the_script_engine_s(tmp_path):
-    project, _ = _project(tmp_path, {"bases": BASES})
+    project, stem = _project(tmp_path, {"bases": BASES})
 
     with pytest.raises(HaltError) as halt:
         _keeper(project).check(NAMED, "review")
 
-    assert str(halt.value).splitlines()[0] == "A task is held by the script engine"
+    assert str(halt.value).splitlines() == [
+        "A task is held by the script engine",
+        str(project / ".ai-factory" / "plans" / f"{stem}.json"),
+        "Roll the task back to `start` to free it.",
+        "Where the task is done, start the run with --from-start instead.",
+    ]

@@ -1,0 +1,6 @@
+# rescue: a task stopped; its rounds were spent, or a role escalated
+arguments: [roadmap]
+steps:
+  - role: builder                       # comes with the rescue's team from the settings
+    template: rescue.md
+  - command: commit                     # commits the repair in the project's memory before the next pass

@@ -12,9 +12,8 @@ from typing import NamedTuple
 
 from .common_settings import CommonSettings
 from .notify import Outcome, report
-from .ports import DONE, StepCall, StepResult
+from .ports import DONE, TASK, StepCall, StepResult
 from .runtime import _run_summary
-from .task_rounds import TASK
 
 
 class AlertKind(NamedTuple):

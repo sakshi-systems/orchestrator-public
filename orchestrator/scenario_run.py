@@ -45,16 +45,26 @@ run, with no move written, no stop asked and the record kept.
 The module knows a step only by the outcome and the printed values it returns,
 and knows nothing of what a step does or what a value means. The engine alone
 keeps the names and the values, one set for every scenario of the run: once a
-step returns, its place is held under its name, where it carries one, and each
-value it printed under the value's name, the last printed winning; a step that
-raises sets nothing. It writes the run's position, those names and those values,
-in one replacement, through the record the caller hands, once at each boundary
-between steps, and removes the record at a normal end: a step that raises ends
-the run with its exception and leaves the record. At each boundary between
-steps, once the position has moved, it asks the callable the caller hands
-whether a stop is requested, and where one is the whole run ends there, from any
-depth, and leaves the record. Which of the four ways the run ended is returned
-as a `ScenarioEnd`. The behaviour is
+step returns, its place is held under its name, where it carries one, and under
+the name of each value it printed, and each such value under its name, the last
+printed winning; a step that raises sets nothing. It writes the run's position,
+those names and those values, in one replacement, through the record the caller
+hands, once at each boundary between steps, and removes the record at a normal
+end: a step that raises ends the run with its exception and leaves the record.
+At each boundary between steps, once the position has moved, it asks the
+callable the caller hands whether a stop is requested, and where one is the
+whole run ends there, from any depth, and leaves the record. Which of the four
+ways the run ended is returned as a `ScenarioEnd`.
+
+A rollback target recorded while the run stands is taken through the record at
+a move, once the position is written: at the first move after which the run
+stands outside every `on` branch that holds the step it leaves and does not
+hold the target, so the steps still left in such a branch run first, and at the
+next move where no such branch holds that step. Where the top ends with no move
+left, the target is taken before the record would be removed; a climbing end
+takes none. A stop is asked after a take, the one at the top's end included,
+and the run then goes on from the record as read again: from the position it
+holds, with its names and values. The behaviour is
 docs/scenario-engine/scenario-engine.md.
 """
 
@@ -66,6 +76,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Callable, NamedTuple
 
+from .places import is_outcome, segment
 from .ports import CLIMBING, EXHAUSTED, RunRecordProtocol, StepCall, StepKindProtocol
 from .scenario_file import Cycle, FilledNames, Scenario, ScenarioCall, Step, filled_names
 
@@ -82,15 +93,16 @@ class ScenarioEnd(Enum):
 
 class StartPoint(NamedTuple):
     """Where a run begins: the item's index and, where the item is a cycle, the
-    index of its member and the pass it runs in, both `None` where it is a plain
-    step; the place of each named deposit and the text of each printed value a
-    kept record holds, empty where the run goes on from none; `way`, the pairs
-    of an outcome and an answering step's index that lead from the item's
-    answered step down to the step the run begins at, empty where it begins at
-    the item's own step; and `inside`, the start in the scenario called by the
-    step those lead to, `None` where that step calls none. A start that leads to
-    a calling step always carries `inside`. `deposits` and `values` are read
-    from the outermost start only."""
+    index of its member and the pass it runs in, both `None` where it is a
+    plain step; `deposits`, the place held for each name, a step's or a printed
+    one, and `values`, the text of each printed value, as a kept record holds
+    them, empty where the run goes on from none; `way`, the pairs of an outcome
+    and an answering step's index that lead from the item's answered step down
+    to the step the run begins at, empty where it begins at the item's own
+    step; and `inside`, the start in the scenario called by the step those lead
+    to, `None` where that step calls none. A start that leads to a calling step
+    always carries `inside`. `deposits` and `values` are read from the
+    outermost start only."""
 
     index: int
     member: int | None
@@ -105,17 +117,12 @@ class PositionMiss(Exception):
     """A position no step of the scenario holds; its text is the missing place."""
 
 
-def _place(index: int, value: str) -> str:
-    """The text of one place of a position."""
-    return f"{index}-{value}"
-
-
 def _member_position(
     under: tuple[str, ...], index: int, cycle: Cycle, member: int, cycle_pass: int,
 ) -> tuple[str, ...]:
     """The position of a cycle's member in the pass `cycle_pass`, the cycle
     being item `index` of the scenario that stands under `under`."""
-    return (*under, _place(index, "cycle"), str(cycle_pass), _place(member, cycle.steps[member].value))
+    return (*under, segment(index, "cycle"), str(cycle_pass), segment(member, cycle.steps[member].value))
 
 
 def _answer_position(
@@ -123,7 +130,7 @@ def _answer_position(
 ) -> tuple[str, ...]:
     """The position of `answer`, step `index` of those that answer `outcome` of
     the step at `answered`."""
-    return (*answered, outcome, _place(index, answer.value))
+    return (*answered, outcome, segment(index, answer.value))
 
 
 def _item_value(item: Step | Cycle) -> str:
@@ -139,7 +146,7 @@ def _first_of(
     item = items[index]
     if isinstance(item, Cycle):
         return item.steps[0], _member_position(under, index, item, 0, 1)
-    return item, (*under, _place(index, item.value))
+    return item, (*under, segment(index, item.value))
 
 
 def _start_position(
@@ -153,7 +160,7 @@ def _start_position(
         position = _member_position(under, start.index, item, start.member, start.cycle_pass)
     else:
         step = item
-        position = (*under, _place(start.index, item.value))
+        position = (*under, segment(start.index, item.value))
     for outcome, index in start.way:
         step = step.on[outcome][index]
         position = _answer_position(position, outcome, index, step)
@@ -169,6 +176,16 @@ def _move_position(step: Step, place: tuple[str, ...]) -> tuple[str, ...]:
         return place
     callee = step.call.scenario
     return _start_position(callee, top_of(callee), place)
+
+
+def _takes_target(left: tuple[str, ...], written: tuple[str, ...], target: Sequence[str]) -> bool:
+    """Whether the move from `left` to `written` takes `target`: no `on` branch
+    that holds `left` and does not hold `target` holds `written` too."""
+    branches = (left[:end] for end, part in enumerate(left, 1) if is_outcome(part))
+    return all(
+        written[:len(branch)] != branch or tuple(target[:len(branch)]) == branch
+        for branch in branches
+    )
 
 
 def top_of(scenario: Scenario) -> StartPoint:
@@ -193,7 +210,7 @@ def _resolve_from(
     if len(rest) >= 2:
         outcome, place = rest[0], rest[1]
         for index, answer in enumerate(step.on.get(outcome, ())):
-            if place == _place(index, answer.value):
+            if place == segment(index, answer.value):
                 below = _resolve_from(answer, rest[2:])
                 if below is None:
                     return None
@@ -211,12 +228,12 @@ def _resolve_items(
     """The start point of `position` among `items`; `None` where no step holds
     it."""
     for index, item in enumerate(items):
-        if not position or position[0] != _place(index, _item_value(item)):
+        if not position or position[0] != segment(index, _item_value(item)):
             continue
         if isinstance(item, Cycle):
             if len(position) >= 3 and re.fullmatch(r"[1-9][0-9]*", position[1]):
                 for member, step in enumerate(item.steps):
-                    if position[2] == _place(member, step.value):
+                    if position[2] == segment(member, step.value):
                         below = _resolve_from(step, position[3:])
                         if below is not None:
                             way, inside = below
@@ -260,10 +277,11 @@ def call_of(call: ScenarioCall, arguments: Mapping[str, str]) -> RunCall:
 
 class Holding:
     """What a run holds between its steps: the place of each named deposit and
-    the text of each printed value, one set for every scenario the run can
-    reach, and the record they are written to. Every write of the run's
-    position goes through it, with both beside the position in one
-    replacement."""
+    of each printed name, and the text of each printed value, one set for every
+    scenario the run can reach, and the record they are written to. Every write
+    of the run's position goes through it, with both beside the position in one
+    replacement, and `position` is the one it wrote last, empty before the
+    first."""
 
     def __init__(
         self,
@@ -276,6 +294,7 @@ class Holding:
         self._names, self._printed_names = filled_names(scenario)
         self._deposits = dict(deposits)
         self._values = dict(values)
+        self.position: tuple[str, ...] = ()
 
     def named(self) -> dict[str, str]:
         """What a call is handed by name: the path of each named deposit, empty
@@ -290,22 +309,27 @@ class Holding:
 
     def take(self, step: Step, place: tuple[str, ...], printed: Mapping[str, str]) -> None:
         """Keep what a returned step leaves: its place under its name, where it
-        carries one, and the values it printed."""
+        carries one, and under the name of each value it printed, and those
+        values."""
         if step.name is not None:
             self._deposits[step.name] = place
+        for name in printed:
+            self._deposits[name] = place
         self._values.update(printed)
 
     def empty(self, filled: FilledNames) -> None:
-        """Hold no place for the names of `filled` and no text for its printed
-        names; nothing is written until the next write."""
+        """Hold no place for any name of `filled`, printed ones included, and no
+        text for its printed names; nothing is written until the next write."""
         for name in filled.names:
             self._deposits.pop(name, None)
         for name in filled.printed:
+            self._deposits.pop(name, None)
             self._values.pop(name, None)
 
     def write(self, position: tuple[str, ...]) -> None:
         """Write `position` with the deposits and the values held."""
         self._record.write(position, self._deposits, self._values)
+        self.position = position
 
 
 class _Context(NamedTuple):
@@ -316,6 +340,7 @@ class _Context(NamedTuple):
     kinds: Mapping[str, StepKindProtocol]
     arguments: Mapping[str, str]
     holding: Holding
+    record: RunRecordProtocol
     bounds: Mapping[str, int]
     stop_requested: Callable[[], bool]
     kinds_by_call: Mapping[RunCall, Mapping[str, StepKindProtocol]] | None
@@ -324,6 +349,11 @@ class _Context(NamedTuple):
 
 class _StopRequested(Exception):
     """A stop requested at a move, which ends the run from any depth."""
+
+
+class _TargetTaken(Exception):
+    """A rollback target taken at a move, which ends the current walk from any
+    depth."""
 
 
 class _StepRun(NamedTuple):
@@ -337,12 +367,19 @@ class _StepRun(NamedTuple):
 
 
 def _move(step: Step, place: tuple[str, ...], context: _Context) -> None:
-    """Move the run on to `step`, which stands at `place`, and ask for a stop.
-    A move to a step that calls empties what the call fills, in the same write
-    as the position."""
+    """Move the run on to `step`, which stands at `place`, then take a standing
+    rollback target where this move is one that takes it, and otherwise ask for
+    a stop. A move to a step that calls empties what the call fills, in the same
+    write as the position."""
     if step.call is not None:
         context.holding.empty(filled_names(step.call.scenario))
-    context.holding.write(_move_position(step, place))
+    left = context.holding.position
+    written = _move_position(step, place)
+    context.holding.write(written)
+    target = context.record.standing_target()
+    if target is not None and _takes_target(left, written, target):
+        context.record.take_target()
+        raise _TargetTaken
     if context.stop_requested():
         raise _StopRequested
 
@@ -486,7 +523,7 @@ def _run_items(scenario: Scenario, start: StartPoint, context: _Context) -> str:
             if outcome in CLIMBING:
                 break
         else:
-            ran = _run_step(item, (*context.under, _place(index, item.value)), way, inside, context)
+            ran = _run_step(item, (*context.under, segment(index, item.value)), way, inside, context)
             outcome = ran.last
             if ran.answered or outcome in CLIMBING:
                 break
@@ -513,30 +550,51 @@ def run_scenario(
 
     The start's position is written before the first step run, which for a kept
     position is the one the record already holds, and every later one as the
-    move on from the step before; a run that reaches its end removes the
-    record. Every write carries the names and the printed values beside the
-    position, in one replacement: the first those `start` holds, and each later
-    one what is held at that move, the steps run since having set and the calls
-    entered having emptied. A run begun at a kept position empties nothing. The
-    engine is their only writer.
+    move on from the step before; a run that reaches its end with no rollback
+    target standing removes the record. Every write carries the names and the
+    printed values beside the position, in one replacement: the first those
+    `start` holds, and each later one what is held at that move, the steps run
+    since having set and the calls entered having emptied. A run begun at a kept
+    position empties nothing. The engine is their only writer.
 
-    `stop_requested` is asked after each such move and never before the first
-    step or after the last. At a stop, from any depth, the run ends as
-    `STOPPED`: the position stays written and the record is not removed.
+    A rollback target that stands is taken at the first move after which the run
+    stands outside every `on` branch that holds the step it leaves and does not
+    hold the target, or at the next move where no such branch holds that step.
+    Where the top ends with no move left, it is taken before the record would be
+    removed; a climbing end takes none and leaves it standing. After a take the
+    run goes on from the record as read again, as a run begun at that position
+    does: with the names and the values the record then holds. A position no
+    step of `scenario` holds raises `PositionMiss`, the target already taken.
+
+    `stop_requested` is asked after each move and never before the first step or
+    after the last, except after a take: it is asked once there, at the top's
+    end too, before anything runs again. At a stop, from any depth, the run ends
+    as `STOPPED`: the position stays written and the record is not removed.
 
     An unanswered `exhausted` or `ESCALATION` that climbs out of the top ends
     the run as `EXHAUSTED` or `ESCALATED`: no move is written, no stop is asked,
     the position stays at the last step that ran and the record is not removed.
-    Every other end removes the record and returns `FINISHED`.
+    Every other end at which no target stands removes the record and returns
+    `FINISHED`.
     """
-    holding = Holding(scenario, record, start.deposits, start.values)
-    context = _Context(kinds, arguments, holding, bounds, stop_requested, kinds_by_call)
-    holding.write(_start_position(scenario, start))
-    try:
-        outcome = _run_items(scenario, start, context)
-    except _StopRequested:
-        return ScenarioEnd.STOPPED
-    if outcome in CLIMBING:
-        return ScenarioEnd.EXHAUSTED if outcome == EXHAUSTED else ScenarioEnd.ESCALATED
-    record.remove()
-    return ScenarioEnd.FINISHED
+    while True:
+        holding = Holding(scenario, record, start.deposits, start.values)
+        context = _Context(kinds, arguments, holding, record, bounds, stop_requested, kinds_by_call)
+        holding.write(_start_position(scenario, start))
+        try:
+            outcome = _run_items(scenario, start, context)
+        except _StopRequested:
+            return ScenarioEnd.STOPPED
+        except _TargetTaken:
+            pass
+        else:
+            if outcome in CLIMBING:
+                return ScenarioEnd.EXHAUSTED if outcome == EXHAUSTED else ScenarioEnd.ESCALATED
+            if record.standing_target() is None:
+                record.remove()
+                return ScenarioEnd.FINISHED
+            record.take_target()
+        if stop_requested():
+            return ScenarioEnd.STOPPED
+        position, deposits, values = record.read()
+        start = resolve_position(scenario, position)._replace(deposits=deposits, values=values)

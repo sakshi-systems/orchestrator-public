@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
@@ -44,17 +45,20 @@ from .iteration_ref import remove_iteration_refs
 from .layout import _artifact_subdir, _roadmap_relpath
 from .locator import is_single_component
 from .observations import collect_entries
-from .ports import Repository
+from .places import place_key
+from .ports import TASK, Repository
 from .protocol import (
     _has_escalation,
     _read_artifact,
     _read_sessions,
     _replace_sessions,
+    _write_artifact,
     record_finished,
     select_task_group,
 )
 from .repositories import find_run_tree
 from .roadmap import Task, find_task, parse_roadmap
+from .run_record import RunRecord
 
 RUN_DATA_VERSION = 4
 
@@ -129,6 +133,75 @@ def locate_task(project_dir: Path, roadmap_relpath: str, task: Task) -> TaskGrou
         selected = max(groups.values(), key=lambda path: int(path.stem.split("-", 1)[0]))
     seq = selected.stem.split("-", 1)[0]
     return TaskGroup(selected.stem, selected, seq, task.slug)
+
+
+class _TaskRun(NamedTuple):
+    """A run's record that holds a task: the record, the place of the step that
+    printed the task, the position the run stands at, and the task's steps the
+    run has written a position at, up to the target or the position, in the
+    order of places."""
+
+    record: RunRecord
+    task_place: list[str]
+    position: list[str]
+    places: list[list[str]]
+
+
+def _is_task_step(place: Sequence[str], task_place: Sequence[str]) -> bool:
+    """Whether `place` is one of the task's steps: it stands under the parent of
+    `task_place`, the place of the step that printed the task, and after that
+    place."""
+    parent = list(task_place[:-1])
+    return list(place[:len(parent)]) == parent and place_key(place) > place_key(task_place)
+
+
+def _task_runs(project_dir: Path, roadmap: str, task: Task) -> list[_TaskRun]:
+    """The run records of the project that hold the task. A record holds it when
+    one of its declared values is `roadmap`, the roadmap's name, its values hold
+    `task` as the task's address, and its position is one of the task's steps
+    after the place its deposits hold for `task`. A record whose declared values
+    do not name the roadmap is not read; one that does and cannot be read halts
+    the command.
+
+    The places of a record are the task's steps among those it has written a
+    position at, up to the rollback target where one stands and otherwise up to
+    the position, that one included. The position `start` stands for the place
+    that printed the task, which is not among `places`; where the target stands
+    at that place, `places` is empty."""
+    runs: list[_TaskRun] = []
+    for record in RunRecord.of_project(project_dir):
+        if roadmap not in record.arguments:
+            continue
+        kept = record.read()
+        if kept is None:
+            continue
+        position, deposits, values = kept
+        if values.get(TASK) != task.address or TASK not in deposits:
+            continue
+        task_place = deposits[TASK]
+        if not _is_task_step(position, task_place):
+            continue
+        target = record.standing_target()
+        last = place_key(position if target is None else target)
+        places = [
+            place for place in record.held_places()
+            if _is_task_step(place, task_place) and place_key(place) <= last
+        ]
+        runs.append(_TaskRun(record, task_place, position, places))
+    return runs
+
+
+def _record_positions(run: _TaskRun) -> dict[str, list[str]]:
+    """The positions of a record that holds the task, in the order `show` lists
+    them, each name with the place it takes the run to. `start` stands for the
+    place that printed the task and is always listed. The task's first step is
+    not listed. Every other name is the path below the parent of the place that
+    printed the task."""
+    depth = len(run.task_place) - 1
+    return {
+        _START: run.task_place,
+        **{"/".join(place[depth:]): place for place in run.places[1:]},
+    }
 
 
 def refuse(exception: BaseException) -> NoReturn:
@@ -206,24 +279,40 @@ def _print_object(shown: dict) -> None:
     sys.stdout.buffer.write(b"\n")
 
 
-def positions_of(project_dir: Path, relpath: str, task: Task, group: TaskGroup | None) -> list[str]:
+def positions_of(project_dir: Path, relpath: str, roadmap: str, task: Task, group: TaskGroup | None) -> list[str]:
     """The position tokens the task can be taken back to, in the order the
     reference lists them.
 
     `relpath` is the roadmap's own path under `.ai-factory`, whose artifact
-    segment holds the group's artifacts. `start` where an attempt exists
-    and the task is not done; `plan-review` where the plan exists and the
-    record holds the planner; `verify` where the plan exists and the
-    attempt has implemented, read from the records alone; `implement` where
-    the record holds no planner. A task that is done and a task no attempt
-    has begun list none. The positions past `start` are the script engine's,
-    read from its own fields: a record that names an engine lists `start`
-    alone."""
+    segment holds the group's artifacts, and `roadmap` its name, as
+    ``--roadmap`` gives it. A task that is done and a task no attempt has
+    begun list none.
+
+    For a record that names no engine, `start` where an attempt exists and
+    the task is not done; `plan-review` where the plan exists and the record
+    holds the planner; `verify` where the plan exists and the attempt has
+    implemented, read from the records alone; `implement` where the record
+    holds no planner. These past `start` are the script engine's, read from
+    its own fields.
+
+    For a record that names an engine the positions come from the run's record
+    that holds the task: `start`, which stands for the place that printed the
+    task and is listed whatever the target, and then each of its places after
+    the task's first step, which is not listed, as the path below the parent of
+    the step that printed the task, its segments joined by `/`. Where no record
+    holds the task the list is `start` alone, and where more than one does it is
+    empty."""
     if group is None or task.done:
         return []
     sessions = _read_sessions(group.plan_path)
     if "engine" in sessions:
-        return [_START]
+        runs = _task_runs(project_dir, roadmap, task)
+        if len(runs) > 1:
+            return []
+        if not runs:
+            return [_START]
+        [run] = runs
+        return list(_record_positions(run))
     positions: list[str] = []
     positions.append(_START)
     plan_exists = group.plan_path.is_file()
@@ -246,12 +335,27 @@ def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, positi
     RunDataRefusal or HaltError, which the dispatch prints as its first line
     on standard error with status 1.
 
-    The exchange files of the task's calls go first under every position.
+    Where no run's record holds the task, a script engine's task always among
+    them, the exchange files of the task's calls go first under every position.
     Then the record and the artifacts follow for every position but `start`;
     `start` removes the artifacts, then the task's iteration refs, and the
     sidecar last. Each step states the end state, so a command repeated after
     a crash finishes what the crash left: `positions_of` still lists the
-    position until its last step is done."""
+    position until its last step is done.
+
+    Where one run's record holds a scenario engine's task, the position is a
+    place of that record and the engine alone moves to it: the command records
+    it as the rollback target, takes the task's rounds back to it, which clears
+    the escalation, and removes the files of the run's calls from it on, the
+    call of the position the record stands at spared; `start`, whose target is
+    the place that printed the task, so that the task is asked for again, then
+    removes what it removes above. The rounds go before the calls, because calls
+    left behind are removed when the engine takes the target, while rounds left
+    behind are taken back only by the command given again. `held` keeps its
+    keys and `start` is listed also while its own target stands, so the same
+    position is still listed and the command can be given again after a stop.
+    Where more than one record holds the task the command refuses, naming
+    them."""
     if task is None or position is None:
         raise RunDataRefusal("A task and a position are required: rollback TASK POSITION")
     relpath, roadmap_path = _command_roadmap(project_dir, roadmap)
@@ -263,28 +367,35 @@ def rollback(project_dir: Path, *, roadmap: str, task: str | None = None, positi
     group = locate_task(project_dir, relpath, addressed)
     if group is None:
         raise RunDataRefusal(f"Task '{address}' has no attempt: there is nothing to roll back")
-    positions = positions_of(project_dir, relpath, addressed, group)
+    runs = _task_runs(project_dir, roadmap, addressed) if "engine" in _read_sessions(group.plan_path) else []
+    if len(runs) > 1:
+        named = "; ".join(f"'{run.record.scenario}' ({', '.join(run.record.arguments)})" for run in runs)
+        raise RunDataRefusal(f"Task '{address}' is held by more than one run's record: {named}")
+    positions = positions_of(project_dir, relpath, roadmap, addressed, group)
     if position not in positions:
         raise RunDataRefusal(
             f"Position '{position}' is not one task '{address}' can take: "
             + (", ".join(positions) if positions else "none")
         )
-    # The calls go before the record changes: a crash after the removal makes
-    # a pending call go out again, while a record rewritten first would leave
-    # the old call standing at the new position, its answer taken for the new
-    # call's.
-    remove_task(project_dir, group.plan_path, task_call_prefixes(group.plan_path.stem))
-    if position == _START:
-        _remove_artifacts(project_dir, relpath, group, _START)
-        # The removal's own warning line goes to standard error for this
-        # command, so standard output holds the one JSON object and nothing
-        # else.
-        with contextlib.redirect_stdout(sys.stderr):
-            remove_iteration_refs(project_dir, find_run_tree(project_dir), group.plan_path)
-        _delete_sidecar(group.plan_path)
+    if runs:
+        [run] = runs
+        target = _record_positions(run)[position]
+        run.record.set_target(target)
+        trim_rounds(project_dir, relpath, group, target=target, record=run.record, task_place=run.task_place)
+        run.record.remove_calls_from(target, spare=run.position)
+        if position == _START:
+            _remove_attempt(project_dir, relpath, group)
     else:
-        _replace_sessions(group.plan_path, _rolled_back_record(_read_sessions(group.plan_path), position))
-        _remove_artifacts(project_dir, relpath, group, position)
+        # The calls go before the record changes: a crash after the removal
+        # makes a pending call go out again, while a record rewritten first
+        # would leave the old call standing at the new position, its answer
+        # taken for the new call's.
+        remove_task(project_dir, group.plan_path, task_call_prefixes(group.plan_path.stem))
+        if position == _START:
+            _remove_attempt(project_dir, relpath, group)
+        else:
+            _replace_sessions(group.plan_path, _rolled_back_record(_read_sessions(group.plan_path), position))
+            _remove_artifacts(project_dir, relpath, group, position)
     _print_object({"version": RUN_DATA_VERSION, "position": position})
 
 
@@ -507,6 +618,17 @@ def _carried(kind: str, target: dict | None) -> dict:
     return carried
 
 
+def _remove_attempt(project_dir: Path, relpath: str, group: TaskGroup) -> None:
+    """Remove what `start` removes of the task itself: the artifacts, then the
+    iteration refs, and the record last."""
+    _remove_artifacts(project_dir, relpath, group, _START)
+    # The removal's own warning line goes to standard error for this command,
+    # so standard output holds the one JSON object and nothing else.
+    with contextlib.redirect_stdout(sys.stderr):
+        remove_iteration_refs(project_dir, find_run_tree(project_dir), group.plan_path)
+    _delete_sidecar(group.plan_path)
+
+
 def _delete_sidecar(plan_path: Path) -> None:
     """Delete the group's record whole — `start`'s last step, so the group
     stops existing only once every other step of the position has stated its
@@ -556,6 +678,62 @@ def _remove_artifacts(project_dir: Path, relpath: str, group: TaskGroup, positio
             path.unlink(missing_ok=True)
     if position == _START:
         group.plan_path.unlink(missing_ok=True)
+
+
+def trim_rounds(
+    project_dir: Path, relpath: str, group: TaskGroup, *, target: Sequence[str], record: RunRecord,
+    task_place: Sequence[str],
+) -> None:
+    """Take a scenario task's rounds back to the place `target`: each step's
+    word loses its places from the last one on while they stand at or after the
+    target, and stops at the first that stands before it, so an earlier place
+    behind that one stays wherever it stands. The files numbered past the
+    places left are removed, a word with no place left goes from the record,
+    and so does the record's `escalation`.
+
+    `relpath` is the roadmap's path under `.ai-factory`, `record` the run's
+    record and `task_place` the place of the step that printed the task.
+
+    The plan's file is laid again from the deposit of the last plan place left,
+    where that place is one of this run's steps of the task, and goes with its
+    word otherwise. A test run of the task runs the command of the plan's file,
+    so a later plan left there would be run with no sign, and a closure finds a
+    task's observations only where its plan stands.
+
+    The plan's file is written first, then the record, then the files past the
+    count are removed: a repeat finishes what a stop left, since the record
+    still says which files are past the count."""
+    sessions = _read_sessions(group.plan_path)
+    rounds = dict(sessions.get("rounds", {}))
+    first = place_key(target)
+    for word in TASK_STEPS:
+        places = list(rounds.get(word, []))
+        while places and place_key(places[-1]) >= first:
+            places.pop()
+        rounds[word] = places
+
+    plan_places = rounds[PLAN_STEP]
+    if plan_places and _is_task_step(plan_places[-1], task_place):
+        _write_artifact(group.plan_path, _read_artifact(record.deposit_path(plan_places[-1])))
+    else:
+        group.plan_path.unlink(missing_ok=True)
+        rounds[PLAN_STEP] = []
+
+    updated = {**sessions, "rounds": {word: places for word, places in rounds.items() if places}}
+    updated.pop("escalation", None)
+    # The record is written whole: a merge would keep the `escalation`.
+    _replace_sessions(group.plan_path, updated)
+
+    segment = _artifact_subdir(relpath)
+    for word, files in TASK_STEPS.items():
+        # The plan's file is settled above, and its name may read as a round's:
+        # a task titled `... review 3` has a plan that reads as a third review.
+        if word == PLAN_STEP:
+            continue
+        directory = artifact_dir(project_dir, files.dirname, segment)
+        for number, path in _rounds(directory, files.pattern(group.seq, group.slug)):
+            if number > len(rounds[word]):
+                path.unlink(missing_ok=True)
 
 
 def _sweep_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[Repository, ...]) -> None:
@@ -619,7 +797,7 @@ def _task_object(project_dir: Path, relpath: str, roadmap: str, task: Task) -> d
         "steps": steps,
         "escalation": _escalation(sessions, rounds),
         "observations": _observations(project_dir, _artifact_subdir(relpath), group, rounds),
-        "positions": positions_of(project_dir, relpath, task, group),
+        "positions": positions_of(project_dir, relpath, roadmap, task, group),
     }
 
 

@@ -13,6 +13,34 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v1.0.0 — 2026-12-23
+
+It is 1.0.0 because `orchestrator run implement` is now whole on the scenario engine: it plans, reviews, builds, lands and closes a phase by files you can read and replace, and a task that stops is rescued inside the run instead of ending it.
+
+**What to do on upgrade**
+
+These are the steps from v0.24.0. From an earlier version, make the steps of the v0.24.0 entry too. `orchestrator implement` and `orchestrator test` work as before: a project that uses only those needs the first step's wait for its runs, the move and the last step.
+
+- **machine** — With the install you have now, let every run end. Then look for a task that a stopped `orchestrator run` left unfinished. Either start that run again and let it land the task, or take the task back with `orchestrator rollback` to `start` and discard the attempt's code. A run's record written before this release does not say where its task began, so the new install can take such a task back to `start` alone, and a rescue inside that run could not send it on.
+- **machine** — Look at the skill or the instructions your builder's head follows when a task stops. The run now calls that head itself and waits for the answer. The head has to read the task through `orchestrator show` and take it back through `orchestrator rollback`. Instructions that delete the run's files or write a task's record by hand break a task of `orchestrator run`. They also need this order: repair the spec before the rollback; after a rollback to `start`, discard the attempt's code, or the run halts at a tree that is not clean; to remove a task, roll it back to `start` first and delete its line after. Have them in place before the first run of the new install.
+- **machine** — Move the install. The `orchestrator` found on `PATH` where your heads work must be the new one too, since the call's message gives them the bare command, and an older one refuses the project.
+- **project** — With the new install in place and before the first run, name who comes with the builder to a rescue, in each person's file in `.ai-factory/scenario-settings/`: `"teams": {"rescue": ["razor"]}`, for example, beside the entry for `close-phase`. Each name has to be a role in `roles` played by a head. Without the entry the builder comes alone and nothing refuses. A run now prints the team at its start, `Team of 'rescue': alone`.
+- **project** — Look in `.ai-factory/scenarios/` for a `task.yaml` of the project's own. It is used in place of the shipped one, so a stopped task ends the run as before, with no warning, until you add the rescue: take the `on` under `planning` and `build` from the shipped `task.yaml`. Look also for a `rescue.yaml`, and for a `rescue.md` in `templates/`: a file of the project's own under either name is now what the shipped `task` calls.
+- **project** — Look at every habit or script that waits for `orchestrator run implement` to end when a task fails. The alerts `task-fail` and `escalation` no longer mean that the run has ended: it is waiting for the builder's head, and goes on after the answer. Do not repair the task by hand beside it. To do that, stop the run first.
+- **project** — Run the new install's `orchestrator adopt /path/to/project` and commit the file it writes. The surface is `1.0.0`, and until the project records it, every command that takes the project refuses.
+- **project** — If you took a task of a stopped run back in the first step, start that run's scenario once with `--from-start`, since its old record still stands inside that task.
+
+**What changed**
+
+- **A stopped task goes to a rescue.** In `orchestrator run implement`, when a review cycle spends its bound or a role answers `ESCALATION`, the run sends the alert, calls the builder's head with the rescue's team and waits. The head repairs what the task lacked and then takes the task back to a position, removes the task or its phase, or answers `ESCALATION`. After either of the first two the run commits what was repaired in the project's memory and goes on by itself. After `ESCALATION` it ends and tells the person.
+- **Nothing limits how often one task is rescued.** Each rollback into a cycle gives it rounds again, so a task can stop and be rescued until its head answers `ESCALATION`. The person gets an alert at every stop.
+- **`orchestrator run test` has no rescue.** A stopped task ends its run, as before.
+- **A task can be taken back to any step it has reached.** For a task of `orchestrator run`, `orchestrator show` lists `start` and every step the run has moved to inside the task, each pass of a cycle on its own, such as `1-task/1-planning/0-cycle/2/1-plan-reviewer` for the second review of the plan. `orchestrator rollback` takes any of them. Until now `start` was the only one. The step gone back to is given what it was first given and nothing that came later, and the later rounds, answers and sessions go. The working tree stays as it is: to have the present code reviewed, go back to the `share-state` before the review.
+- **A rollback to `start` asks for the next task again.** The run takes the first open task of the roadmap, so a task whose line was deleted no longer leaves a run that needs `--from-start`.
+- **A rollback says when it may be given.** Give it between runs. While a run is going, only the head whose call the run waits on may give one. Where two stopped runs hold the same task, `rollback` refuses and names both.
+- **A run says more about itself.** At its start it prints, for each scenario that calls a head, who comes with that head. When a cycle spends its bound and the run ends, it names the task and the place it stopped at.
+- **The JSON of `show` is still version `4`.** A position can now be a path with `/` in it, and `positions` is empty where more than one run holds the task.
+
 ## v0.24.0 — 2026-12-23
 
 **What to do on upgrade**

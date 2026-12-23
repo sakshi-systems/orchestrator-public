@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -59,6 +61,32 @@ def test_the_shipped_closure_template_carries_each_value_it_is_filled_with():
     assert "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
     assert "'repository:" not in filled
     assert "{peer}" not in (TEMPLATES_DIR / "closure.md").read_text(encoding="utf-8")
+
+
+def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
+    values = {
+        "task": "Sentinel task title",
+        "roadmap": "sentinel-roadmap",
+        "project": "/sentinel/project",
+        "team": "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder",
+    }
+
+    filled = fill_template(TEMPLATES_DIR / "rescue.md", values)
+
+    for name, value in values.items():
+        assert value in filled, name
+    assert "{" not in filled
+    assert "}" not in filled
+    # A head's identity is prose, so it stands in the message unquoted.
+    assert "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
+    assert "'repository:" not in filled
+    # A title with spaces reaches each command as one argument.
+    commands = [shlex.split(span) for span in re.findall(r"`(orchestrator [^`]*)`", filled)]
+    address = ["--project-dir", values["project"], "--roadmap", values["roadmap"], values["task"]]
+    assert commands == [
+        ["orchestrator", "show", *address],
+        ["orchestrator", "rollback", *address, "POSITION"],
+    ]
 
 
 def test_each_shipped_atom_template_holds_the_names_it_works_from():
@@ -142,7 +170,7 @@ def test_the_shipped_implement_loads_with_each_template_inside_its_steps_closed_
     # Loading checks every template at each place its scenario is called from.
     loaded = _load_run(tmp_path, "implement", ["roadmap=ROADMAP"])
 
-    shipped = ("planner.md", "plan-review.md", "implementer.md", "reviewer.md", "closure.md")
+    shipped = ("planner.md", "plan-review.md", "implementer.md", "reviewer.md", "closure.md", "rescue.md")
     assert loaded.templates == {name: TEMPLATES_DIR / name for name in shipped}
 
 

@@ -28,7 +28,7 @@ Each command exits with status `0` when it acts and prints one JSON object on st
 
 ## The JSON
 
-Every object holds `version`, an integer, `4` at present. The interface changes by version: a field or a refusal added keeps it, since the form of no answer changes, and any change to or removal of a command, a field, a token or a refusal takes the next, except that a version no release has carried yet changes in place.
+Every object holds `version`, an integer, `4` at present. The interface changes by version: a field, a refusal or a position a task can take added keeps it, since the form of no answer changes, and any change to or removal of a command, a field, a token or a refusal takes the next, except that a version no release has carried yet changes in place.
 
 `show` holds `scope`, `task` or `phase`, and then:
 
@@ -39,7 +39,7 @@ Every object holds `version`, an integer, `4` at present. The interface changes 
 
 In both scopes `roadmap` is the roadmap's name, the form `--roadmap` takes ([Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase)), so a head passes back what `show` gave it.
 
-`task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the holding engine's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example: the script engine's steps and the words a scenario's role steps keep, `run-test-command` keeping `test-run`. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none; for a task of the scenario engine each names a step inside the current task and, for a step in a cycle, its pass, and `rollback` records it as the run's rollback target and does not move the run's position; the script engine's rollback is unchanged.
+`task`, in a task's object, holds `address`, `title` and `state`, which is one of `unstarted`, `underway`, `escalated` and `done`. `steps` is a list in run order of `step`, the step's name, and `rounds`, a list of `round`, an integer, and `text`, the round's content in full. Step names are the holding engine's and are reported as given: a client reads them and never branches on them, and the tokens it may branch on are the positions, the dispositions, `state` and the tokens an agent writes. The run's steps today, `plan`, `plan-review`, `implement` and `review`, and in test mode `test-run`, are an example: the script engine's steps and the words a scenario's role steps keep, `run-test-command` keeping `test-run`. `escalation` is `null`, or holds `role`, `step`, `round` and `text`. `positions` is the list of position tokens that `rollback` takes, empty when it takes none; for a task of the scenario engine each is `start` or the place of a step inside the current task, its pass included for a step in a cycle, joined by `/` ([Rollback positions](../../scenario-engine/reference.md#rollback-positions)), and the list is empty where more than one run's record holds the task. `rollback` records it as the run's rollback target and does not move the run's position; the script engine's rollback is unchanged.
 
 `tasks`, in a phase's object, is a list of each task's `address`, `title`, `state`, `escalation` and `observations`.
 
@@ -51,12 +51,12 @@ The deposit `dispose` reads is an object of `version` and `dispositions`, a list
 
 ## Positions
 
-A position is a token of the interface's version. `show` lists the ones a task can take, from the engine that holds the task ([Who holds the task](../resume.md#who-holds-the-task)), and `rollback` accepts only those. `start` is every engine's, and the rest are the holding engine's own: the rows below are the script engine's, and the scenario engine's are in [its rollback positions](../../scenario-engine/reference.md#rollback-positions). The escalation is cleared and the exchange files of the task's calls go under every one, and each row says the rest.
+A position is a token of the interface's version. `show` lists the ones a task can take, from the engine that holds the task ([Who holds the task](../resume.md#who-holds-the-task)), and `rollback` accepts only those. `start` is every engine's, and the rest are the holding engine's own: the rows below are the script engine's, and the scenario engine's are in [its rollback positions](../../scenario-engine/reference.md#rollback-positions). The escalation is cleared under every one, and so are the exchange files of the script engine's task's calls; what a scenario task's rollback removes is from the target step on ([Rollback positions](../../scenario-engine/reference.md#rollback-positions)). Each row says the rest.
 
 | Token | Listed when | What stays | What goes | The next run |
 |---|---|---|---|---|
 | `start` | the task has an attempt and is not done | nothing of the attempt's state | the plan, every plan review, every review and test run, the implementer's answers and the task's record, and the task's refs in each repository of the run's tree | plans, or lays the spec, afresh |
-| `plan-review` | planning is on and the plan exists | the plan | every plan review, review and test run and the implementer's answers; the implementer's session and the code reviewer's session | reviews the plan from its first attempt |
+| `plan-review` | planning is on and the plan exists | the plan and the planner's session | every plan review, review and test run and the implementer's answers; the implementer's session and the code reviewer's session | reviews the plan from its first attempt |
 | `verify` | the plan exists and the attempt has implemented: its record's step shows an implementation, or an implementer's answer stands | the plan, the plan reviews that passed and the implementer's session | every review and test run, the implementer's answers and the code reviewer's session | verifies the change from its first iteration |
 | `implement` | planning is off | the rest of the task's record | every review and test run, the implementer's answers, the implementer's session and the code reviewer's session | implements again from the spec |
 

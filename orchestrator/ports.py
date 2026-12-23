@@ -133,6 +133,9 @@ class VerifierProtocol(Protocol):
 DONE = "done"
 # The outcome of a step that looked for an open task and found none.
 NO_TASK = "no-task"
+# The name a run holds the task's address under; also the outcome of the command
+# that took a task.
+TASK = "task"
 # The outcome of a step whose answer stops on a decision outside its role's authority.
 ESCALATION = "ESCALATION"
 # The outcome of a cycle that reached its bound without its `until`.
@@ -175,9 +178,12 @@ class StepKindProtocol(Protocol):
 class RunRecordProtocol(Protocol):
     """The scenario engine's port to the run's record: write the position, the
     path of places from the top scenario down, together with the place of each
-    named deposit and the text of each printed value, read the three back,
-    `None` where no record is kept, give the path of the deposit left at a
-    place, and remove the record at a normal end."""
+    named deposit and of each printed name and the text of each printed value,
+    read the three back, `None` where no record is kept, give the path of the
+    deposit left at a place, and remove the record at a normal end. It also
+    gives the recorded rollback target, `None` where none is recorded, and
+    takes the run back to it: the engine decides when, the record makes the
+    move."""
 
     def read(self) -> tuple[list[str], dict[str, list[str]], dict[str, str]] | None: ...
 
@@ -186,6 +192,10 @@ class RunRecordProtocol(Protocol):
     def deposit_path(self, place: Sequence[str]) -> Path: ...
 
     def remove(self) -> None: ...
+
+    def standing_target(self) -> list[str] | None: ...
+
+    def take_target(self) -> None: ...
 
 
 class RoleSession(NamedTuple):

@@ -466,6 +466,8 @@ def _show(
         arguments = ("--roadmap", roadmap, *arguments)
     environment = git_environment()
     environment["ORCHESTRATOR_CONFIG"] = str(root / "base.json")
+    # A scenario task's `show` searches the runs root under the home directory.
+    environment["HOME"] = str(root)
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.main", "show", *arguments],
         cwd=cwd, env=environment, capture_output=True,

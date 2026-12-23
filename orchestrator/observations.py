@@ -11,8 +11,8 @@ from collections.abc import Iterable
 from typing import NamedTuple
 
 # The section a reviewer writes and the line an entry of it begins at, as
-# prompts/reviewer.md gives them; the markers' grammar is the skills', in
-# orchestrator-artifacts.
+# prompts/reviewer.md gives them; the markers' grammar is the run data
+# reference's, docs/shared-services/reference/run-data.md.
 SECTION_HEADING = "## Deferred observations"
 ENTRY_PREFIX = "- Affects:"
 _SEPARATOR = " — "

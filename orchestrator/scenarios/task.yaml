@@ -2,9 +2,17 @@
 arguments: [roadmap]
 steps:
   - command: start-task                 # a first start commits what the heads left in the memory, then needs a clean tree, or halts; records its base
-  - scenario: planning                  # no answer here or on build: a spent bound or an escalation ends the run
+  - scenario: planning
     arguments: {planner: planner}
+    on: &stopped
+      exhausted:
+        - alert: task-fail
+        - scenario: rescue
+      ESCALATION:
+        - alert: escalation
+        - scenario: rescue
   - scenario: build
+    on: *stopped
   - command: land                       # marks the task done in the same commit, commits, pushes, clears the task's refs; prints phase-done where the task was its phase's last
     on:
       phase-done:

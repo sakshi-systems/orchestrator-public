@@ -49,7 +49,7 @@ from orchestrator.exchange import exchange_paths
 from orchestrator.run_record import RunRecord
 from orchestrator.task_rounds import RoundKeeper
 from orchestrator.scenario_file import Cycle, Scenario, ScenarioCall, Step
-from orchestrator.scenario_run import ScenarioEnd, StartPoint
+from orchestrator.scenario_run import PositionMiss, ScenarioEnd, StartPoint
 from tests.fakes import FakeAgentBackend, FakeUsageWatcher, common_settings, fake_usage_watcher_class, orchestrator_config, scenario_settings
 
 # ---------------------------------------------------------------------------
@@ -1713,7 +1713,13 @@ def test_run_proof_follows_the_scenarios_end_not_a_queues_exhaustion(completion_
     _assert_completion(env, "SUCCESS" if ending in ("ends-well", "stop-with-a-finished-run") else "FAIL")
 
 
-def test_run_exhausted_fails_the_run_and_removes_the_call_of_the_standing_step(completion_env, monkeypatch):
+@pytest.mark.parametrize("values, task", [
+    ({"task": "1.2"}, "1.2"),
+    ({}, "none"),
+], ids=["a-task-held", "no-task-held"])
+def test_run_exhausted_fails_the_run_and_removes_the_call_of_the_standing_step(
+    completion_env, monkeypatch, capsys, values, task,
+):
     env = completion_env
     _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
     _completion_roadmap(env)
@@ -1721,7 +1727,7 @@ def test_run_exhausted_fails_the_run_and_removes_the_call_of_the_standing_step(c
 
     def exhausted(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
         position = ["0-cycle", "3", "1-reviewer"]
-        record.write(position, {}, {})
+        record.write(position, {}, values)
         call = exchange_paths(record.calls, "/".join(position), "0123456789abcdef0123456789abcdef")
         copy = record.deposit_path(position)
         copy.parent.mkdir(parents=True, exist_ok=True)
@@ -1739,6 +1745,11 @@ def test_run_exhausted_fails_the_run_and_removes_the_call_of_the_standing_step(c
     assert env.reports == [Outcome.UNCONVERGED]
     _assert_completion(env, "FAIL")
     call, copy, record_path = left
+    assert (
+        "STOPPED — A cycle spent its bound\n"
+        f"plain, task {task}, at 0-cycle/3/1-reviewer\n"
+        f"{record_path}\n"
+    ) in capsys.readouterr().out
     assert [path.exists() for path in call] == [False, False, False]
     assert copy.exists()
     assert record_path.exists()
@@ -1816,6 +1827,59 @@ def test_run_scenario_with_a_kept_record_starts_at_its_position(completion_env, 
     starts = _start_points(monkeypatch)
     _scenario_cli(env, monkeypatch, "two")
     assert starts == [StartPoint(1, None, None, deposits={"plan": ["0-next-task"]}, values={"task": "1.1"})]
+
+
+def test_run_scenario_with_a_recorded_target_starts_there_with_what_its_step_was_handed(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_STEPS)
+    _completion_roadmap(env)
+    record = _kept_record(env, "two")
+    record.write(["0-next-task"], {"plan": ["0-earlier"]}, {"task": "1.1"})
+    record.write(["1-next-task"], {"plan": ["0-next-task"]}, {"task": "1.2"})
+    record.set_target(["0-next-task"])
+    starts = _start_points(monkeypatch)
+    _scenario_cli(env, monkeypatch, "two")
+    assert starts == [StartPoint(0, None, None, deposits={"plan": ["0-earlier"]}, values={"task": "1.1"})]
+    assert record.standing_target() is None
+
+
+def test_run_scenario_with_a_target_no_step_holds_halts_as_a_position_does(completion_env, monkeypatch, capsys):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_STEPS)
+    _completion_roadmap(env)
+    record = _kept_record(env, "two")
+    record.write(["5-gone"], {}, {})
+    record.write(["1-next-task"], {}, {})
+    record.set_target(["5-gone"])
+    starts = _start_points(monkeypatch)
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "two")
+    assert caught.value.code == 0
+    assert env.reports == [Outcome.HALTED]
+    assert starts == []
+    output = capsys.readouterr().out
+    assert "The run's record names a step the scenario file no longer holds" in output
+    assert str(record.path) in output
+    assert "5-gone" in output
+
+
+def test_run_scenario_halts_on_a_position_missed_inside_the_run(completion_env, monkeypatch, capsys):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_STEPS)
+    _completion_roadmap(env)
+
+    def misses(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+        raise PositionMiss("5-gone")
+
+    monkeypatch.setattr(main_module, "run_scenario", misses)
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "two")
+    assert caught.value.code == 0
+    assert env.reports == [Outcome.HALTED]
+    output = capsys.readouterr().out
+    assert "The run's record names a step the scenario file no longer holds" in output
+    assert str(_kept_record(env, "two").path) in output
+    assert "5-gone" in output
 
 
 def test_run_scenario_given_from_start_removes_the_kept_record_and_starts_at_the_top(completion_env, monkeypatch):
@@ -1988,6 +2052,27 @@ def test_run_gives_a_role_step_the_team_of_the_scenario_that_holds_it(completion
     assert handed == [
         ("planner", [_head(env, "builder")]),
         ("implementer", [_head(env, "razor")] if callee_has_a_team else []),
+    ]
+
+
+def test_run_prints_the_team_of_each_scenario_that_holds_a_heads_step_once(completion_env, monkeypatch, capsys):
+    """`top` holds no step a head plays though `teams` names it, `paired` is
+    called twice, and `lone` has no entry in `teams`."""
+    env = completion_env
+    env.scenario_settings = _team_settings(env, {"top": ["builder"], "paired": ["razor", "builder"]})
+    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    _write_template(env, "t.md", "Work in {project}.\n")
+    _write_scenario(env, "paired", "steps:\n" + _role("builder"))
+    _write_scenario(env, "lone", "steps:\n" + _role("razor"))
+    _write_scenario(env, "top", "steps:\n" + _role("planner") + _calls("paired") + _calls("lone") + _calls("paired"))
+    _recording_role_steps(monkeypatch)
+
+    _scenario_cli(env, monkeypatch, "top", roadmap=None)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("Team of ")] == [
+        "Team of 'paired': razor, builder",
+        "Team of 'lone': alone",
     ]
 
 
@@ -2191,6 +2276,28 @@ def test_the_shipped_implement_is_refused_on_the_shipped_roles_until_builder_is_
     assert str(settings_file) in str(caught.value)
     builder = {"runtime": "head", "head": {"repository": str(tmp_path), "owner": "o", "folder": "builder"}}
     main_module._check_run(tmp_path, common, loaded, scenario_settings({"builder": builder}), settings_file)
+
+
+def test_the_shipped_task_answers_each_stop_with_its_alert_and_then_a_rescue(tmp_path):
+    loaded = main_module._load_run(tmp_path, "implement", ["roadmap=ROADMAP"])
+    scenarios = {entry.name: entry.scenario for entry in loaded.scenarios}
+
+    calls = {step.value: step for step in scenarios["task"].steps if step.call is not None}
+    for called in ("planning", "build"):
+        answered = {
+            outcome: [(answer.kind, answer.value) for answer in answers]
+            for outcome, answers in calls[called].on.items()
+        }
+        assert answered == {
+            "exhausted": [("alert", "task-fail"), ("scenario", "rescue")],
+            "ESCALATION": [("alert", "escalation"), ("scenario", "rescue")],
+        }, called
+
+    assert scenarios["rescue"].arguments == ("roadmap",)
+    assert scenarios["rescue"].steps == (
+        Step("role", "builder", {"template": "rescue.md"}),
+        Step("command", "commit"),
+    )
 
 
 def test_a_called_role_step_may_name_what_stands_before_the_calls_up_the_chain(tmp_path):

@@ -205,8 +205,8 @@ def leaving_outcomes(
 
 class FilledNames(NamedTuple):
     """The names a scenario fills: `names`, those its steps carry, and
-    `printed`, those its steps print. They stay apart, as deposits and values
-    are held apart."""
+    `printed`, those its steps print. They stay apart, as a step's name is
+    handed as a path and a printed name as its text."""
 
     names: tuple[str, ...]
     printed: tuple[str, ...]

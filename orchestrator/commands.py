@@ -29,7 +29,7 @@ from .iteration_ref import share_iteration_state
 from .landing import land_task
 from .layout import _artifact_subdir
 from .plan_test_command import kept_text, run_plan_test_command
-from .ports import NO_TASK, StepCall, StepResult
+from .ports import NO_TASK, TASK, StepCall, StepResult
 from .protocol import (
     SCENARIO_ENGINE,
     TEST_PASS,
@@ -48,7 +48,7 @@ from .repositories import (
 )
 from .roadmap import parse_roadmap
 from .run_data import phase_tasks
-from .task_rounds import TASK, call_task, keep_round, require_scenario_engine, task_group
+from .task_rounds import call_task, keep_round, require_scenario_engine, task_group
 
 COMMITTED = "committed"
 STARTED = "started"
