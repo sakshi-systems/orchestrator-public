@@ -28,4 +28,4 @@ The task's record keeps the escalation, and a start of the script engine on it s
 
 ## Notification
 
-An escalation carries its own alert kind, `escalation`, in its own colour, listed in the alert table of [the common settings](settings.md#alerts). The alert is sent at the moment the escalation occurs: by the script engine at its fixed moment, by the scenario engine from the alert step its scenario puts there.
+An escalation carries its own alert kind, `escalation`, in its own colour, listed in the alert table of [the common settings](settings.md#alerts). The alert is sent at the moment the escalation occurs: by the script engine at its fixed moment, by the scenario engine from the alert step its scenario answers the escalation with, and by the run itself where no step answers it and the run ends on it.
