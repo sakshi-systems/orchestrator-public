@@ -270,8 +270,8 @@ class ClaudeHeadRuntime:
             os.killpg(pid, sig)
         except (ProcessLookupError, PermissionError):
             # macOS refuses a signal to a group in which only ended
-            # processes are left, so a refusal too means that nothing is
-            # left to end
+            # processes are left. Any refusal means that the group has
+            # no living process that Sakshi's user may signal
             pass
 
     async def _turn(self, session_id: str, cwd: Path, prompt: str) -> HeadTurn:
