@@ -51,7 +51,7 @@ sakshi hold <repository>/.ai-factory/architects/<owner>/<NN> --model <model> --e
 
 - `<repository>` is the directory of the repository the head works in. It has to exist.
 - `<owner>` is your own name in the family's form, the one your named roadmap and your run settings go by.
-- `<NN>` is the head's number, two digits, `01` for the first.
+- `<NN>` is the head's number, in digits alone, `01` for the first. It is taken as you write it: `7` and `07` are two heads.
 - `<model>` and `<effort>` are as Claude Code takes them, the effort one of `low`, `medium`, `high`, `xhigh` and `max`. Both are required for a new head.
 - `<role>` is the part the head plays, `builder`, `razor`, `navigator` or `architect`; repeat `--role` for a head with two. A head held without it is told that none is recorded and works with no role, also where its own memory names one.
 

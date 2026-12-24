@@ -114,15 +114,15 @@ def test_a_plain_file_and_a_dangling_link_are_no_owners(tmp_path) -> None:
     assert heads_of(tmp_path) == RepositoryHeads((), ())
 
 
-def test_a_file_of_a_two_digit_name_is_a_head_and_other_names_are_not(tmp_path) -> None:
+def test_files_named_by_digits_are_heads_by_number_and_other_names_are_not(tmp_path) -> None:
     owner = _architects(tmp_path) / "amy"
     owner.mkdir(parents=True)
-    for name in ("07", "1", "001", "notes"):
+    for name in ("120", "99", "7", "07", "notes"):
         (owner / name).write_text("", encoding="utf-8")
 
     found = heads_of(tmp_path)
 
-    assert [head.number for head in found.heads] == ["07"]
+    assert [head.number for head in found.heads] == ["07", "7", "99", "120"]
     assert isinstance(found.heads[0].address, LocatorFault)
     assert found.record_faults == ()
 

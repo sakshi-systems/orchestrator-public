@@ -2,7 +2,8 @@
 key with the file named.
 
 Standard library only, beside ``reviews``, whose repository and slug
-forms these settings share. Nothing of the run, the flow or Sakshi's
+forms these settings share, and the foundation's ``locator``, for the
+form of a head's number. Nothing of the run, the flow or Sakshi's
 root is imported.
 """
 
@@ -16,6 +17,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
+
+from foundation.locator import is_head_number
 
 from .reviews import (USER_NAME, is_repository, is_slug, is_user_name,
                       same_repository)
@@ -173,8 +176,8 @@ def _role(key: str, value: object, path: Path) -> RoleSettings:
         _fail(f"{key}.effort", "must be one of " + ", ".join(_EFFORTS),
               path)
     head = value["head"]
-    if not isinstance(head, str) or re.fullmatch(r"[0-9]{2}", head) is None:
-        _fail(f"{key}.head", "must be two decimal digits", path)
+    if not is_head_number(head):
+        _fail(f"{key}.head", "must be a string of the digits 0 to 9", path)
     return RoleSettings(seed=seed, user=user, model=model, effort=effort,
                         head=head, source=source)
 

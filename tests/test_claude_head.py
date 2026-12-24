@@ -494,6 +494,18 @@ def test_cancelling_a_turn_ends_its_child_and_grandchild(
     assert _gone(start["grandchild_pid"])
 
 
+def test_a_refused_signal_to_the_group_leaves_the_turn_its_answer(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    runtime, _, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM)
+
+    def refuse(pid: int, sig: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "killpg", refuse)
+    turn = asyncio.run(runtime.turn(session_id=SESSION_ID, cwd=work, prompt="hello"))
+    assert turn == HeadTurn("done", SESSION_ID)
+
+
 def test_a_child_ignoring_sigterm_is_killed_after_the_grace(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     runtime, record, work = _setup(monkeypatch, tmp_path, SUCCESS_STREAM,

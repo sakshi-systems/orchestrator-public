@@ -3,7 +3,7 @@ the team's record and their addresses from their locators, and beside them the
 faults of the records.
 
 An owner is a name under `<repository>/.ai-factory/architects/` whose own
-listing succeeds, and a head is a name of two decimal digits in that folder or
+listing succeeds, and a head is a name of decimal digits in that folder or
 an entry of the owner's record. A listing that finds no directory is no fault;
 any other failed listing is raised.  The module prints nothing.
 """
@@ -11,11 +11,11 @@ any other failed listing is raised.  The module prints nothing.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from typing import NamedTuple
 
-from foundation.locator import HeadAddress, HeadIdentity, LocatorFault, read_address
+from foundation.locator import (HeadAddress, HeadIdentity, LocatorFault,
+                                is_head_number, read_address)
 
 from .team_record import TeamRecordFault, read_roles
 
@@ -70,9 +70,9 @@ def heads_of(repository: Path) -> RepositoryHeads:
         except TeamRecordFault as e:
             fault = e
             faults.append(e)
-        folders = {name for name in names
-                   if re.fullmatch(r"[0-9]{2}", name)}
-        for number in sorted(folders | roles.keys()):
+        folders = {name for name in names if is_head_number(name)}
+        for number in sorted(folders | roles.keys(),
+                             key=lambda number: (int(number), number)):
             try:
                 address = read_address(
                     HeadIdentity(repository, owner, number))

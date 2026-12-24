@@ -12,12 +12,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from foundation.locator import HeadIdentity, identity_of_folder
+from foundation.locator import HeadIdentity, identity_of_folder, is_head_number
 from foundation.whole_file import write_whole
 
 from .reviews import is_slug
@@ -82,8 +81,8 @@ def _entry(key: str, value: object,
         if name not in value:
             _missing(f"{key}.{name}", path)
     folder = value["folder"]
-    if not isinstance(folder, str) or re.fullmatch(r"[0-9]{2}", folder) is None:
-        _fail(f"{key}.folder", "must be two decimal digits", path)
+    if not is_head_number(folder):
+        _fail(f"{key}.folder", "must be a string of the digits 0 to 9", path)
     return folder, _roles(f"{key}.roles", value["roles"], path)
 
 

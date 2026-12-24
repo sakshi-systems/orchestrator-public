@@ -268,7 +268,10 @@ class ClaudeHeadRuntime:
         # the child leads its own session, so its process group is its pid
         try:
             os.killpg(pid, sig)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # macOS refuses a signal to a group in which only ended
+            # processes are left, so a refusal too means that nothing is
+            # left to end
             pass
 
     async def _turn(self, session_id: str, cwd: Path, prompt: str) -> HeadTurn:

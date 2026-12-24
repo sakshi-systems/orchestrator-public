@@ -67,8 +67,8 @@ def test_written_roles_read_back_and_the_other_entries_are_kept(tmp_path) -> Non
     assert list(read_roles(owner).items()) == [
         ("01", ("builder",)), ("02", ("razor", "navigator"))]
 
-    assert write_roles(_head(tmp_path, "03"), ["musafir"]) is True
-    assert list(read_roles(owner)) == ["01", "02", "03"]
+    assert write_roles(_head(tmp_path, "131"), ["musafir"]) is True
+    assert list(read_roles(owner)) == ["01", "02", "131"]
 
     text = (owner / RECORD_NAME).read_text(encoding="utf-8")
     assert text == json.dumps(json.loads(text), indent=2) + "\n"
@@ -85,7 +85,7 @@ def test_written_roles_read_back_and_the_other_entries_are_kept(tmp_path) -> Non
     ({"heads": {}}, "heads"),
     ({"heads": ["a head"]}, "heads[0]"),
     *[({"heads": [_fields(folder=value)]}, "heads[0].folder")
-      for value in (1, "1", "001", "\u0660\u0661")],
+      for value in (1, "\u0660\u0661")],
     ({"heads": [_fields("01"), _fields("01", roles=["razor"])]}, "heads[1].folder"),
     ({"heads": [_fields(roles="razor")]}, "heads[0].roles"),
     ({"heads": [_fields(roles=[])]}, "heads[0].roles"),

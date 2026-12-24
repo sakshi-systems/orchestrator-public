@@ -107,10 +107,11 @@ def test_every_locator_fault_reaches_send_as_a_non_send(tmp_path, monkeypatch, k
     assert result.reason and str(tmp_path) in result.reason
 
 
-def test_a_head_folder_is_read_into_its_parts():
-    identity = identity_of_folder("/srv/code/orchestrator/.ai-factory/architects/max/01")
+@pytest.mark.parametrize("number", ["01", "7", "131"])
+def test_a_head_folder_is_read_into_its_parts(number):
+    identity = identity_of_folder(f"/srv/code/orchestrator/.ai-factory/architects/max/{number}")
 
-    assert identity == HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder="01")
+    assert identity == HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder=number)
     assert isinstance(identity.repository, Path)
 
 
@@ -134,8 +135,7 @@ def test_a_folder_through_a_link_is_read_as_its_text(tmp_path):
     "/srv/code/../other/.ai-factory/architects/max/01",
     "/srv/code/ai-factory/architects/max/01",
     "/srv/code/.ai-factory/max/01",
-    "/srv/code/.ai-factory/architects/max/1",
-    "/srv/code/.ai-factory/architects/max/001",
+    "/srv/code/.ai-factory/architects/max/01\n",
     "/srv/code/.ai-factory/architects/max/ab",
     "/srv/code/.ai-factory/architects/max/\u0660\u0661",
     "/.ai-factory/architects/max/01",

@@ -1,5 +1,6 @@
 """The one home of reading a head's locator: a head's address in its folder,
-and of the rule a name passes to be one path component.
+of the rule a name passes to be one path component, and of the rule of what a
+head's number is.
 
 A head's folder is `<repository>/.ai-factory/architects/<owner>/<folder>/`,
 holding `address.json` or the legacy `address.md`. The way back, from such a
@@ -11,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -94,6 +94,12 @@ def is_single_component(value: object) -> bool:
     separator the platform names, not `.` or `..`, and text the filesystem can
     name."""
     return _why_not_component(value) is None
+
+
+def is_head_number(value: object) -> bool:
+    """True for a head's number: a nonempty string of the characters `0` to `9`
+    alone, of any length and with any beginning."""
+    return isinstance(value, str) and value.isascii() and value.isdigit()
 
 
 def _component(identity: HeadIdentity, field: str, value: str) -> str:
@@ -233,8 +239,8 @@ def _why_not_head_folder(folder: str) -> str | None:
         return "does not end in `.ai-factory/architects/<owner>/<folder>`"
     if not is_single_component(owner):
         return "has an owner that is not a single path component"
-    if re.fullmatch(r"[0-9]{2}", number) is None:
-        return "has a folder number that is not two decimal digits"
+    if not is_head_number(number):
+        return "has a folder number that is not of the digits 0 to 9 alone"
     return None
 
 

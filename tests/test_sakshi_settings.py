@@ -42,7 +42,7 @@ def _settings() -> dict:
                         "user": "review_musafir",
                         "model": "claude-3",
                         "effort": "medium",
-                        "head": "04",
+                        "head": "131",
                     },
                 },
             }
@@ -105,7 +105,7 @@ def test_full_settings_load_as_read(tmp_path) -> None:
         model="claude-3", effort="high", head="01")
     assert team.musafir == RoleSettings(
         seed=Path("/srv/seeds/musafir"), user="review_musafir",
-        model="claude-3", effort="medium", head="04")
+        model="claude-3", effort="medium", head="131")
 
 
 def test_a_source_loads_and_is_kept(tmp_path) -> None:
@@ -259,7 +259,7 @@ def _sentinel_payloads():
                      ("roles.architect.effort", "must be one of"),
                      id="role-effort-string"),
         pytest.param(lambda: _role(head=SENTINEL),
-                     ("roles.architect.head", "must be two decimal digits"),
+                     ("roles.architect.head", "must be a string of the digits 0 to 9"),
                      id="role-head-string"),
         pytest.param(lambda: _role(model=[SENTINEL]),
                      ("roles.architect.model", "must be a non-empty string"),
