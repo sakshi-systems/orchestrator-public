@@ -19,7 +19,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from .git_runner import GitError, run_git
+from foundation.git_runner import GitError, run_git
+
 from .reviews import ReviewRequest, is_slug
 from .waiting import wait_out
 

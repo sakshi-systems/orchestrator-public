@@ -19,8 +19,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from foundation.whole_file import write_whole
+
 from .errors import HaltError
-from .exchange import answer_copy, project_digest, remove_call, remove_calls, write_whole
+from .exchange import answer_copy, project_digest, remove_call, remove_calls
 from .places import place_key
 from .ports import RoleSession
 

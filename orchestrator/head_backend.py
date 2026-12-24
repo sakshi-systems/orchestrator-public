@@ -9,7 +9,10 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from . import courier
+from foundation.locator import HeadIdentity
+from foundation.whole_file import write_whole
+
+from .courier import SendResult
 from .errors import HeadNotReachedError
 from .exchange import (
     POLL_SECONDS,
@@ -17,10 +20,8 @@ from .exchange import (
     answer_command,
     exchange_paths,
     standing_id,
-    write_whole,
 )
 from .instructions import role_opening
-from .locator import HeadIdentity
 
 _COVER = "You have a new assignment: read {message} and follow its instructions."
 
@@ -62,7 +63,8 @@ class HeadAgentBackend:
     """
 
     def __init__(
-        self, identity: HeadIdentity, root: Path, settings_file: Path, *, send=courier.send, sleep=time.sleep,
+        self, identity: HeadIdentity, root: Path, settings_file: Path, *,
+        send: Callable[[HeadIdentity, str], SendResult], sleep=time.sleep,
     ) -> None:
         self.identity = identity
         self._root = root

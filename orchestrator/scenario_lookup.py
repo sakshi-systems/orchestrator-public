@@ -36,9 +36,10 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from foundation.locator import HeadIdentity, is_single_component
+
 from .errors import ScenarioRefusal
 from .instructions import SHARED_PROMPTS_DIR
-from .locator import HeadIdentity, is_single_component
 
 SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 TEMPLATES_DIR = SCENARIOS_DIR / "templates"

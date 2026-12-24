@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator import seeds
-from orchestrator.sakshi_settings import (ReviewedRepository, ReviewTeam,
-                                          RoleSettings, SakshiSettings)
-from orchestrator.seeds import lay_seeds
+from sakshi import seeds
+from sakshi.sakshi_settings import (ReviewedRepository, ReviewTeam,
+                                    RoleSettings, SakshiSettings)
+from sakshi.seeds import SeedFault, lay_seeds
 
 from tests.conftest import GitStand, git_in
 
@@ -49,6 +49,35 @@ def test_a_seed_is_cloned_into_an_empty_directory(
     assert (seed / ".git").exists()
     assert (seed / "file.txt").read_text(encoding="utf-8") == \
         "the first content\n"
+
+
+def test_a_source_with_no_repository_is_a_seed_fault(tmp_path: Path) -> None:
+    seed = tmp_path / "seeds" / "reviewer-1"
+    seed.parent.mkdir()
+    seed.mkdir()
+
+    with pytest.raises(SeedFault) as raised:
+        asyncio.run(lay_seeds(_settings([
+            _role(seed, str(tmp_path / "no-origin"))])))
+
+    assert str(raised.value).startswith(
+        f"Seed {seed.resolve()} cannot be laid: ")
+
+
+def test_a_seed_s_path_taken_by_something_else_is_no_seed_fault(
+        tmp_path: Path, git_stand: GitStand) -> None:
+    seed = tmp_path / "seeds" / "reviewer-1"
+    seed.parent.mkdir()
+    seed.mkdir()
+    (seed / "note.txt").write_text("a person's file\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as raised:
+        asyncio.run(lay_seeds(_settings([
+            _role(seed, str(git_stand.origin))])))
+
+    assert not isinstance(raised.value, SeedFault)
+    assert str(raised.value) == \
+        f"Seed {seed.resolve()} is neither empty nor a repository"
 
 
 def test_an_update_moves_a_seed_to_the_remotes_new_head(

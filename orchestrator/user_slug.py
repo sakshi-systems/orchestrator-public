@@ -20,7 +20,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .git_runner import run_git_sync
+from foundation.git_runner import run_git_sync
 
 
 # The part of the no-slug halt text every caller shares: a fixed first

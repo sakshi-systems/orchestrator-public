@@ -3,7 +3,7 @@ on."""
 
 import pytest
 
-from orchestrator.reviews import (
+from sakshi.reviews import (
     ReviewAnswer,
     ReviewRefusal,
     ReviewRefused,

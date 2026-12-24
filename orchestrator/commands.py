@@ -15,6 +15,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
+from foundation.whole_file import write_whole
+
 from .artifact_layout import (
     PLANS_DIRNAME,
     TEST_RUN_STEP,
@@ -24,7 +26,7 @@ from .artifact_layout import (
     sidecar_path,
 )
 from .errors import HaltError
-from .exchange import answer_copy, write_whole
+from .exchange import answer_copy
 from .iteration_ref import share_iteration_state
 from .landing import land_task
 from .layout import _artifact_subdir

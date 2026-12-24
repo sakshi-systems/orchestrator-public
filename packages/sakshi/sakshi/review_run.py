@@ -16,7 +16,7 @@ import asyncio
 import uuid
 from collections.abc import Callable, Mapping
 
-from .heads import HeadRuntimeProtocol, HeadTurn, HeadTurnError
+from .heads import HeadRuntimeProtocol, HeadTurnError
 from .review_intake import (AcceptedReview, ReviewIntake, ReviewRecord,
                             ReviewState)
 from .review_workspace import ReviewWorkspaces, Workspace

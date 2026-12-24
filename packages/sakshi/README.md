@@ -1,0 +1,137 @@
+# Sakshi
+
+> The always-running process that holds your long-lived Claude sessions and shows them in Zed.
+
+Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived Claude session with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. She is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
+
+## What she needs
+
+- macOS, for `sakshi setup`
+- Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and git
+- Node 22 or newer, with npm
+- Claude Code, installed and logged in for the same user
+- [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer, since the older ones do not take the folder and the roles a head is told at its start
+- Zed, for the window
+
+## Install
+
+Sakshi is installed as a tool from a release tag of this repository, in an environment of her own:
+
+```bash
+uv tool install "git+https://github.com/sakshi-systems/orchestrator-public@sakshi-vX.Y.Z#subdirectory=packages/sakshi"
+```
+
+`sakshi-vX.Y.Z` is the tag of Sakshi's release to install; the repository's other tags are the orchestrator's. The quotes belong to the command, since `#` stands in it. Where the shell does not find `sakshi` afterwards, `uv tool update-shell` puts uv's commands on the `PATH`.
+
+**If you have an older orchestrator, update it first.** An orchestrator installed before Sakshi was a package of her own has a command `sakshi` itself: `uv tool list` then shows `sakshi` among the commands of `orchestrator`. Update that orchestrator by [its own install](https://github.com/sakshi-systems/orchestrator-public#install) before you install Sakshi. uv refuses to install Sakshi over that command, and where it is forced, the orchestrator's next update deletes the command without a word.
+
+## Set-up
+
+Open a new terminal and call this once, as yourself and without `sudo`, which it refuses:
+
+```bash
+sakshi setup
+```
+
+It lays three things, in this order, and says of each whether it `stood`, was `laid` or was `corrected`. A second call puts right what differs.
+
+1. **The adapter,** `claude-agent-acp`, through which she starts Claude, at the version this release names. npm installs it into `~/.local/state/sakshi/adapter/`, and the first install can take some minutes.
+2. **The head's line,** one `SessionStart` hook in `~/.claude/settings.json`. It tells a head its folder and its roles, and says nothing in any other session. Your other settings in that file stay as they are, and a file that cannot be read as settings is refused and left.
+3. **The service,** `~/Library/LaunchAgents/sakshi-systems.sakshi.plist`, which starts her when you log in and again after a fault.
+
+Where no Sakshi runs, the set-up starts her. Node and npm are never installed for you: where one is missing, the set-up names it and lays nothing.
+
+**The `PATH` of your heads is the `PATH` of that terminal.** The set-up writes the `PATH` of the shell that calls it into the service, and that is what the commands of every head find: `sakshi`, `node`, `claude`, `git`, `uv`, `gh`. So call it again when your `PATH` has changed, and then call `sakshi setup --restart`. Nothing else of the shell is taken. Another variable the heads need, a proxy's address for one, stands under `env` in the Claude settings, `~/.claude/settings.json`.
+
+## A first head
+
+```bash
+sakshi hold <repository>/.ai-factory/architects/<owner>/<NN> --model <model> --effort <effort> --role <role>
+```
+
+- `<repository>` is the directory of the repository the head works in. It has to exist.
+- `<owner>` is your own name in the family's form, the one your named roadmap and your run settings go by.
+- `<NN>` is the head's number, two digits, `01` for the first.
+- `<model>` and `<effort>` are as Claude Code takes them, the effort one of `low`, `medium`, `high`, `xhigh` and `max`. Both are required for a new head.
+- `<role>` is the part the head plays, `builder`, `razor`, `navigator` or `architect`; repeat `--role` for a head with two. A head held without it is told that none is recorded and works with no role, also where its own memory names one.
+
+`<owner>` is made from the part of `git config user.email`, as that repository has it, before the `@`: in lower case, with every run of characters other than the letters a to z and digits made one hyphen, and none left at either end. So `Jane.Doe` gives `jane-doe`. Where that yields nothing, it is made from `git config user.name` in the same way. `sakshi hold` takes any name here and does not check it, so under another name the head lies apart from your roadmap and your run settings.
+
+The folder is the head's memory, and the head founds it where it is not there. The command answers when the session is open and prints the session's id. Sakshi then names the session and starts the head.
+
+**A held head asks no permission.** Every session Sakshi holds runs in Claude's `bypassPermissions` mode, also one that lived under another mode before. Hold only a head you would let work that way.
+
+**A session that lives already** is taken in with its history by adding `--session <id>`, where it is a session of that repository. The id is the name of its `.jsonl` file under `~/.claude/projects/`. First close a chat of that session that is open anywhere else, in Zed or in a terminal: two processes on one session would write one transcript. Close it and do not delete it, since that may delete the transcript.
+
+## The window
+
+The set-up ends by printing an entry of `agent_servers`, with the real path of `sakshi` in it:
+
+```json
+"agent_servers": {
+  "Sakshi": {
+    "type": "custom",
+    "command": "/Users/<you>/.local/bin/sakshi",
+    "args": [
+      "window"
+    ],
+    "env": {}
+  }
+}
+```
+
+Put it into Zed's settings. Where these have `agent_servers` already, put the `"Sakshi"` part into it.
+
+Then import Sakshi's threads from Zed's history, once. Each head is a row there, opened like any chat. A head added later wants the import once more. A new chat of Sakshi's in Zed makes no head, and is refused with words that say how one is held.
+
+## Updating
+
+1. Install the next tag with `--force`; `uv tool upgrade` does not move an install pinned to a tag:
+
+   ```bash
+   uv tool install --force "git+https://github.com/sakshi-systems/orchestrator-public@sakshi-vX.Y.Z#subdirectory=packages/sakshi"
+   ```
+
+2. Call `sakshi setup`, which brings the adapter to the version of the new release.
+3. Call `sakshi setup --restart`, since a living Sakshi runs the old code until then.
+
+Call it in a terminal, since in a head she holds it is refused. A turn still running after 30 seconds is cut, so pick the moment. The heads come back by themselves with their history. A chat that was open in Zed meanwhile says that Sakshi has closed the window, and its "Retry" opens the head again once she runs. Where the restart was broken off, call it again.
+
+## When she is not running
+
+Zed says so in the chat, by one of two lines:
+
+- `Sakshi has closed the window at <path>`, in a chat that was open when she stopped, by a restart too.
+- `Sakshi is not running: nothing answers at <path>`, in a chat that is opened or tried again while she is down.
+
+Once she runs again, Zed's "Retry" in that chat opens the head again with its whole history, a turn that was cut included.
+
+Her log is `~/.local/state/sakshi/sakshi.log`. After a fault the service starts her again. A start she refuses, for an invalid settings file for one, is not tried again: the log says why, and `sakshi setup` starts her once the cause is mended.
+
+She can tell you by a Telegram bot. Her settings file, `~/.local/state/sakshi/sakshi.json`, is optional and holds the bot:
+
+```json
+{
+  "telegram_bot_token": "<token>",
+  "telegram_chat_id": "<chat id>",
+  "telegram_alerts": ["stop"]
+}
+```
+
+The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it she tells you of a start she refused, of a head she could not hold, and of a head for which she saw no completed compaction. She reads the file at her start, so after a change call `sakshi setup --restart`, which refuses a file she could not read and leaves her running. Two refusals she cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory she cannot enter or make. Her log lies in that directory too, so there `sakshi setup` says why.
+
+## The way back
+
+```bash
+sakshi setup --remove
+uv tool uninstall sakshi
+```
+
+Keep this order, since the second command takes away the one that does the first. Type the first in a terminal: in a head she holds it is refused. It takes away the service, which ends her, then the head's line and the adapter. Where a Sakshi started by hand is still running, it says so and leaves the last two: end her where she was started, and call it again.
+
+What stays:
+
+- the list of the heads, the settings, the records and the log, in `~/.local/state/sakshi/`
+- each head's folder, in its repository
+- the sessions, in `~/.claude/projects/`
+- the entry in Zed's settings, which is yours to take out

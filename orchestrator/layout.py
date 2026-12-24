@@ -5,8 +5,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from foundation.git_runner import run_git_sync
+
 from .errors import HaltError
-from .git_runner import run_git_sync
 
 
 def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:

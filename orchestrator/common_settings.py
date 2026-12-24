@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from .locator import is_path_text, is_single_component
+from foundation.locator import is_path_text, is_single_component
 
 CONFIGS_DIR = Path(__file__).parent / "configs"
 

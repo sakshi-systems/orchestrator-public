@@ -1,4 +1,4 @@
-"""Tests for orchestrator.review_workspace: real git against a local
+"""Tests for sakshi.review_workspace: real git against a local
 bare origin that holds the pull request's head."""
 
 from __future__ import annotations
@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator import review_workspace
-from orchestrator.git_runner import GitError
-from orchestrator.review_workspace import (ReviewWorkspaceError,
-                                           ReviewWorkspaces, Workspace)
-from orchestrator.reviews import ReviewRequest
+from foundation.git_runner import GitError
+from sakshi import review_workspace
+from sakshi.review_workspace import (ReviewWorkspaceError,
+                                     ReviewWorkspaces, Workspace)
+from sakshi.reviews import ReviewRequest
 
 from tests.conftest import GitStand, git_in
 

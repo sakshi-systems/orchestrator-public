@@ -23,10 +23,12 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from foundation.locator import HeadIdentity
+from foundation.whole_file import write_whole
+
 from .errors import EmptyAnswerError, HaltError
-from .exchange import answer_copy, write_whole
+from .exchange import answer_copy
 from .instructions import compose_assignment, compose_instructions, role_opening
-from .locator import HeadIdentity
 from .ports import (
     DONE,
     ESCALATION,

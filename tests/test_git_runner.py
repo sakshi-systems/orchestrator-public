@@ -1,4 +1,4 @@
-"""Tests for orchestrator.git_runner: the real git in a hermetic clone.
+"""Tests for foundation.git_runner: the real git in a hermetic clone.
 
 The process tests ask a pid that the alias itself writes to a file and
 poll ``os.kill(pid, 0)``, never pgrep: on macOS ``pgrep -a`` prints
@@ -19,8 +19,8 @@ import pytest
 
 import subprocess
 
-from orchestrator import git_runner
-from orchestrator.git_runner import GitError, run_git, run_git_sync
+from foundation import git_runner
+from foundation.git_runner import GitError, run_git, run_git_sync
 
 from tests.conftest import GitStand
 

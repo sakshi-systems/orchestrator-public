@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from foundation.git_runner import REPOSITORY_LOCATION_VARIABLES
 from orchestrator import courier as courier_module
 from orchestrator import surface as surface_module
-from orchestrator.git_runner import REPOSITORY_LOCATION_VARIABLES
 
 
 # The real check, kept so a test that proves the check sets it back in its own body.

@@ -13,10 +13,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .git_runner import GitError, run_git
+from foundation.git_runner import GitError, run_git
+
 from .sakshi_settings import SakshiSettings
 
 _TIMEOUT = 300.0
+
+
+class SeedFault(SystemExit):
+    """Git could not lay a seed, which may mend itself, since a login can
+    come before the network."""
 
 
 async def lay_seeds(settings: SakshiSettings) -> None:
@@ -26,9 +32,9 @@ async def lay_seeds(settings: SakshiSettings) -> None:
     A directory that is absent or empty is cloned from its source; a
     directory holding `.git` is pointed at its source and then fetched
     and reset to the source's head; anything else stops Sakshi naming
-    the path. A seed that cannot be laid stops Sakshi naming the path
-    and git's text. A laid seed's directory ends 0o755 while its files
-    take run_git's umask.
+    the path. A seed that cannot be laid stops Sakshi by a SeedFault
+    naming the path and git's text. A laid seed's directory ends 0o755
+    while its files take run_git's umask.
     """
     seen: set[Path] = set()
     for repository in settings.repositories.values():
@@ -60,7 +66,7 @@ async def _lay_one(seed: Path, source: str) -> None:
             await _git(["clone", "--quiet", "--", source, str(seed)],
                        Path("/"))
     except GitError as e:
-        raise SystemExit(f"Seed {seed} cannot be laid: {e.text}") from None
+        raise SeedFault(f"Seed {seed} cannot be laid: {e.text}") from None
     try:
         seed.chmod(0o755)
     except OSError as e:

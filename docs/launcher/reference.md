@@ -19,10 +19,10 @@ The default evidence root is `~/.local/state/orchestrator/invocations`. An expli
 The waiter uses the installed launcher's Python executable and its own process session. Its stdin is the null device; stdout/stderr go to `waiter.log`. The ordinary child inherits that detached session, caller cwd and normal environment. Its stdin is null and combined stdout/stderr go to `run.log`. The child of a script engine command has this argv:
 
 ```text
-PYTHON -m orchestrator.main MODE TARGET --completion-file ABSOLUTE_PROOF_PATH --invocation-id INVOCATION_UUID
+PYTHON -P -m orchestrator.main MODE TARGET --completion-file ABSOLUTE_PROOF_PATH --invocation-id INVOCATION_UUID
 ```
 
-and the child of a launched `run` the same with `run SCENARIO` in place of `MODE`, each `--arg` and `--from-start` the launch was given, and `--lock-fd FD` ([Project lock](#project-lock)). `PYTHON` is `sys.executable`, `MODE` is `implement` or `test`, and the proof path is `completion.json` in the fresh directory. The ordinary child has no run timeout.
+and the child of a launched `run` the same with `run SCENARIO` in place of `MODE`, each `--arg` and `--from-start` the launch was given, and `--lock-fd FD` ([Project lock](#project-lock)). `PYTHON` is `sys.executable`, `MODE` is `implement` or `test`, and the proof path is `completion.json` in the fresh directory. `-P`, with which the waiter is started too, keeps the caller's directory off Python's import path, so a launched run is the code of the install whose launcher started it, wherever it is launched from, a checkout of the orchestrator included. The ordinary child has no run timeout.
 
 ## Launch pointer
 
@@ -66,6 +66,8 @@ The two outcomes are the same for both engines, and what makes each is stated un
 | `run.log` | Full combined ordinary CLI output |
 | `waiter.log` | Actual child exit/outcome or child-creation error, and the courier's send diagnostics |
 | `completion.json` | The unchanged child-owned terminal proof, when publication is possible |
+
+The ordinary command writes each of its lines out when it prints it. So `run.log` can be read while the run works, holds its lines and git's in the order they were written, and keeps every line printed before a run was killed.
 
 The waiter neither rewrites the proof nor publishes auxiliary result/delivery records. Its ordinary subprocess observations are logged rather than serialized into another status schema. A child-creation failure selects negative completion and has no actual child exit to report.
 

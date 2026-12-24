@@ -1,17 +1,25 @@
-"""Claude CLI adapter — ClaudeAgentBackend and its native role policy, resolving and launching the claude CLI, classifying results, and retries."""
+"""The Claude CLI adapter: ClaudeAgentBackend with its native role policy, the
+launch of a role's turn and its retries, what a turn's stream says of the
+login's limits, and the read of `/usage`."""
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
-import uuid
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
+
+from foundation.claude_facts import (
+    COMPACTION_SWITCH,
+    TURN_DISALLOWED_TOOLS,
+    TURN_ENVIRONMENT,
+    classify_result,
+    is_overloaded,
+    resolve_claude,
+)
 
 from . import state
 from .errors import NetworkError, RateLimitError
@@ -27,198 +35,60 @@ from .process_control import (
 MAX_RETRIES = 3
 RETRY_DELAY = 30  # seconds
 
-# Shared with the head runtime: a turn is the process's whole life, so the
-# flags that end background work with the turn are the same everywhere.
-TURN_DISALLOWED_TOOLS = "Monitor,ScheduleWakeup,CronCreate"
-TURN_ENVIRONMENT = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
-
-
-def _is_overloaded(result_text: str) -> bool:
-    """True if result_text names an API overload."""
-    return "overloaded" in result_text.lower() or "529" in result_text
-
-
-_TRANSPORT_MARKERS = (
-    "connection closed mid-response",
-    "connection error",
-    "connection reset",
-    "econnreset",
-    "fetch failed",
-    "socket hang up",
-)
-
-
-def _is_transport_fault(result_text: str) -> bool:
-    """True if result_text names a transport failure, case-insensitively, as a substring."""
-    lowered = result_text.lower()
-    return any(marker in lowered for marker in _TRANSPORT_MARKERS)
-
-
-def _classify_result(parsed_final: dict, result_text: str, returncode: int,
-                     is_error: bool, attempt: int, max_retries: int) -> str:
-    """Classify a finished Claude CLI invocation into the terminal action
-    `_run_claude` should take.
-
-    Returns one of the literals `"retry" | "ratelimit" | "network_halt" |
-    "error" | "ok"`, deciding in this precedence — what outranks what:
-
-    - An overloaded result text retries while `attempt < max_retries`;
-      past the budget it falls through to the rules below.
-    - A transport-fault text on a nonzero exit retries while the budget
-      lasts, and once the budget is spent halts as a network fault
-      (`"network_halt"`).
-    - A missing `result` event (`not parsed_final`) on a nonzero exit is
-      an infra death, not a task outcome, and goes the same way: retry
-      while the budget lasts, then `"network_halt"`.
-    - A rate-limit text ("hit your limit" / "resets") outranks a
-      task-level error both on a nonzero exit and on a zero-exit
-      `is_error` result (`"ratelimit"`).
-    - What is left is a task-level `"error"` or `"ok"`.
-    """
-    no_result = not parsed_final
-
-    if _is_overloaded(result_text) and attempt < max_retries:
-        return "retry"
-    if _is_transport_fault(result_text) and returncode != 0 and attempt < max_retries:
-        return "retry"
-    if _is_transport_fault(result_text) and returncode != 0:
-        return "network_halt"
-    if no_result and returncode != 0 and attempt < max_retries:
-        return "retry"
-    if no_result and returncode != 0:
-        return "network_halt"
-    if returncode != 0 and ("hit your limit" in result_text.lower() or "resets" in result_text.lower()):
-        return "ratelimit"
-    if returncode != 0:
-        return "error"
-    if is_error and ("hit your limit" in result_text.lower() or "resets" in result_text.lower()):
-        return "ratelimit"
-    if is_error:
-        return "error"
-    return "ok"
-
-
-def _sorted_nvm_node_dirs(dirs: list[Path]) -> list[Path]:
-    """Sort nvm version directories highest-version-first, semver-aware.
-
-    Parses each `Path.name` by stripping a leading "v" and taking the
-    leading run of all-decimal ("." separated) segments into an int tuple
-    (e.g. "v18.20.4" -> (18, 20, 4)). Directories with at least one
-    parseable leading segment always outrank ones with none; unparseable
-    names (e.g. "system", "lts", a stray file) sort last, ordered among
-    themselves by their string name. Never raises, including on an empty
-    list or names with mixed/trailing non-integer segments.
-    """
-
-    def parse_version(d: Path) -> tuple[int, ...] | None:
-        name = d.name[1:] if d.name.startswith("v") else d.name
-        version: list[int] = []
-        for segment in name.split("."):
-            if not segment.isdecimal():
-                break
-            version.append(int(segment))
-        return tuple(version) if version else None
-
-    parseable: list[tuple[tuple[int, ...], Path]] = []
-    unparseable: list[Path] = []
-    for d in dirs:
-        version = parse_version(d)
-        if version is not None:
-            parseable.append((version, d))
-        else:
-            unparseable.append(d)
-
-    parseable.sort(key=lambda pair: pair[0], reverse=True)
-    unparseable.sort(key=lambda d: d.name)
-    return [d for _, d in parseable] + unparseable
-
-
-def _resolve_claude() -> str:
-    """Return the absolute path to the claude CLI, or raise if not found."""
-    path = shutil.which("claude")
-    if path:
-        return path
-    # nvm installs into a versioned directory that may not be in a subprocess PATH
-    nvm_base = Path.home() / ".nvm" / "versions" / "node"
-    if nvm_base.is_dir():
-        for node_dir in _sorted_nvm_node_dirs(list(nvm_base.iterdir())):
-            candidate = node_dir / "bin" / "claude"
-            if candidate.exists():
-                return str(candidate)
-    raise FileNotFoundError(
-        "claude CLI not found. Install it with: npm install -g @anthropic-ai/claude-code"
-    )
-
-
 _CLAUDE_BIN: str | None = None
 
 
-def claude_config_dir() -> Path:
-    """Return Claude's configuration directory, read from the environment at
-    call time: `CLAUDE_CONFIG_DIR` when set to a non-empty value, else
-    `~/.claude`."""
-    value = os.environ.get("CLAUDE_CONFIG_DIR")
-    if value:
-        return Path(value)
-    return Path.home() / ".claude"
+def _child_env() -> dict[str, str]:
+    """The caller's environment without the compaction switch, with the turn's variables laid over it."""
+    return {**{k: v for k, v in os.environ.items() if k != COMPACTION_SWITCH}, **TURN_ENVIRONMENT}
 
 
-def is_session_id(value: str) -> bool:
-    """True only when value is a canonical lowercase hyphenated UUID string."""
-    try:
-        parsed = uuid.UUID(value)
-    except (ValueError, AttributeError, TypeError):
-        return False
-    return value == str(parsed)
+def turn_limits(lines: Iterable[str]) -> list[dict]:
+    """The `rate_limit_info` objects of a Claude stream's `rate_limit_event` lines, in their order and as they came.
 
-
-def session_start_directory(session_id: str) -> Path | None:
-    """Return the directory the Claude session was saved for, or None.
-
-    The session's transcript is `<config dir>/projects/<project key>/<id>.jsonl`;
-    the project key cannot be rebuilt from the directory (non-ASCII and long
-    paths mangle it), so every project directory is searched and the session
-    id must match exactly one transcript. The first transcript entry whose
-    `cwd` is a non-empty string names the directory the session was saved for;
-    lines that are not JSON objects are skipped. None is returned for an id
-    that is not a session id (before anything touches the filesystem), for no
-    match, more than one match, an unreadable or undecodable transcript and a
-    transcript carrying no `cwd`.
+    A line that is no JSON object and an event whose `rate_limit_info` is no
+    object are passed over, and nothing a line may hold raises. Which window
+    of the login's limit an object names is its reader's to know.
     """
-    if not is_session_id(session_id):
-        return None
-    matches = list(claude_config_dir().glob(f"projects/*/{session_id}.jsonl"))
-    if len(matches) != 1:
-        return None
-    try:
-        with matches[0].open("r", encoding="utf-8") as transcript:
-            for line in transcript:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                cwd = entry.get("cwd")
-                if isinstance(cwd, str) and cwd:
-                    return Path(cwd)
-    except (OSError, UnicodeDecodeError):
-        return None
-    return None
+    limits: list[dict] = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            # Not JSONDecodeError alone: an integer over Python's digit limit
+            # raises a plain ValueError, and deep nesting a RecursionError.
+            continue
+        if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+            continue
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict):
+            limits.append(info)
+    return limits
 
 
 def _run_claude(
     prompt: str,
     cwd: str,
+    tell_limits: Callable[[list[dict]], None],
     system_prompt: str | None = None,
     session_id: str | None = None,
     model: str | None = None,
     effort: str | None = None,
 ) -> tuple[str, str]:
-    """Run claude CLI and return (output_text, session_id)."""
+    """Run claude CLI and return (output_text, session_id).
+
+    `tell_limits` is called each time a process of the call has ended, a
+    retried one's included, with what `turn_limits` gives of its lines, an
+    empty list where the stream said nothing of the limit. It comes before the
+    result is judged, so a turn that then raises has told.
+
+    An exception raised while the turn's output is read ends the turn's process
+    and goes on; `KeyboardInterrupt` alone becomes an exit with `130`. Such a
+    turn tells nothing.
+    """
     global _CLAUDE_BIN
     if _CLAUDE_BIN is None:
-        _CLAUDE_BIN = _resolve_claude()
+        _CLAUDE_BIN = resolve_claude()
 
     cmd = [
         _CLAUDE_BIN,
@@ -239,7 +109,7 @@ def _run_claude(
     elif system_prompt:
         cmd.extend(["--system-prompt", system_prompt])
 
-    env = {**os.environ, **TURN_ENVIRONMENT}
+    env = _child_env()
 
     for attempt in range(1, MAX_RETRIES + 1):
         print(f"\n--- Claude agent ({cwd}) ---")
@@ -278,9 +148,13 @@ def _run_claude(
             else:
                 print("\n>>> Interrupted (session_id not yet received).")
             sys.exit(130)
+        except BaseException:
+            kill_active_child()
+            raise
 
         proc.wait()
         state.active_proc = None
+        tell_limits(turn_limits(lines))
         stdout = "\n".join(lines)
 
         elapsed = int(time.monotonic() - start)
@@ -302,12 +176,12 @@ def _run_claude(
         result_text = parsed_final.get("result", "")
         is_error = parsed_final.get("is_error", False)
 
-        verdict = _classify_result(parsed_final, result_text, proc.returncode, is_error, attempt, MAX_RETRIES)
+        verdict = classify_result(parsed_final, result_text, proc.returncode, is_error, attempt, MAX_RETRIES)
 
         if verdict == "retry":
             if not parsed_final:
                 print(f">>> Network error / no result event, retrying in {RETRY_DELAY}s (attempt {attempt}/{MAX_RETRIES})...")
-            elif _is_overloaded(result_text):
+            elif is_overloaded(result_text):
                 print(f">>> API overloaded, retrying in {RETRY_DELAY}s (attempt {attempt}/{MAX_RETRIES})...")
             else:
                 print(f">>> Transport error, retrying in {RETRY_DELAY}s (attempt {attempt}/{MAX_RETRIES})...")
@@ -362,13 +236,22 @@ class ClaudeAgentBackend:
     Delivers instructions as the system prompt only on a fresh session — a resumed
     session already carries them. Construction validates that the executable
     is available, without invoking it.
+
+    `tell_limits` is told what each turn's stream said of the login's limits, as
+    it came, every time a process of the turn ends and before its result is
+    judged, a turn that then raises included.
     """
 
-    def __init__(self, agents: Mapping[str, Mapping[str, str]]) -> None:
+    def __init__(
+        self,
+        agents: Mapping[str, Mapping[str, str]],
+        tell_limits: Callable[[list[dict]], None],
+    ) -> None:
         global _CLAUDE_BIN
         if _CLAUDE_BIN is None:
-            _CLAUDE_BIN = _resolve_claude()
+            _CLAUDE_BIN = resolve_claude()
         self._role_settings = MappingProxyType(resolve_role_settings(agents))
+        self._tell_limits = tell_limits
 
     @property
     def role_settings(self) -> Mapping[str, RoleSetting]:
@@ -393,6 +276,7 @@ class ClaudeAgentBackend:
         return _run_claude(
             prompt=prompt,
             cwd=cwd,
+            tell_limits=self._tell_limits,
             system_prompt=instructions if not session_id else None,
             session_id=session_id,
             model=settings.model,
@@ -407,7 +291,7 @@ def _run_usage_probe() -> str:
     for its whole life so the run's exit ends it.
     """
     proc = subprocess.Popen(
-        [_resolve_claude(), "/usage"],
+        [resolve_claude(), "/usage"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

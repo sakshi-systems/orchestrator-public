@@ -1,0 +1,359 @@
+"""The set-up of a person's machine: the acts that lay the adapter in Sakshi's
+state directory, the head's line in the person's Claude settings and the service
+that starts Sakshi, the act that starts her anew by that service, and the act
+that takes the three away, and their order.
+
+What these acts know of the machine is a field of `Machine`, handed in: nothing
+here reads the process's own environment, home, user or platform, and every
+outside command goes through the one callable `run`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from foundation.whole_file import write_whole
+
+from .adapter import (
+    VERSION,
+    adapter_folder,
+    check,
+    install,
+    installed,
+    service_path,
+)
+from .head_line import SettingsRefused, with_line, without_line
+from .held_list import LIST_NAME, HeldList
+from .login_service import (
+    IN_PROGRESS,
+    NOT_THERE,
+    bootout,
+    bootstrap,
+    service_file,
+    service_text,
+)
+from .sakshi_settings import SETTINGS_NAME, load_sakshi_settings
+
+
+@dataclass(frozen=True)
+class Machine:
+    """The machine as the set-up knows it: the person's home, the number of the
+    user, the environment of the call, Sakshi's state directory and her log.
+
+    ``living`` says whether a Sakshi lives, ``run`` takes an argument list and
+    gives the exit status and the output, and ``sleep`` waits so many
+    seconds."""
+
+    home: Path
+    user: int
+    environment: Mapping[str, str]
+    state: Path
+    log: Path
+    living: Callable[[], bool]
+    run: Callable[[Sequence[str]], tuple[int, str]]
+    sleep: Callable[[float], None]
+
+
+def run_command(argv: Sequence[str]) -> tuple[int, str]:
+    """Run a command to its end, however long it takes, and give its exit status
+    and its two outputs as one text. One that cannot be started gives 127, as a
+    shell has it, and the error's text."""
+    try:
+        completed = subprocess.run(
+            argv, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as error:
+        return 127, str(error)
+    # taken as bytes, so that no output can fail the decoding
+    return completed.returncode, os.fsdecode(completed.stdout)
+
+
+@contextmanager
+def _told(act: str, path: Path) -> Iterator[None]:
+    """End by a message that names the path and the error where a read, a write
+    or a removal fails."""
+    try:
+        yield
+    except OSError as error:
+        raise SystemExit(f"Cannot {act} {path}: {error}") from None
+
+
+def _failed(what: str, command: str, status: int, output: str) -> str:
+    """The text of a failed call of an outside command: what could not be done,
+    the command's name, the status it ended with and what it said."""
+    return f"{what}: {command} ended with {status}\n{output}".rstrip()
+
+
+def _unload(machine: Machine) -> tuple[int, str]:
+    """Unload the service and give the last status of `bootout` with its output.
+
+    It is asked again as long as it says that it did it or is at it, since
+    `launchctl` can answer before the job has ended, and a job that is still
+    ending cannot be loaded anew. A status that says neither is the last."""
+    while True:
+        status, output = machine.run(bootout(machine.user))
+        if status not in (0, IN_PROGRESS):
+            return status, output
+        machine.sleep(1)
+
+
+def _refuse_in_a_head(machine: Machine) -> None:
+    """Refuse an act that ends the service where a held head calls it."""
+    if "SAKSHI_HEAD" in machine.environment:
+        raise SystemExit("This would end the head it was called in; call it "
+                         "from a terminal")
+
+
+def _ask_state(machine: Machine) -> None:
+    """Read Sakshi's settings and her list for their refusals alone: a file that
+    would refuse her start refuses the act."""
+    load_sakshi_settings(machine.state / SETTINGS_NAME)
+    HeldList.read(machine.state / LIST_NAME)
+
+
+def _end_service(machine: Machine, file: Path) -> None:
+    """Unload the service, which ends the Sakshi it started, and fail where it
+    may still be loaded."""
+    if machine.living():
+        print("Ending the service, which can take a minute")
+    status, output = _unload(machine)
+    if status != NOT_THERE:
+        raise SystemExit(_failed(
+            f"Cannot unload the service {file}, which may still be loaded",
+            "launchctl", status, output))
+
+
+def _start_service(machine: Machine, file: Path) -> None:
+    """Load the service, which starts Sakshi, and say where her log is."""
+    status, output = machine.run(bootstrap(machine.user, file))
+    if status != 0:
+        raise SystemExit(_failed(
+            "Cannot load the service", "launchctl", status, output))
+    print(f"Sakshi is starting. Her log is {machine.log}")
+
+
+def _lay(file: Path, text: str) -> str:
+    """Lay the service's file where it differs, and say what was done."""
+    with _told("read", file):
+        try:
+            standing = file.read_bytes()
+        except FileNotFoundError:
+            standing = None
+    if standing == text.encode("utf-8"):
+        return "stood"
+    with _told("write", file):
+        write_whole(file, text)
+    return "laid" if standing is None else "corrected"
+
+
+def _settings_file(home: Path) -> Path:
+    """Where Claude's settings lie in a home, no link resolved.
+
+    `CLAUDE_CONFIG_DIR` is not asked: the service does not carry it, so the
+    heads under the service read the settings in the home."""
+    return home / ".claude/settings.json"
+
+
+def _changed(file: Path, change: Callable[[str], str]) -> tuple[str, str]:
+    """The text that stands in Claude's settings, `{}` where there is no file,
+    and what `change` makes of it. Nothing is written, and a file that cannot
+    be read as settings is refused."""
+    try:
+        try:
+            standing = file.read_bytes().decode("utf-8")
+        except FileNotFoundError:
+            standing = "{}"
+        return standing, change(standing)
+    except (OSError, UnicodeDecodeError, SettingsRefused) as error:
+        raise SystemExit(f"Cannot read Claude's settings {file}, which were "
+                         f"left as they are: {error}") from None
+
+
+def _write_settings(file: Path, text: str) -> None:
+    """Write Claude's settings where their links lead, with the mode they had.
+
+    `write_whole` lays a new file of mode 0600 over the name it is given, so a
+    link at that name would be replaced and the file's mode lost."""
+    with _told("write", file):
+        target = file.resolve()
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except FileNotFoundError:
+            mode = None
+        write_whole(target, text)
+        if mode is not None:
+            target.chmod(mode)
+
+
+def _lay_line(file: Path) -> str:
+    """Lay the head's line where it does not stand as it should, and say what
+    was done."""
+    standing, text = _changed(file, with_line)
+    if text == standing:
+        return "stood"
+    _write_settings(file, text)
+    return "laid" if without_line(standing) == standing else "corrected"
+
+
+def _lay_adapter(machine: Machine, folder: Path) -> str:
+    """Install the adapter where it does not stand as it should, and say what
+    was done.
+
+    The version alone is not taken for a whole install: the Claude that the
+    adapter carries is an optional package, and npm writes the version and calls
+    the install a success although that Claude did not come. So the adapter is
+    asked too, before it is said to stand and after every install."""
+    with _told("read", folder):
+        before = installed(folder)
+    if before == VERSION:
+        status, _output = machine.run(check(folder))
+        if status == 0:
+            return "stood"
+    print("Installing the adapter, which can take some minutes")
+    status, output = machine.run(install(folder))
+    if status != 0:
+        raise SystemExit(_failed(
+            "Cannot install the adapter", "npm", status, output))
+    status, output = machine.run(check(folder))
+    if status != 0:
+        raise SystemExit(_failed(
+            "The adapter does not answer, and the same call of sakshi setup "
+            "installs it again", "claude-agent-acp", status, output))
+    return "laid" if before is None else "corrected"
+
+
+def set_up(machine: Machine) -> None:
+    """Lay the adapter, then the head's line and then the service, which starts
+    the heads that need the first two, and load the service where no Sakshi
+    lives. A living one is never stopped by it: `start_anew` does that, where
+    the person asks for it.
+
+    Everything that is refused is asked before the first act."""
+    # An empty text finds nothing; None would search the process's own PATH.
+    path = machine.environment.get("PATH", "")
+    found = shutil.which("sakshi", path=path)
+    if found is None:
+        raise SystemExit("sakshi is not on the PATH; `uv tool update-shell` "
+                         "puts uv's commands on it")
+    # Made absolute by its text alone: resolved through its link it would name
+    # a file that an update takes away.
+    command = os.path.abspath(found)
+    missing = [name for name in ("node", "npm")
+               if shutil.which(name, path=path) is None]
+    if missing:
+        raise SystemExit(f"{' and '.join(missing)} "
+                         f"{'is' if len(missing) == 1 else 'are'} not on the "
+                         "PATH; Node 22 or newer brings node and npm")
+    _ask_state(machine)
+    settings = _settings_file(machine.home)
+    _changed(settings, with_line)
+    adapter = adapter_folder(machine.state)
+    # Made before the first act: a PATH that the file cannot carry ends the call
+    # here, with nothing laid.
+    text = service_text(command, service_path(path, adapter), machine.log)
+
+    done = _lay_adapter(machine, adapter)
+    print(f"Adapter: {done}, {adapter}")
+
+    done = _lay_line(settings)
+    print(f"Head's line: {done}, {settings}")
+
+    file = service_file(machine.home)
+    done = _lay(file, text)
+    print(f"Service: {done}, {file}")
+
+    if machine.living():
+        print("Sakshi is running and goes on as she is. To start her anew, "
+              "call sakshi setup --restart in a terminal; it cuts a turn that "
+              "does not end in time.")
+    else:
+        # The result is not looked at: a service still loaded fails the
+        # bootstrap, which tells it.
+        _unload(machine)
+        _start_service(machine, file)
+
+    entry = {"Sakshi": {"type": "custom", "command": command,
+                        "args": ["window"], "env": {}}}
+    print("This entry goes into Zed's settings:")
+    print('"agent_servers": ' + json.dumps(entry, indent=2))
+    print("A first head is held by:")
+    print("sakshi hold <folder> --model <model> --effort <effort>")
+
+
+def start_anew(machine: Machine) -> None:
+    """End the service, wait until it is gone and load it from the file that
+    stands. Where no Sakshi lives, the same steps start her.
+
+    What this act refuses is asked before the service is touched, so that a
+    refusal leaves a living Sakshi as she is. Whether one still lives is asked
+    before the load: a start that finds the lock held is refused with status 0,
+    and nothing is tried after it."""
+    _refuse_in_a_head(machine)
+    file = service_file(machine.home)
+    if not os.path.isfile(file):
+        raise SystemExit(f"There is no service at {file}; sakshi setup lays it")
+    _ask_state(machine)
+
+    _end_service(machine, file)
+    if machine.living():
+        raise SystemExit("A Sakshi is still running although the service is "
+                         "gone, so none was started. If she was started by "
+                         "hand, end her where she was started; then call "
+                         "sakshi setup --restart again")
+    _start_service(machine, file)
+
+
+def take_away(machine: Machine) -> None:
+    """Unload the service, which ends the Sakshi it started, and remove its
+    file, then take out the head's line and remove the adapter's folder. The
+    file stays where the service may still be loaded.
+
+    The line and the adapter go after her end, so that neither goes from under a
+    living head: where a Sakshi lives that the service did not start, both
+    stay."""
+    _refuse_in_a_head(machine)
+    settings = _settings_file(machine.home)
+    # Read for its refusals, before the service is touched.
+    _changed(settings, without_line)
+
+    file = service_file(machine.home)
+    _end_service(machine, file)
+    done = "taken away"
+    with _told("remove", file):
+        try:
+            file.unlink()
+        except FileNotFoundError:
+            done = "not there"
+    print(f"Service: {done}, {file}")
+
+    if machine.living():
+        raise SystemExit("A Sakshi is still running which the service did not "
+                         "start, so the head's line and the adapter stay. End "
+                         "her where she was started, then call sakshi setup "
+                         "--remove again: it takes away the rest")
+    # Read again: the wait for her end can take a minute, in which Claude may
+    # have written the file.
+    standing, text = _changed(settings, without_line)
+    done = "not there"
+    if text != standing:
+        _write_settings(settings, text)
+        done = "taken away"
+    print(f"Head's line: {done}, {settings}")
+
+    adapter = adapter_folder(machine.state)
+    done = "not there"
+    # Looked for first: a removal can also end by a file that is not there where
+    # the folder is only half removed.
+    if os.path.lexists(adapter):
+        with _told("remove", adapter):
+            shutil.rmtree(adapter)
+        done = "taken away"
+    print(f"Adapter: {done}, {adapter}")

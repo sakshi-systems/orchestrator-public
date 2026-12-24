@@ -1,0 +1,22 @@
+[project]
+name = "sakshi"
+version = "0.1.0"
+description = "The always-running process that holds a person's heads, shows them in Zed and has pull requests reviewed"
+requires-python = ">=3.12"
+dependencies = [
+    "sakshi-acp @ git+https://github.com/sakshi-systems/sakshi-acp@v0.2.0",
+    "sakshi-systems-foundation",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[project.scripts]
+sakshi = "sakshi.sakshi:cli"
+
+[tool.uv.sources]
+sakshi-systems-foundation = { workspace = true }

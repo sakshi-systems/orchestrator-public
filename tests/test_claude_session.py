@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.claude_cli import (
+from sakshi.claude_session import (
     claude_config_dir,
     is_session_id,
     session_start_directory,

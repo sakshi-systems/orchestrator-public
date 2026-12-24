@@ -2,14 +2,16 @@
 and of the rule a name passes to be one path component.
 
 A head's folder is `<repository>/.ai-factory/architects/<owner>/<folder>/`,
-holding `address.json` or the legacy `address.md`. The module imports nothing
-of the package.
+holding `address.json` or the legacy `address.md`. The way back, from such a
+folder's path to the head's identity, is read here too, with the name of the
+head's session. The module imports nothing of the package.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -43,6 +45,10 @@ class LocatorFault(Exception):
     The text carries its kind's word beside the repository, owner and folder
     and the faulty file or field.
     """
+
+
+class FolderFormFault(ValueError):
+    """A path outside the form of a head's folder."""
 
 
 def _where(identity: HeadIdentity) -> str:
@@ -207,3 +213,48 @@ def read_address(identity: HeadIdentity) -> HeadAddress:
     if _present(legacy_path, folder, identity):
         return _address_of(_fields_of_legacy(legacy_path, identity), identity, LEGACY_ADDRESS)
     raise _fault("missing", identity, f"no {JSON_ADDRESS} or {LEGACY_ADDRESS} in {folder}")
+
+
+def _why_not_head_folder(folder: str) -> str | None:
+    """Why a path is outside the form of a head's folder, or None where it is
+    in it."""
+    why = _why_not_path_text(folder)
+    if why is not None:
+        return why
+    if not folder.startswith("/"):
+        return "is not an absolute path"
+    segments = folder.split("/")[1:]
+    if any(segment in ("", ".", "..") for segment in segments):
+        return "has an empty, `.` or `..` segment"
+    if len(segments) < 5:
+        return "has no repository before `.ai-factory/architects/<owner>/<folder>`"
+    ai_factory, architects, owner, number = segments[-4:]
+    if ai_factory != ".ai-factory" or architects != "architects":
+        return "does not end in `.ai-factory/architects/<owner>/<folder>`"
+    if not is_single_component(owner):
+        return "has an owner that is not a single path component"
+    if re.fullmatch(r"[0-9]{2}", number) is None:
+        return "has a folder number that is not two decimal digits"
+    return None
+
+
+def identity_of_folder(folder: str) -> HeadIdentity:
+    """Read a head's identity from the path of its folder, by its text alone.
+
+    No link is resolved and the filesystem is not asked: a head's folder may
+    lie behind a link into the memory's own repository, and resolved it would
+    no longer be the head's address. A path outside the form raises
+    FolderFormFault.
+    """
+    why = _why_not_head_folder(folder)
+    if why is not None:
+        raise FolderFormFault(f"the head's folder {folder!r} {why}")
+    segments = folder.split("/")[1:]
+    return HeadIdentity(repository=Path("/" + "/".join(segments[:-4])),
+                        owner=segments[-2], folder=segments[-1])
+
+
+def session_name(identity: HeadIdentity) -> str:
+    """The name of a head's session: its repository's directory name, a hyphen
+    and its folder."""
+    return f"{identity.repository.name}-{identity.folder}"

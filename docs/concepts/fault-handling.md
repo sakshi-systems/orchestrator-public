@@ -54,7 +54,8 @@ Every fault the orchestrator can meet, and the handling it requires.
 |---|---|
 | A notification that cannot be sent | Logged; the run continues |
 | A push that fails | Logged; the run continues — see [target-project.md](../shared-services/reference/target-project.md) |
-| Usage output that cannot be read | Logged; the watcher goes on without that figure — see [usage-limits.md](../shared-services/usage-limits.md) |
+| Usage output that cannot be read | The watcher goes on without that figure; which of it is logged is in [usage-limits.md](../shared-services/usage-limits.md#how-usage-is-read) |
+| The run's own output cannot be written, its reader gone | Surfaces, and ends the run at the next line it prints. A Ctrl+C that ends the reader too, as under `\| tee`, therefore cuts the task in progress |
 | A user-slug that cannot be derived, since neither `user.email` nor `user.name` yields one | A halt |
 
 **From configuration or the operator**
@@ -98,7 +99,7 @@ An outcome reaches a human through the notification, and it may not be ambiguous
 
 Three of the four speak about the work — red, blue, and green — and one, yellow, about the machine. Within the three, red and blue stay distinct: red is a verdict about the work, blue makes no verdict but still needs a roadmap or a spec changed. Which kind in the machine's base enables which alert lives in [the common settings](../shared-services/settings.md#alerts).
 
-**One shape, composed in one place.** What a notification looks like is a property of the outcome it reports, never of the step that raises it. Every operator notification the orchestrator sends is composed in one place — the ones that report success no less than the ones that report a fault — so a new outcome cannot introduce a new shape by accident. A review that Sakshi raised and that fails is no run and has no outcome, and its notification is composed there too, from a fixed reason and never from free text, as Sakshi's reference states.
+**One shape, composed in one place.** What a notification looks like is a property of the outcome it reports, never of the step that raises it. Every operator notification the orchestrator sends is composed in one place — the ones that report success no less than the ones that report a fault — so a new outcome cannot introduce a new shape by accident. A review that Sakshi raised and that fails is no run and has no outcome: Sakshi composes its notification itself, from a fixed reason and never from free text, as Sakshi's reference states.
 
 ## Invariants
 

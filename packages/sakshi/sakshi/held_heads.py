@@ -1,0 +1,381 @@
+"""The heads Sakshi holds: one head for one folder, the first loads of the
+listed ones side by side, the requests to hold and to release a head, the
+refusal of new acts and the stop of every head.  It answers the heads' door
+and the window's.
+
+A head is made when its folder is first asked for and is never dropped, so a
+folder never has a second gate.  Each is made with its context cycle, which
+listens to what the head says and how full its context is.
+
+A request is refused or admitted with no await between the two, so what one
+admission takes the next one sees: a session a ``hold`` was given is its
+folder's from the admission until that ``hold``'s load has ended, whether or
+not its command still waits. The roles a ``hold`` was given are written to the
+team's record within that same stretch, before its load begins, and where they
+differ from what was recorded the load is handed the head's sentence to say.
+
+Nothing of the client library, of Sakshi's root, of the alerts or of an engine
+is imported.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from collections.abc import Awaitable, Callable, Mapping
+
+from foundation.locator import FolderFormFault, identity_of_folder
+
+from .agent_session import (
+    AgentFailure,
+    AgentOpenerProtocol,
+    HeldBounds,
+    HoldReason,
+    TurnEnd,
+    TurnFailed,
+    TurnLost,
+)
+from .context_cycle import ContextCycle
+from .heads_door import (
+    HeadsAnswer,
+    HeadsRefusal,
+    HeadsRequest,
+    HeadsUnanswered,
+)
+from .held_head import ClosedBy, GateClosed, HeldHead, HeldWish, NotHeld
+from .held_list import HeldList
+from .session_record import RecordReader
+from .team_record import (
+    TeamRecordFault,
+    head_sentence,
+    head_title,
+    write_roles,
+)
+from .window import HeadRefusal, HeadRefused, WindowHead
+
+
+def _tell_failure(folder: str, error: BaseException) -> None:
+    """The line of a failed release, by the failure's type alone."""
+    print(f"Head {folder}: its release failed ({type(error).__name__})",
+          file=sys.stderr, flush=True)
+
+
+def _tell_unrecorded(folder: str, fault: TeamRecordFault) -> None:
+    """The line of roles that were not recorded: the fault's text, its lines
+    joined into one."""
+    print(f"Head {folder}: its roles were not recorded: "
+          f"{' '.join(str(fault).splitlines())}",
+          file=sys.stderr, flush=True)
+
+
+def _refused_by(closed: GateClosed) -> HeadRefused:
+    """What a window is told where a ``stop`` or a ``release`` met what it
+    asked for."""
+    return HeadRefused(
+        HeadRefusal.STOPPING if closed.by is ClosedBy.STOP
+        else HeadRefusal.RELEASED)
+
+
+def _read_failure(turn: asyncio.Task) -> None:
+    """Read how a turn failed, so that it counts as seen."""
+    if not turn.cancelled():
+        turn.exception()
+
+
+class HeldHeads:
+    """Every head of one Sakshi, found by its folder, and what answers two of
+    its doors: the heads' door, a ``hold`` and a ``release``, each answered by
+    its outcome, and the window's door, the listed heads, a reader of one's
+    record, a prompt to one, answered by its turn's end, and that prompt's
+    cancel."""
+
+    def __init__(self, *, opener: AgentOpenerProtocol, entries: HeldList,
+                 bounds: HeldBounds,
+                 report: Callable[[str, HoldReason], None],
+                 report_not_compacted: Callable[[str], None],
+                 clock: Callable[[], float],
+                 wall_clock: Callable[[], float],
+                 sleep: Callable[[float], Awaitable[None]],
+                 parent_environment: Mapping[str, str]) -> None:
+        self._opener = opener
+        self._entries = entries
+        self._bounds = bounds
+        self._report = report
+        self._report_not_compacted = report_not_compacted
+        self._clock = clock
+        self._wall_clock = wall_clock
+        self._sleep = sleep
+        self._parent_environment = parent_environment
+        self._heads: dict[str, HeldHead] = {}
+        self._first_loads: list[asyncio.Task] = []
+        # Each unfinished ``hold`` with its folder and the session it was
+        # given.  One record for each task, so a session two of them were
+        # given stays taken until both have ended.
+        self._holds: dict[asyncio.Task, tuple[str, str | None]] = {}
+        # Each unfinished turn a window asked for, waiting or running.  It
+        # belongs to no connection, so one that ends leaves it here.
+        self._turns: set[asyncio.Task[TurnEnd]] = set()
+        self._closed_to_new = False
+
+    def head(self, folder: str) -> HeldHead:
+        """The head of a folder, found or made, whether or not the folder is on
+        the list."""
+        head = self._heads.get(folder)
+        if head is None:
+            head = HeldHead(
+                folder, opener=self._opener, entries=self._entries,
+                bounds=self._bounds, report=self._report,
+                report_not_compacted=self._report_not_compacted,
+                clock=self._clock, wall_clock=self._wall_clock,
+                sleep=self._sleep,
+                parent_environment=self._parent_environment)
+            head.listen(ContextCycle(folder, head=head, entries=self._entries))
+            if self._closed_to_new:
+                head.refuse_new()
+            self._heads[folder] = head
+        return head
+
+    def start(self) -> None:
+        """Begin the first load of every listed head, side by side.
+
+        The heads are all made before any load begins, so their waits are
+        counted from one moment and are one wait.
+        """
+        heads = [self.head(entry.folder) for entry in self._entries.entries()]
+        for head in heads:
+            self._first_loads.append(asyncio.get_running_loop().create_task(
+                self._load_first(head)))
+
+    async def hold(self, request: HeadsRequest) -> HeadsAnswer:
+        """Lay what the request gives over the head's entry, or over none, and
+        answer once the session is open and the entry written.
+
+        Given roles are recorded before the load begins and stay recorded
+        whatever the load gives; a record that is faulty or cannot be written
+        refuses the request, with nothing loaded and no agent ended.  Roles
+        that differ from the record's are told to a head whose agent stands and
+        stays, after the answer, and otherwise by its session's start.
+
+        The load runs in a task of its own, so a command that is cancelled
+        cuts only its own wait.  Raises ``HeadsUnanswered`` for a failure that
+        is no refusal.
+        """
+        refusal = self._refusal(request)
+        if refusal is not None:
+            return HeadsAnswer(refusal, None)
+        # No await from the refusal to the load's task: the session's start
+        # hook reads the record while that load begins the session.
+        say: str | None = None
+        if request.roles is not None:
+            try:
+                if write_roles(identity_of_folder(request.folder),
+                               request.roles):
+                    say = head_sentence(request.folder)
+            except TeamRecordFault as fault:
+                _tell_unrecorded(request.folder, fault)
+                return HeadsAnswer(HeadsRefusal.TEAM_RECORD_FAILED, None)
+        head = self.head(request.folder)
+        loop = asyncio.get_running_loop()
+        opened = loop.create_future()
+        # What the command gave and nothing of the entry: the load lays it over
+        # the entry it finds when it runs.
+        wish = HeldWish(
+            request.model, request.effort, request.session, request.new)
+        task = loop.create_task(self._hold(head, wish, opened, say))
+        self._holds[task] = (request.folder, request.session)
+        task.add_done_callback(self._holds.pop)
+        try:
+            session = await asyncio.shield(opened)
+        except AgentFailure as failure:
+            return HeadsAnswer(HeadsRefusal(failure.reason.value), None)
+        except GateClosed as closed:
+            return HeadsAnswer(
+                HeadsRefusal.STOPPING if closed.by is ClosedBy.STOP
+                else HeadsRefusal.HEAD_NOT_LISTED, None)
+        except Exception as error:
+            raise HeadsUnanswered from error
+        return HeadsAnswer(None, session)
+
+    async def release(self, request: HeadsRequest) -> HeadsAnswer:
+        """Take the head off the list, then end its agent, and answer once it
+        has ended.
+
+        The head is kept, so its folder never has a second gate.  Raises
+        ``HeadsUnanswered`` for a failure that is no refusal; an entry that
+        could not be taken off leaves the head held and listed.
+        """
+        refusal = self._refusal(request)
+        if refusal is not None:
+            return HeadsAnswer(refusal, None)
+        head = self.head(request.folder)
+        try:
+            self._entries.remove(request.folder)
+        except OSError as error:
+            _tell_failure(request.folder, error)
+            raise HeadsUnanswered from error
+        # No await since the removal: the head's gate closes at this call, so
+        # no act comes in between.
+        try:
+            await head.release()
+        except AgentFailure as failure:
+            return HeadsAnswer(HeadsRefusal(failure.reason.value), None)
+        except Exception as error:
+            _tell_failure(request.folder, error)
+            raise HeadsUnanswered from error
+        return HeadsAnswer(None, None)
+
+    def listed(self) -> list[WindowHead]:
+        """Every listed head in the list's order, its title read afresh."""
+        return [
+            WindowHead(entry.folder,
+                       str(identity_of_folder(entry.folder).repository),
+                       head_title(entry.folder))
+            for entry in self._entries.entries()]
+
+    async def reader(self, folder: str) -> RecordReader:
+        """A reader at the beginning of a listed head's record.  Where a load is
+        under way it is given once an agent stands, not waiting for the start
+        that load may owe.
+
+        Raises ``HeadRefused`` for a head that is not on the list or not held,
+        and where a ``stop`` or a ``release`` met the wait.
+        """
+        # Asked before a head is looked for: a text of any form may come here,
+        # and looking for a head makes one.
+        if self._entries.get(folder) is None:
+            raise HeadRefused(HeadRefusal.NOT_LISTED)
+        try:
+            return await self.head(folder).reader()
+        except NotHeld:
+            raise HeadRefused(HeadRefusal.NOT_HELD) from None
+        except GateClosed as closed:
+            raise _refused_by(closed) from None
+
+    async def prompt(self, folder: str, blocks: list,
+                     sender: object | None) -> str:
+        """Hand the blocks to a listed head as one turn of this sender, and
+        give the turn's stop reason once it has ended.
+
+        The turn takes its place among the head's acts in the order the calls
+        began.  A cancelled call gives up its own wait alone: the turn goes on,
+        and one that waits is still handed over.
+
+        Raises ``HeadRefused`` for a head that is not on the list or not held,
+        for a turn that failed, with the provider's words, for one whose
+        outcome was lost, and where a ``stop`` or a ``release`` met it.
+        """
+        # Asked before a head is looked for, as at a reader.
+        if self._entries.get(folder) is None:
+            raise HeadRefused(HeadRefusal.NOT_LISTED)
+        turn = asyncio.get_running_loop().create_task(
+            self.head(folder).turn(blocks, sender))
+        self._turns.add(turn)
+        turn.add_done_callback(self._turns.discard)
+        # A failed turn whose window is gone is read by nobody else, and
+        # asyncio would then report it on standard error, the provider's words
+        # in it.
+        turn.add_done_callback(_read_failure)
+        # Not awaited directly: a cancellation of this call would reach the
+        # turn, and ``HeldHead.turn`` withdraws a waiting act when its caller
+        # is cancelled.  ``asyncio.wait`` leaves the task alone.
+        await asyncio.wait({turn})
+        try:
+            return turn.result().stop_reason
+        except NotHeld:
+            raise HeadRefused(HeadRefusal.NOT_HELD) from None
+        except GateClosed as closed:
+            raise _refused_by(closed) from None
+        except TurnFailed as failed:
+            raise HeadRefused(HeadRefusal.FAILED, failed.detail) from None
+        except TurnLost:
+            raise HeadRefused(HeadRefusal.LOST) from None
+
+    def cancel(self, folder: str, sender: object) -> None:
+        """Cancel this sender's prompt to that head, one that waits or one that
+        runs, and nothing else.  It returns at once and raises nothing."""
+        # No head is made for a cancel, and the list is not asked: a head just
+        # released may still be ending this sender's turn.
+        head = self._heads.get(folder)
+        if head is not None:
+            head.cancel(sender)
+
+    def close_to_new(self) -> None:
+        """No head, and none made later, takes a new act; the acts already
+        waiting or running go on."""
+        self._closed_to_new = True
+        for head in self._heads.values():
+            head.refuse_new()
+
+    async def stop(self) -> None:
+        """Stop every head side by side, end the first loads and wait for the
+        loads of the ``hold``s and for the turns the windows asked for, so that
+        each of those has its outcome at this return.  The first error a head's
+        stop gave is raised once every head has been stopped."""
+        self.close_to_new()
+        outcomes = await asyncio.gather(
+            *(head.stop() for head in self._heads.values()),
+            return_exceptions=True)
+        for load in self._first_loads:
+            load.cancel()
+        await asyncio.gather(*self._first_loads, return_exceptions=True)
+        # Not cancelled: the heads' stops have ended their acts, so each ends
+        # by itself.
+        await asyncio.gather(
+            *self._holds, *self._turns, return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, Exception):
+                raise outcome
+
+    async def _load_first(self, head: HeldHead) -> None:
+        """Load one listed head.  The head tells every other failure itself."""
+        try:
+            await head.load()
+        except GateClosed:
+            pass  # the stop cut it
+
+    async def _hold(self, head: HeldHead, wish: HeldWish,
+                    opened: asyncio.Future, say: str | None) -> None:
+        """Run the load of one ``hold``.  The head tells its failure."""
+        try:
+            await head.load(wish, opened, say=say)
+        except GateClosed:
+            pass  # the stop or a release cut it
+        finally:
+            # A load that was cut leaves no command waiting.
+            if not opened.done():
+                opened.cancel()
+
+    def _refusal(self, request: HeadsRequest) -> HeadsRefusal | None:
+        """The first refusal that applies to a request, or none.  It awaits
+        nothing."""
+        if self._closed_to_new:
+            return HeadsRefusal.STOPPING
+        try:
+            identity = identity_of_folder(request.folder)
+        except FolderFormFault:
+            return HeadsRefusal.INVALID_FOLDER
+        if (request.command == "hold"
+                and not os.path.isdir(identity.repository)):
+            return HeadsRefusal.INVALID_FOLDER
+        entry = self._entries.get(request.folder)
+        if request.command == "release":
+            return HeadsRefusal.HEAD_NOT_LISTED if entry is None else None
+        if entry is None and (request.model is None or request.effort is None):
+            return HeadsRefusal.MODEL_AND_EFFORT_REQUIRED
+        if (request.session is not None
+                and self._is_anothers(request.session, request.folder)):
+            return HeadsRefusal.SESSION_ALREADY_LISTED
+        return None
+
+    def _is_anothers(self, session: str, folder: str) -> bool:
+        """Whether a session is another folder's: listed for it, given to a
+        ``hold`` of it that has not ended, or had by its head's agent."""
+        entry = self._entries.holder_of(session)
+        if entry is not None and entry.folder != folder:
+            return True
+        if any(given == session and other != folder
+               for other, given in self._holds.values()):
+            return True
+        return any(head.session == session and other != folder
+                   for other, head in self._heads.items())

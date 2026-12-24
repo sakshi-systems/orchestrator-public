@@ -1,19 +1,23 @@
 """Unit tests for notify() — emoji-prefix mapping and telegram gating — and for the
-composer (Outcome, compose(), report()) that builds every notification's text and
-selects its alert type."""
+composer (Outcome, compose(), report()) that builds the text of a run's notification
+and selects its alert type, and for Sakshi's own reports."""
+
+from pathlib import Path
 
 import pytest
 
-from orchestrator import notify as notify_module
+from foundation import alert_send
+from foundation.alert_send import notify
 from orchestrator.common_settings import CommonSettings
-from orchestrator.notify import (
-    Outcome,
-    compose,
-    notify,
+from orchestrator.notify import Outcome, compose, _ALERT_TYPES
+from sakshi.agent_session import HoldReason
+from sakshi.alerts import (
+    report_head_not_compacted,
+    report_head_not_held,
     report_review_failure,
-    _ALERT_TYPES,
+    report_start_refused,
 )
-from orchestrator.reviews import ReviewFailureReason, ReviewRequest
+from sakshi.reviews import ReviewFailureReason, ReviewRequest
 from tests.fakes import common_settings
 
 
@@ -33,7 +37,7 @@ def sent(monkeypatch):
     def _fake_send_telegram(token, chat_id, text):
         recorded.append(text)
 
-    monkeypatch.setattr(notify_module, "send_telegram", _fake_send_telegram)
+    monkeypatch.setattr(alert_send, "send_telegram", _fake_send_telegram)
     return recorded
 
 
@@ -127,3 +131,66 @@ def test_a_failed_review_is_reported_once_with_fixed_lines(
     assert sent == [f"\U0001f7e1 Review failed: owner/name#1\n"
                     f"Reason: {clause}\n"
                     f"Head commit: {'a' * 40}"]
+
+
+# ---------------------------------------------------------------------------
+# A head that is not held: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+HEAD_FOLDER = "/work/repo/.ai-factory/architects/someone/01"
+
+NOT_HELD = [
+    (HoldReason.LOAD_REFUSED, "the agent refused the load"),
+    (HoldReason.ADAPTER_MISSING,
+     "the agent's adapter is missing or cannot be started"),
+    (HoldReason.LOAD_UNANSWERED, "the agent did not answer the load"),
+    (HoldReason.AGENT_NOT_ENDED, "its agent could not be ended"),
+    (HoldReason.AGENT_ENDED,
+     "its agent ended again within a minute of its load"),
+]
+
+
+@pytest.mark.parametrize(("reason", "clause"), NOT_HELD)
+def test_a_head_not_held_is_reported_once_with_fixed_lines(
+        sent, reason, clause):
+    report_head_not_held(_config(["stop"]), HEAD_FOLDER, reason)
+    assert sent == [f"\U0001f7e1 Head not held: {HEAD_FOLDER}\n"
+                    f"Reason: {clause}"]
+
+
+def test_every_reason_a_head_is_not_held_has_its_clause():
+    assert {reason for reason, _clause in NOT_HELD} == set(HoldReason)
+
+
+def test_a_head_not_held_is_not_reported_where_stop_is_not_listed(sent):
+    report_head_not_held(_config(["task-fail", "done"]), HEAD_FOLDER,
+                         HoldReason.LOAD_REFUSED)
+    assert sent == []
+
+
+# ---------------------------------------------------------------------------
+# A head not compacted: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_head_not_compacted_is_reported_once_with_fixed_lines(sent):
+    report_head_not_compacted(_config(["stop"]), HEAD_FOLDER)
+    assert sent == [f"\U0001f7e1 Head not compacted: {HEAD_FOLDER}\n"
+                    f"Reason: no completed compaction was seen"]
+
+
+def test_a_head_not_compacted_is_not_reported_where_stop_is_not_listed(sent):
+    report_head_not_compacted(_config(["task-fail", "done"]), HEAD_FOLDER)
+    assert sent == []
+
+
+# ---------------------------------------------------------------------------
+# A start that was refused: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_refused_start_is_reported_once_with_fixed_lines(sent):
+    report_start_refused(_config(["stop"]), Path("/state/sakshi.log"))
+    assert sent == ["\U0001f7e1 Sakshi did not start\n"
+                    "Reason: her start was refused, and the log says why: "
+                    "/state/sakshi.log"]

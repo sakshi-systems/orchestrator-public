@@ -13,6 +13,32 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v1.1.0 — 2026-12-24
+
+Sakshi has left the orchestrator: she is a product of her own in this repository, with her own install, version and [changelog](CHANGELOG-sakshi.md). A run now writes its log while it works, and learns how much of Claude's limit is spent from its own turns.
+
+**What to do on upgrade**
+
+No project has a step to make, and the surface stays `1.0.0`. A project that has not recorded `1.0.0` yet makes the steps of the entries below first.
+
+- **machine** — Let every run that is going end, then move the install. A run that stopped earlier goes on under the new install from where it stands.
+- **machine** — The install now needs Python 3.12 or newer, where 3.11 was enough. uv fetches one by itself unless you have told it not to.
+- **machine** — If you use `sakshi`, or are about to, update the orchestrator first and install Sakshi after. The orchestrator no longer brings the command. Installed the other way round, Sakshi is refused by uv, because the command exists. If you force her in with `--force`, the orchestrator's update then deletes the `sakshi` command and says nothing. If a Sakshi is running from the old install, end her before you update; the steps for her are in [her changelog](CHANGELOG-sakshi.md).
+- **machine** — If you work in a clone of this repository, update the install before you pull. An older `orchestrator-launch` called inside a clone that holds this release starts no run: it prints its directory as if all were well, no alert comes, and the import error stands in `waiter.log` alone. Until the install is updated, call it from another directory and name the project by its path. `orchestrator` itself is not affected.
+- **machine** — If Claude is logged in by a long-lived token on this machine, look at `usage_threshold_weekly` in the machine's base. Until now no threshold stopped a run there, because `claude /usage` gives such a login no figures. Now the weekly one does, at 95% unless you set another. Do not count on `usage_threshold_5h` under such a login: the turn we looked at named the week alone.
+- **machine** — If you set `DISABLE_AUTO_COMPACT` in the environment you start runs from, it no longer reaches the roles Claude plays, so Claude compacts their sessions as it does by default. What Claude's own settings say is not touched.
+
+**What changed**
+
+- **Sakshi is a package of her own.** Installing or updating one product leaves the other's code as it is. What both use lies in a third package, which comes with either and is never installed by itself. A clone is now a uv workspace of the three: `uv sync` installs them all, and the tests are still one run.
+- **A run's log can be read while the run works.** Each line is written when it is printed, into a file or a pipe too. In a launched run's `run.log` the run's lines and git's stand in the order they were written, and a run that is killed keeps every line it had printed.
+- **The share of Claude's limit is read from the run's own turns,** beside `claude /usage`. When a role's turn on Claude ends, and when a message to a Claude head has been sent, the run prints the usage line for the windows the turn named and stops at a threshold as before. A run therefore notices a threshold between two readings.
+- **Under a long-lived token a start over the threshold is noticed late.** The run knows its share only after its first Claude turn. `orchestrator implement` and `orchestrator test` then finish that task before they stop, and `orchestrator run` finishes that step.
+- **`could not parse output` is printed once in a run,** where it came with every reading that had no figure.
+- **A Claude turn that breaks off ends its agent.** Any error while the turn's output is read now ends the agent's process, so none is left working with no run above it.
+- **Ctrl+C under `| tee` ends the run at once.** The same press ends `tee`, and the run then fails at the next line it prints, in the middle of the task, and reports `Errored`. Until now that came later. With `tee -i` the first press lets the task finish, as in a terminal.
+- **A launched run is the install's own code.** `orchestrator-launch` called inside a clone of the orchestrator used to run the clone's code. It now runs the code of the install it belongs to, wherever it is called.
+
 ## v1.0.0 — 2026-12-23
 
 It is 1.0.0 because `orchestrator run implement` is now whole on the scenario engine: it plans, reviews, builds, lands and closes a phase by files you can read and replace, and a task that stops is rescued inside the run instead of ending it.

@@ -3,13 +3,14 @@ key with the file named.
 
 Standard library only, beside ``reviews``, whose repository and slug
 forms these settings share. Nothing of the run, the flow or Sakshi's
-root is imported, and nothing imports this yet.
+root is imported.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -25,9 +26,9 @@ _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _ENVIRONMENT_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 # the parent session's messaging and identity, which a role never
 # inherits even when the settings list them
-_REFUSED_ENVIRONMENT_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
-                              "CLAUDE_CODE_MESSAGING_TOKEN",
-                              "CLAUDE_CODE_SESSION_ID")
+PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
+                        "CLAUDE_CODE_MESSAGING_TOKEN",
+                        "CLAUDE_CODE_SESSION_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
               "telegram_chat_id", "telegram_alerts", "repositories")
 _REPOSITORY_KEYS = ("checkout", "team")
@@ -248,8 +249,12 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
     string, an integer an integer; paths become paths, and the deadline
     stays as written, an integer or a float. A path's existence is
     never checked."""
-    if not (path.exists() or path.is_symlink()):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         return SakshiSettings()
+    except OSError as e:
+        raise SystemExit(f"Cannot read settings file {path}: {e}")
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
@@ -278,7 +283,7 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
             _fail("environment", "must be a list", path)
         seen: list[str] = []
         for name in names:
-            if name in _REFUSED_ENVIRONMENT_NAMES:
+            if name in PARENT_SESSION_NAMES:
                 _fail("environment",
                       "a role never inherits the parent session's "
                       "messaging or identity", path)

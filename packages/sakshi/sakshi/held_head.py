@@ -1,0 +1,1283 @@
+"""One held head's life above the port of one agent with one session: a gate,
+the load, a turn, the owed start, the text a load may say, the compaction,
+``release``, ``stop`` and the retry of a close that failed.
+
+Everything that uses the head's agent, a load, a turn, a change, a text the
+head is told, a notice, a compaction and the start after a compaction Sakshi
+did not send, is an act of the gate: acts run one at a time in the order they
+were called, except a load the head queues by itself, after an agent's end or a
+retried close, which goes in front of every waiting act, and a compaction and
+that start, each of which goes in front of every other one.
+Each runs in a task the head owns, so a caller that is cancelled neither cuts
+a running act nor lets the next one in beside it.  ``release`` and ``stop``
+end the agent's use and do not queue.  A close that failed is tried again
+outside the gate until it succeeds, and nothing is opened before that.
+
+A turn may carry its sender, and the sender's cancel does not queue either.  It
+takes out that sender's turn that was not handed over yet, or stops the one
+that runs, and reaches neither Sakshi's own turns nor another sender's.
+
+The head hears the events of the agent that stands: a completed compaction,
+whoever sent it, is written to the head's entry, and one Sakshi did not send
+also makes a start owed, which an act of its own sends; what the agent says at
+a turn's end is passed to the head's listener, where it has one, and the last
+fill it told is kept.  Each look at the agent that finds no act running or
+waiting and new acts taken gives the listener that fill.  What the listener
+does with it must not raise, since an exception there ends the watch for the
+agent's end.
+
+The head keeps one record of what its session said since its agent was opened:
+the replayed history, then the live stream, and each prompt handed over, which
+the head writes in itself, since the agent sends none of it back, and which
+stands there with its sender.  It gives readers of that record, and one asked
+for while a load is under way waits for the agent to stand.  An opening fills a
+record of its own, which takes the place of the one before once its agent
+stands.
+
+An agent can end by itself.  A look at an idle agent, a turn lost with the
+connection closed, the gate about to begin an act that is no load and a reader
+asked for all see that, and each sight queues a load naming the ended agent;
+the first such load to run closes it and opens the session again, and any
+other finds it gone and does nothing.  An agent opened after an end that ends
+again too soon after its load is given up: closed, reported and not opened
+again.
+
+Nothing of the client library, of Sakshi's root, of the alerts or of an engine
+is imported.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from collections import deque
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from functools import partial
+from typing import NamedTuple, NoReturn, Protocol
+
+from foundation.claude_facts import COMPACTION_SWITCH
+from foundation.locator import identity_of_folder, session_name
+
+from .agent_session import (
+    CANCELLED,
+    NOT_HELD_CLAUSES,
+    AgentFailure,
+    AgentOpenerProtocol,
+    AgentSessionProtocol,
+    CompactionCompleted,
+    ContextFill,
+    HeadSaid,
+    HeldBounds,
+    HoldReason,
+    SessionEvent,
+    TurnEnd,
+    TurnFailed,
+    TurnLost,
+)
+from .held_list import HeldEntry, HeldList
+from .sakshi_settings import PARENT_SESSION_NAMES
+from .session_record import RecordReader, SessionRecord
+
+#: The command that names a session, sent before the role's start.
+_RENAME = "/rename"
+#: The command that compacts a session's context, sent bare.
+_COMPACT = "/compact"
+#: The role's start, one value for every head.
+_ROLE_START = "/agent-architect"
+#: The line that opens what Sakshi itself says to a head. It stands alone on
+#: its line because what follows it there is a sender's address.
+_FIXED_LINE = "[sakshi]"
+
+
+class HeldWish(NamedTuple):
+    """What a command was given and nothing else: ``None`` where it gave no
+    value, and ``new`` true where a new session is asked for."""
+
+    model: str | None
+    effort: str | None
+    session: str | None
+    new: bool
+
+
+class HeadListenerProtocol(Protocol):
+    """Who is told what a head says and how full its context is."""
+
+    def said(self, text: str) -> None:
+        """Take the text of the last message of a turn of the head's standing
+        agent.  Called on the loop's thread."""
+
+    def filled(self, fill: ContextFill) -> None:
+        """Take the last fill of the head's standing agent, at a look with no
+        act running or waiting.  Called on the loop's thread."""
+
+
+class ClosedBy(StrEnum):
+    """Which of the two closed a head's gate."""
+
+    STOP = "stop"
+    RELEASE = "release"
+
+
+class GateClosed(Exception):
+    """An act that found the gate closed, or that the closing cut."""
+
+    def __init__(self, by: ClosedBy) -> None:
+        self.by = by
+        super().__init__(f"the head's gate is closed by a {by}")
+
+
+class NotHeld(Exception):
+    """A turn or a reader asked of a head with no agent standing."""
+
+
+class _AfterClose(StrEnum):
+    """What follows once a close that failed has succeeded."""
+
+    LOAD = "load"
+    LOAD_AFTER_END = "load-after-end"
+    NOTHING = "nothing"
+
+
+def agent_environment(parent: Mapping[str, str],
+                      address: str) -> dict[str, str]:
+    """The environment a head's agent starts under: the parent's less the
+    parent session's messaging and identity and less any name the client
+    library refuses to pass, with the head's address and Claude's compaction
+    switch set over whatever the parent held."""
+    environment = {
+        name: value for name, value in parent.items()
+        if name not in PARENT_SESSION_NAMES and _passable(name)
+    }
+    environment["SAKSHI_HEAD"] = address
+    environment[COMPACTION_SWITCH] = "1"
+    return environment
+
+
+def _passable(name: str) -> bool:
+    """Whether the client library takes a name of the agent's environment."""
+    return (bool(name) and not name.startswith("-") and "=" not in name
+            and not any(character.isspace() for character in name))
+
+
+class _Under(NamedTuple):
+    """What an agent is opened under; a ``session`` of ``None`` is one not yet
+    begun."""
+
+    model: str
+    effort: str
+    session: str | None
+
+
+def _laid_over(wish: HeldWish | None, entry: HeldEntry | None) -> _Under:
+    """A wish laid over an entry, or over none: a value not given stands as the
+    entry has it."""
+    model = effort = session = None
+    if entry is not None:
+        model, effort, session = entry.model, entry.effort, entry.session
+    if wish is not None:
+        if wish.model is not None:
+            model = wish.model
+        if wish.effort is not None:
+            effort = wish.effort
+        if wish.new:
+            session = None
+        elif wish.session is not None:
+            session = wish.session
+    return _Under(model, effort, session)
+
+
+def _changes(wish: HeldWish | None, entry: HeldEntry | None) -> bool:
+    """Whether the wish differs in anything from the entry."""
+    if entry is None:
+        return True
+    return _laid_over(wish, entry) != (entry.model, entry.effort, entry.session)
+
+
+@dataclass(eq=False)
+class _Act:
+    """One act of the gate, from its call to its end."""
+
+    body: Callable[[_Act], Awaitable[object]]
+    outcome: asyncio.Future
+    #: The clock at the call.
+    called: float
+    loads: bool = False
+    #: The head queued this load by itself, after an end or a retried close.
+    own: bool = False
+    wish: HeldWish | None = None
+    opened: asyncio.Future | None = None
+    #: What a load that finds the agent standing with nothing to change tells
+    #: it.
+    say: str | None = None
+    #: The agent a sight saw ended, and the clock at that sight.
+    ended: AgentSessionProtocol | None = None
+    seen: float | None = None
+    #: The load follows an end.
+    after_end: bool = False
+    #: The wait of a change for the running turn has passed its bound.
+    overdue: bool = False
+    timer: asyncio.Task | None = None
+    #: Of a compaction: ``None`` until ``/compact`` is handed over, ``False``
+    #: from then on, ``True`` once a completed compaction is heard.
+    compacted: bool | None = None
+    #: Who asked for this turn; ``None`` for every act of Sakshi's own and for
+    #: a turn with no sender.
+    sender: object | None = None
+    #: The sender cancelled this turn after the act began and before the port
+    #: had it.
+    withdrawn: bool = False
+
+
+@dataclass(eq=False)
+class _Turn:
+    """A turn handed to the port and not yet ended."""
+
+    agent: AgentSessionProtocol
+    #: Sakshi ended the agent under this turn while it had not ended itself.
+    cut: bool = False
+    #: That cut was a ``stop``'s or a ``release``'s.
+    by_gate: bool = False
+
+
+def _retrieve(future: asyncio.Future) -> None:
+    """Mark the exception of an abandoned wait as seen."""
+    if not future.cancelled():
+        future.exception()
+
+
+class HeldHead:
+    """One head's life over the port, its gate found by the head's folder."""
+
+    def __init__(self, folder: str, *, opener: AgentOpenerProtocol,
+                 entries: HeldList, bounds: HeldBounds,
+                 report: Callable[[str, HoldReason], None],
+                 report_not_compacted: Callable[[str], None],
+                 clock: Callable[[], float],
+                 wall_clock: Callable[[], float],
+                 sleep: Callable[[float], Awaitable[None]],
+                 parent_environment: Mapping[str, str]) -> None:
+        self._folder = folder
+        self._identity = identity_of_folder(folder)
+        self._opener = opener
+        self._entries = entries
+        self._bounds = bounds
+        self._report = report
+        self._report_not_compacted = report_not_compacted
+        self._clock = clock
+        # Seconds since 1970, comparable with a file's time; every wait and
+        # bound stays on ``clock``.
+        self._wall_clock = wall_clock
+        self._sleep = sleep
+        self._parent_environment = parent_environment
+        self._listener: HeadListenerProtocol | None = None
+        # The last close of an agent of this head, or its construction.
+        self._closed_at = clock()
+
+        self._stopped = False
+        self._refusing_new = False
+        self._releases = 0
+        self._running: _Act | None = None
+        self._waiting: deque[_Act] = deque()
+        # The compaction under way, from its admission until the role's start
+        # is handed over or its act ends without that.
+        self._compacting: _Act | None = None
+        # The wait or the opening that the gate's closing cancels.
+        self._cut_point: asyncio.Future | None = None
+        self._turning: _Turn | None = None
+
+        self._agent: AgentSessionProtocol | None = None
+        # The token of the opening whose agent stands or is about to; only
+        # that agent's events are heard.
+        self._opening: object | None = None
+        # The last fill the standing agent told.
+        self._fill: ContextFill | None = None
+        # What the session of the agent that stands, or stood last, said.
+        self._record: SessionRecord | None = None
+        # Pulsed where a caller waiting for a load has to look again.
+        self._changed = asyncio.Event()
+        self._session: str | None = None
+        self._ending: asyncio.Task | None = None
+        self._failure: AgentFailure | None = None
+        # The standing failure has been told to nobody yet.
+        self._untold = False
+        self._retrying: asyncio.Task | None = None
+        self._after_close = _AfterClose.LOAD
+        # The look at the standing agent.
+        self._looking: asyncio.Task | None = None
+        # When the load that opened the standing agent was answered, where
+        # that load followed an end.
+        self._reloaded_at: float | None = None
+
+        self._tasks: set[asyncio.Task] = set()
+        self._reports: set[asyncio.Task] = set()
+
+    @property
+    def held(self) -> bool:
+        """Whether an agent stands that has not ended."""
+        return self._agent is not None and not self._agent.ended()
+
+    @property
+    def session(self) -> str | None:
+        """The id of the session an agent of this head has or is being opened
+        with, until that agent's close has succeeded."""
+        return self._session
+
+    @property
+    def compacting(self) -> bool:
+        """Whether a compaction is under way."""
+        return self._compacting is not None
+
+    def listen(self, listener: HeadListenerProtocol) -> None:
+        """Have the listener told what the head says from here on."""
+        self._listener = listener
+
+    # The acts
+
+    async def load(self, wish: HeldWish | None = None,
+                   opened: asyncio.Future | None = None, *,
+                   say: str | None = None,
+                   ended: AgentSessionProtocol | None = None,
+                   seen: float | None = None) -> None:
+        """Lay the wish over the head's entry and have an agent stand under
+        what results, then send the start the entry owes.
+
+        ``opened`` is answered with the session's id once the agent stands and
+        the entry is written, and a failure up to then is set on it.  With no
+        ``opened`` waiting, an ``AgentFailure`` is reported.  Every failure but
+        the closed gate is one line on standard error either way, a failed
+        close only once, and ``GateClosed`` is the only failure raised.
+
+        ``say`` is a text given to the head as one turn where the load finds its
+        agent standing with nothing to change.  A load that opens an agent says
+        nothing of it, since the session's start tells the head.
+
+        Only the head's own sights of an end pass ``ended``, the agent seen
+        ended, and ``seen``, the clock at the sight.
+        """
+        act = self._admit_load(wish, opened, say=say, ended=ended, seen=seen)
+        if act is not None:
+            await self._awaited(act)
+
+    async def turn(self, prompt: str | list[dict],
+                   sender: object | None = None) -> TurnEnd:
+        """Give the head's agent one turn.
+
+        ``prompt`` is a text or a list of the protocol's content blocks, which
+        go to the port as they came.  ``sender`` is any object, compared as an
+        object: it stands on the prompt's entries in the record, and by it
+        ``cancel`` finds the turn.  A turn its sender cancelled returns with
+        the stop reason ``cancelled``, with an empty text where it was never
+        handed over.
+
+        Raises ``NotHeld`` with no agent to take it, ``TurnLost`` or
+        ``TurnFailed`` as the port does, and ``GateClosed`` where the gate is
+        closed, where new acts are refused or where a ``stop`` or a
+        ``release`` cut the turn; a cut turn's outcome is unknown and it is
+        never sent again.
+        """
+        by = self._closed_to_new()
+        if by is not None:
+            raise GateClosed(by)
+        act = self._act(lambda act: self._turn_body(act, prompt),
+                        sender=sender)
+        self._admit(act)
+        return await self._awaited(act)
+
+    def cancel(self, sender: object) -> None:
+        """Cancel the turn of this sender, and return at once.
+
+        This is no act of the gate and raises nothing.  The first of these
+        that applies is done:
+
+        - every turn of the sender not handed over yet, waiting or just begun,
+          is not handed over any more and returns with an empty text and the
+          stop reason ``cancelled``, and nothing of it is in the record;
+        - a turn of the sender that runs is asked to stop, and it returns with
+          what the port returns;
+        - otherwise nothing happens: an idle head, an act of Sakshi's own,
+          another sender's turn and a turn with no sender are not reached.
+        """
+        if sender is None:
+            return
+        found = False
+        for act in [act for act in self._waiting if act.sender is sender]:
+            self._waiting.remove(act)
+            act.outcome.set_result(TurnEnd("", CANCELLED))
+            found = True
+        running = self._running
+        if running is None or running.sender is not sender:
+            return
+        if self._turning is None:
+            # The act has begun and the port has not got its turn.  Nothing is
+            # awaited from the body's first step to the port, nor from the
+            # turn's end to the act's, so a running turn is seen from here with
+            # no turn at the port only before that first step.
+            running.withdrawn = True
+        elif not found:
+            # Asked only for this sender's own turn: the port stops whatever
+            # turn the agent is in, one it began by itself included.
+            self._turning.agent.cancel()
+
+    async def reader(self) -> RecordReader:
+        """Give a reader at the beginning of the record of the agent that
+        stands, its ``held`` the length the record has at that moment.
+
+        This is no act of the gate.  With an agent standing it is answered at
+        once; while a load runs or waits it is answered once an agent stands,
+        not waiting for the start that load may owe.  An agent found ended that
+        no load names yet is a sight of its end.  Raises ``NotHeld`` with no
+        agent and no load under way, a close that is being tried again
+        included, and ``GateClosed`` where the gate is closed or new acts are
+        refused.  A cancelled caller gives up its own wait alone.
+        """
+        while True:
+            agent = self._agent
+            # Asked first, so that repeated calls queue one load for one end.
+            if (agent is not None and agent.ended()
+                    and not any(act.ended is agent for act in self._acts())):
+                self._see_end(agent)
+            if self.held:
+                return self._record.reader(0)
+            if (self._closed_by() is None
+                    and any(act.loads for act in self._acts())):
+                await self._changed.wait()
+                continue
+            by = self._closed_to_new()
+            if by is not None:
+                raise GateClosed(by)
+            raise NotHeld("no agent stands")
+
+    def compact(self) -> bool:
+        """Ask for the head to be compacted and started again, and say whether
+        that was admitted.
+
+        Admitted, the start is written as owed and the share as none, and the
+        act goes in front of every waiting one but the load after an agent's
+        end; a running act goes on to its end.  Nothing is written or admitted
+        where new acts are refused, where the head has no entry, where a
+        compaction is already under way or where that write fails.
+        """
+        if self._closed_to_new() is not None or self._compacting is not None:
+            return False
+        if not self._write_over(start_owed=True, share=None):
+            return False
+        act = self._act(self._compact_body)
+        self._compacting = act
+        self._put_in_front(act)
+        self._next()
+        return True
+
+    def tell(self, text: str) -> None:
+        """Ask for the text to be given to the head as one turn under the fixed
+        line, after every act already waiting, and return at once.
+
+        Nothing is raised or sent where new acts are refused.  A turn that did
+        not end is one line on standard error and is not sent again.
+        """
+        if self._closed_to_new() is not None:
+            return
+        self._admit(self._act(lambda _act: self._say(text)))
+
+    def ask(self, text: str, share: float) -> None:
+        """Ask for the text to be given to the head as a notice, one turn under
+        the fixed line, and return at once.
+
+        Just before the turn is handed over the entry's ``since`` is written as
+        the wall clock's time and its ``share`` as the one given.  Nothing is
+        raised, and nothing is written or sent where new acts are refused,
+        where no turn may start by then or where that write fails.  A turn that
+        did not end is one line on standard error, leaves both as written and
+        is not sent again.
+        """
+        if self._closed_to_new() is not None:
+            return
+        self._admit(self._act(lambda _act: self._ask_body(text, share)))
+
+    def begin_notices_anew(self) -> None:
+        """Write the entry's ``share`` as none, so that the next notice is the
+        first.  A write that fails is one line on standard error and is not
+        raised."""
+        self._write_over(share=None)
+
+    def refuse_new(self) -> None:
+        """Take no new act from now on: a ``turn`` and a ``load`` called after
+        this are refused as at a ``stop``, and the head queues no load of its
+        own.  The acts already waiting or running go on, and the agent stands
+        until ``stop`` ends it."""
+        self._refusing_new = True
+
+    async def release(self) -> None:
+        """End the agent's use and open the gate again.
+
+        Raises the ``agent-not-ended`` failure where the agent could not be
+        ended within the bound; the retry goes on.
+        """
+        self._releases += 1
+        deadline = self._close_gate()
+        await asyncio.shield(self._spawn(self._released(deadline)))
+
+    async def stop(self) -> None:
+        """End the agent's use for good.  An agent that could not be ended
+        within the bound is left, with one line on standard error."""
+        self._stopped = True
+        deadline = self._close_gate()
+        await asyncio.shield(self._spawn(self._stopped_for_good(deadline)))
+
+    # The gate
+
+    def _closed_by(self) -> ClosedBy | None:
+        if self._stopped:
+            return ClosedBy.STOP
+        if self._releases > 0:
+            return ClosedBy.RELEASE
+        return None
+
+    def _closed_to_new(self) -> ClosedBy | None:
+        """Why a new act is not taken, which the acts already admitted do not
+        ask."""
+        if self._refusing_new:
+            return ClosedBy.STOP
+        return self._closed_by()
+
+    def _acts(self) -> list[_Act]:
+        """The running act, where one runs, and the waiting ones."""
+        running = [] if self._running is None else [self._running]
+        return [*running, *self._waiting]
+
+    def _wake(self) -> None:
+        """Have every caller that waits for a load look again.  None is
+        missed, since such a caller awaits nothing between its look and its
+        wait."""
+        self._changed.set()
+        self._changed.clear()
+
+    def _spawn(self, coroutine: Coroutine) -> asyncio.Task:
+        """A task the head owns and keeps until it has ended."""
+        task = asyncio.get_running_loop().create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def _act(self, body: Callable[[_Act], Awaitable[object]],
+             **fields: object) -> _Act:
+        outcome = asyncio.get_running_loop().create_future()
+        outcome.add_done_callback(_retrieve)
+        return _Act(body, outcome, self._clock(), **fields)
+
+    def _admit(self, act: _Act) -> None:
+        if act.own:
+            self._put_in_front(act)
+        else:
+            self._waiting.append(act)
+        self._next()
+
+    def _put_in_front(self, act: _Act) -> None:
+        """Place the act in front of every waiting one but the loads the head
+        queued by itself, which stand first in the order they were queued.
+
+        Two sights can each queue a load for one end, and the clock of the
+        first decides whether the agent is given up, so the later load stays
+        behind it.  A compaction asked for while such a load waits, or the
+        start after one Sakshi did not send, must not come in ahead of it
+        either.
+        """
+        self._waiting.insert(sum(waiting.own for waiting in self._waiting), act)
+
+    def _admit_load(self, wish: HeldWish | None,
+                    opened: asyncio.Future | None, *,
+                    say: str | None = None,
+                    ended: AgentSessionProtocol | None = None,
+                    seen: float | None = None,
+                    after_end: bool = False,
+                    own: bool = False) -> _Act | None:
+        """Queue a load at this call, in front of what waits where it is the
+        head's ``own``, one no caller asked for.  Return ``None`` for one
+        answered refused, or for a stale one."""
+        act = self._act(self._load_body, loads=True, own=own, wish=wish,
+                        opened=opened, say=say, ended=ended, seen=seen,
+                        after_end=after_end or ended is not None)
+        # Ahead of the refusal, so a late sight tells no failure that another
+        # load will tell.
+        if self._stale(act):
+            return None
+        refusal = (GateClosed(ClosedBy.STOP) if self._refusing_new
+                   else self._load_refusal())
+        if refusal is not None:
+            self._tell_load_failure(act, refusal)
+            return None
+        self._admit(act)
+        if wish is not None and act is not self._running:
+            act.timer = self._spawn(self._time_out(act))
+        return act
+
+    def _next(self) -> None:
+        if self._running is not None or not self._waiting:
+            return
+        agent = self._agent
+        if (not self._waiting[0].loads and agent is not None
+                and agent.ended()):
+            self._see_end(agent)
+            # The load admitted there has called this method again and runs
+            # already, so the act stays waiting.  Where nothing was queued,
+            # the act begins.
+            if self._running is not None:
+                return
+        act = self._waiting.popleft()
+        self._stop_timer(act)
+        self._running = act
+        self._spawn(self._run(act))
+
+    async def _run(self, act: _Act) -> None:
+        try:
+            result = await act.body(act)
+        except Exception as error:
+            self._running = None
+            self._next()
+            self._wake()
+            act.outcome.set_exception(error)
+        except BaseException:
+            act.outcome.cancel()
+            raise
+        else:
+            self._running = None
+            self._next()
+            self._wake()
+            act.outcome.set_result(result)
+
+    async def _awaited(self, act: _Act):
+        """Wait for an act's outcome.  A cancellation withdraws an act that
+        still waits and leaves a running one to its end."""
+        try:
+            return await asyncio.shield(act.outcome)
+        except asyncio.CancelledError:
+            if act in self._waiting:
+                self._waiting.remove(act)
+                self._stop_timer(act)
+                act.outcome.cancel()
+                if act.opened is not None:
+                    act.opened.cancel()
+            raise
+
+    def _load_refusal(self) -> Exception | None:
+        """Why a load cannot run now."""
+        by = self._closed_by()
+        if by is ClosedBy.STOP:
+            return GateClosed(by)
+        if self._failure is not None:
+            return AgentFailure(HoldReason.AGENT_NOT_ENDED, self._failure.detail)
+        if by is not None:
+            return GateClosed(by)
+        return None
+
+    def _stale(self, act: _Act) -> bool:
+        """Whether the load names an ended agent that no longer stands."""
+        return act.ended is not None and self._agent is not act.ended
+
+    def _check_load(self) -> None:
+        refusal = self._load_refusal()
+        if refusal is not None:
+            raise refusal
+
+    def _tell_load_failure(self, act: _Act, error: Exception) -> None:
+        """The one rule of how a load's failure is told.  Every failure but
+        the closed gate is one line on standard error, whoever asked: an
+        ``AgentFailure`` by its reason's clause, any other by its type.  Any
+        failure is set on ``opened`` where that stands unanswered; otherwise
+        the closed gate is raised and an ``AgentFailure`` is reported.  A
+        failed close already told is neither printed nor reported again by a
+        load that meets its retry."""
+        told = False
+        if (isinstance(error, AgentFailure)
+                and error.reason is HoldReason.AGENT_NOT_ENDED):
+            told = not self._untold
+            self._untold = False
+        if isinstance(error, AgentFailure):
+            if not told:
+                self._line(f"not held, {NOT_HELD_CLAUSES[error.reason]}")
+        elif not isinstance(error, GateClosed):
+            self._line(f"its load failed ({type(error).__name__})")
+        if act.opened is not None and not act.opened.done():
+            act.opened.add_done_callback(_retrieve)
+            act.opened.set_exception(error)
+        elif isinstance(error, GateClosed):
+            raise error
+        elif isinstance(error, AgentFailure) and not told:
+            self._spawn_report(
+                partial(self._report, self._folder, error.reason))
+
+    def _close_gate(self) -> float:
+        """Answer every waiting act, cut the wait or the opening under way, and
+        give the deadline of what is still running."""
+        by = self._closed_by()
+        while self._waiting:
+            act = self._waiting.popleft()
+            self._stop_timer(act)
+            if act is self._compacting:
+                self._compacting = None
+            closed = GateClosed(by)
+            try:
+                if not act.loads:
+                    raise closed
+                self._tell_load_failure(act, closed)
+            except GateClosed as error:
+                act.outcome.set_exception(error)
+            else:
+                act.outcome.set_result(None)
+        if self._cut_point is not None:
+            self._cut_point.cancel()
+            self._cut_point = None
+        # A caller waiting for a load is refused now and not at the load's end:
+        # by then a release may have opened the gate again.
+        self._wake()
+        return self._clock() + self._bounds.turn
+
+    async def _cuttable(self, awaitable: Awaitable):
+        """Await what the gate's closing cancels, raising ``GateClosed`` for a
+        cancelled one.  What ended before the cancellation reached it still
+        hands back its result."""
+        inner = asyncio.ensure_future(awaitable)
+        self._cut_point = inner
+        try:
+            await asyncio.wait({inner})
+        except asyncio.CancelledError:
+            inner.cancel()
+            raise
+        finally:
+            self._cut_point = None
+        if inner.cancelled():
+            raise GateClosed(self._closed_by())
+        return inner.result()
+
+    async def _within(self, future: asyncio.Future, deadline: float) -> bool:
+        """Wait for a future until the deadline by the head's clock and say
+        whether it is done."""
+        if future.done():
+            return True
+        timer = asyncio.ensure_future(
+            self._sleep(max(0.0, deadline - self._clock())))
+        try:
+            await asyncio.wait({future, timer},
+                               return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+        return future.done()
+
+    # A change's bound
+
+    async def _time_out(self, act: _Act) -> None:
+        await self._sleep(self._bounds.turn)
+        act.overdue = True
+        if self._change_is_overdue():
+            self._cut_turn(by_gate=False)
+
+    def _stop_timer(self, act: _Act) -> None:
+        if act.timer is not None:
+            act.timer.cancel()
+            act.timer = None
+
+    def _change_is_overdue(self) -> bool:
+        """Whether a waiting change has passed its bound, judged against the
+        entry as it stands now."""
+        entry = self._entries.get(self._folder)
+        return entry is not None and any(
+            act.overdue and _changes(act.wish, entry) for act in self._waiting)
+
+    # The agent's end
+
+    def _start_ending(self, after: _AfterClose = _AfterClose.LOAD,
+                      ) -> asyncio.Task | None:
+        """Take the standing agent off and start its close, or give the close
+        already under way.  ``after`` is kept only for an agent taken off
+        here."""
+        if self._agent is not None:
+            agent, self._agent = self._agent, None
+            self._opening = None
+            self._after_close = after
+            if self._looking is not None:
+                self._looking.cancel()
+                self._looking = None
+            self._ending = self._spawn(self._close(agent))
+        return self._ending
+
+    async def _close(self, agent: AgentSessionProtocol) -> AgentFailure | None:
+        try:
+            await agent.close()
+        except AgentFailure as failure:
+            self._keep_failure(failure)
+            return failure
+        else:
+            self._session = None
+            self._closed_at = self._clock()
+            return None
+        finally:
+            self._ending = None
+
+    async def _end_agent(self, after: _AfterClose = _AfterClose.LOAD,
+                         ) -> AgentFailure | None:
+        ending = self._start_ending(after)
+        if ending is None:
+            return None
+        return await asyncio.shield(ending)
+
+    def _keep_failure(self, failure: AgentFailure) -> None:
+        self._failure = failure
+        self._untold = True
+        self._retrying = self._spawn(self._retry_close())
+
+    async def _retry_close(self) -> None:
+        while True:
+            await self._sleep(self._bounds.close_retry)
+            try:
+                await self._failure.retry()
+            except AgentFailure as failure:
+                self._failure = failure
+            else:
+                break
+        self._failure = None
+        self._untold = False
+        self._session = None
+        self._closed_at = self._clock()
+        if (self._after_close is not _AfterClose.NOTHING
+                and self._closed_to_new() is None
+                and self._entries.get(self._folder) is not None):
+            self._admit_load(
+                None, None,
+                after_end=self._after_close is _AfterClose.LOAD_AFTER_END,
+                own=True)
+
+    def _cut_turn(self, *, by_gate: bool) -> None:
+        """End the agent under the running turn, where one runs."""
+        turn = self._turning
+        if turn is None:
+            return
+        if not turn.agent.ended():
+            turn.cut = True
+            turn.by_gate = by_gate
+        self._start_ending()
+
+    # The load
+
+    async def _load_body(self, act: _Act) -> None:
+        try:
+            await self._load(act)
+        except Exception as error:
+            self._tell_load_failure(act, error)
+
+    async def _load(self, act: _Act) -> None:
+        if self._stale(act):
+            return
+        self._check_load()
+        wish = act.wish
+        entry = self._entries.get(self._folder)
+        if wish is None and entry is None:
+            return
+        if self._gives_up(act):
+            await self._give_up()
+        under = _laid_over(wish, entry)
+        if self.held and not _changes(wish, entry):
+            self._answer(act.opened)
+            await self._say(act.say)
+            await self._send_owed_start()
+            return
+
+        after = (_AfterClose.LOAD_AFTER_END if act.after_end
+                 else _AfterClose.LOAD)
+        failure = await self._end_agent(after)
+        if failure is not None:
+            if self._stopped:
+                raise GateClosed(ClosedBy.STOP)
+            raise failure
+        self._check_load()
+
+        if under.session is not None:
+            since = self._closed_at
+            if wish is not None and wish.session is not None:
+                since = max(since, act.called)
+            left = since + self._bounds.load_wait - self._clock()
+            if left > 0:
+                await self._cuttable(self._sleep(left))
+                self._check_load()
+
+        agent = await self._open(under, after)
+        self._check_load()
+        if wish is not None:
+            await self._write_entry(under, agent.session_id)
+        self._answer(act.opened)
+        self._reloaded_at = self._clock() if act.after_end else None
+        await self._send_owed_start()
+
+    def _gives_up(self, act: _Act) -> bool:
+        """Whether the load finds an agent opened after an end, ended again too
+        soon after its load."""
+        return (act.ended is not None and self._reloaded_at is not None
+                and act.seen - self._reloaded_at < self._bounds.give_up)
+
+    async def _give_up(self) -> NoReturn:
+        """Close the ended agent with no load to follow, and fail the load as
+        ``agent-ended``."""
+        await self._end_agent(_AfterClose.NOTHING)
+        # A close that failed here is told by this failure, not beside it.
+        self._untold = False
+        # A release or a stop does not queue and may have come meanwhile.
+        by = self._closed_by()
+        if by is not None:
+            raise GateClosed(by)
+        raise AgentFailure(HoldReason.AGENT_ENDED)
+
+    async def _open(self, under: _Under,
+                    after: _AfterClose) -> AgentSessionProtocol:
+        """Open an agent and have it stand."""
+        self._session = under.session
+        # For an opening that leaves its agent alive.
+        self._after_close = after
+        # A token and not the agent: an event can arrive between the opening's
+        # return and the agent being kept.
+        self._opening = opening = object()
+        # Before the opening is awaited, which may itself tell a fill.
+        self._fill = None
+        # Of this opening alone: one that fails leaves the record before it.
+        record = SessionRecord()
+        try:
+            agent = await self._cuttable(self._opener.open(
+                cwd=self._identity.repository, model=under.model,
+                effort=under.effort, session_id=under.session,
+                environment=agent_environment(
+                    self._parent_environment, self._folder),
+                tell=partial(self._hear, opening), updates=record))
+        except BaseException as error:
+            reason = error.reason if isinstance(error, AgentFailure) else None
+            if reason is HoldReason.AGENT_NOT_ENDED:
+                self._keep_failure(error)
+            else:
+                self._session = None
+                # A missing adapter never ran an agent to be waited for.
+                if reason is not HoldReason.ADAPTER_MISSING:
+                    self._closed_at = self._clock()
+            by = self._closed_by()
+            if by is not None and isinstance(error, Exception):
+                raise GateClosed(by) from error
+            raise
+        # It stands before the gate is looked at, so a closing gate ends it.
+        self._agent = agent
+        if self._record is not None:
+            self._record.follow_with(record)
+        self._record = record
+        self._session = agent.session_id
+        self._looking = self._spawn(self._look(agent))
+        self._wake()
+        return agent
+
+    async def _write_entry(self, under: _Under, session: str) -> None:
+        previous = self._entries.get(self._folder)
+        if previous is not None and previous.session == session:
+            since, share = previous.since, previous.share
+            start_owed = previous.start_owed
+        else:
+            # A session newly put on the list begins both, at this write.
+            since, share = self._wall_clock(), None
+            start_owed = True
+        try:
+            self._entries.put(HeldEntry(
+                self._folder, session, under.model, under.effort, start_owed,
+                since, share))
+        except OSError:
+            await self._end_agent()
+            raise
+
+    def _answer(self, opened: asyncio.Future | None) -> None:
+        if opened is not None and not opened.done():
+            opened.set_result(self._agent.session_id)
+
+    # The sights of an end
+
+    async def _look(self, agent: AgentSessionProtocol) -> None:
+        """Look at the standing agent until it has ended or the gate is
+        closed, and give the listener the agent's last fill where nothing runs
+        or waits.  Taking the agent off cancels the look.
+
+        What the look calls must not raise: an exception here ends the watch
+        for the agent's end.
+        """
+        while True:
+            await self._sleep(self._bounds.idle_look)
+            if self._closed_by() is not None:
+                return
+            if agent.ended():
+                self._see_end(agent)
+                return
+            # No await from the check to the call, so what the listener asks
+            # for is admitted into the same idle gate.
+            if (self._listener is not None and self._fill is not None
+                    and self._running is None and not self._waiting
+                    and self._closed_to_new() is None):
+                self._listener.filled(self._fill)
+
+    def _see_end(self, agent: AgentSessionProtocol) -> None:
+        """Queue the load for an agent that ended by itself, in front of what
+        waits.  One the head has taken off was closed by Sakshi and is no
+        sight.  Where new acts are refused nothing is queued, and the ended
+        agent is left for ``stop`` to close."""
+        if self._closed_to_new() is not None or self._agent is not agent:
+            return
+        self._admit_load(None, None, ended=agent, seen=self._clock(),
+                         own=True)
+
+    # What the agent tells
+
+    def _hear(self, opening: object, event: SessionEvent) -> None:
+        """Take an event of the agent of one opening.  An agent that no longer
+        stands changes nothing."""
+        if opening is not self._opening:
+            return
+        if isinstance(event, ContextFill):
+            # Kept for the look; nothing is asked from here.
+            self._fill = event
+        elif isinstance(event, CompactionCompleted):
+            self._hear_compaction()
+        elif isinstance(event, HeadSaid) and self._listener is not None:
+            self._listener.said(event.text)
+
+    def _hear_compaction(self) -> None:
+        """Take a completed compaction of the standing agent.
+
+        While a compaction of Sakshi's is under way, waiting or handed over,
+        ``since`` alone is written, for that act sends the start itself, and
+        one handed over is marked as seen.
+
+        Otherwise Sakshi did not send it, and the role's start is owed from
+        here: ``since``, the start owed and a ``share`` of none are one write,
+        so that a Sakshi that ends at any moment leaves no compacted head with
+        no start owed.  An act in front of what waits then sends that start.
+        None is queued for a head with no entry or where the write fails.
+        Where new acts are refused the write stands, and the start stays owed
+        for the next load.
+        """
+        act = self._compacting
+        if act is not None:
+            # Seen before the write, so a write that fails is never told as a
+            # compaction not seen.
+            if act.compacted is False:
+                act.compacted = True
+            self._write_over(since=self._wall_clock())
+            return
+        if not self._write_over(since=self._wall_clock(), start_owed=True,
+                                share=None):
+            return
+        if self._closed_to_new() is not None:
+            return
+        self._put_in_front(self._act(lambda _act: self._send_owed_start()))
+        self._next()
+
+    # The turns
+
+    async def _turn_body(self, act: _Act,
+                         prompt: str | list[dict]) -> TurnEnd:
+        # Ahead of every refusal, so a cancelled turn is always answered as
+        # cancelled.
+        if act.withdrawn:
+            return TurnEnd("", CANCELLED)
+        by = self._closed_by()
+        if by is not None:
+            raise GateClosed(by)
+        if not self.held:
+            raise NotHeld("no agent stands")
+        if self._change_is_overdue():
+            self._start_ending()
+            raise NotHeld("the agent is ended for a change")
+        turn = _Turn(self._agent)
+        try:
+            return await self._hand(turn, prompt, act.sender)
+        except TurnLost as lost:
+            if turn.by_gate:
+                raise GateClosed(self._closed_by()) from lost
+            raise
+
+    async def _hand(self, turn: _Turn, prompt: str | list[dict],
+                    sender: object | None = None) -> TurnEnd:
+        """Write the prompt into the record, with its sender, and hand it to
+        the port as the running turn.  Nothing is awaited before the port has
+        it, so the prompt stands before what the agent says to it."""
+        for update in turn.agent.prompt_updates(prompt):
+            self._record.add(update, sender)
+        self._turning = turn
+        try:
+            return await turn.agent.turn(prompt)
+        except TurnLost:
+            # Queued before the turn's caller is answered.
+            self._see_end(turn.agent)
+            raise
+        finally:
+            self._turning = None
+
+    # The owed start
+
+    def _may_start(self) -> bool:
+        """Whether a turn the head sends itself may be handed over now.  None
+        may while a compaction waits, so that nothing goes in ahead of it."""
+        return (self._closed_by() is None and not self._change_is_overdue()
+                and self._compacting not in self._waiting and self.held)
+
+    async def _say(self, text: str | None,
+                   what: str = "the word to the head") -> None:
+        """Give the standing agent the text as one turn, under the fixed line.
+        Nothing here fails the act, and a turn that did not end is one line
+        that names it ``what`` and is not sent again."""
+        if text is None or not self._may_start():
+            return
+        turn = _Turn(self._agent)
+        try:
+            await self._hand(turn, f"{_FIXED_LINE}\n{text}")
+        except (TurnLost, TurnFailed) as error:
+            self._tell_turn(what, turn, error)
+
+    async def _ask_body(self, text: str, share: float) -> None:
+        """Write the notice's ``since`` and ``share``, then hand it over."""
+        if not self._may_start():
+            return
+        # Written before the turn: the head writes its snapshot inside it.
+        if not self._write_over(since=self._wall_clock(), share=share):
+            return
+        await self._say(text, "the notice")
+
+    async def _send_owed_start(self) -> None:
+        """Name the session and hand it the role's start, where the entry owes
+        one.  Nothing here fails the act."""
+        entry = self._entries.get(self._folder)
+        if entry is None or not entry.start_owed or not self._may_start():
+            return
+        rename = _Turn(self._agent)
+        try:
+            await self._hand(
+                rename, f"{_RENAME} {session_name(self._identity)}")
+        except (TurnLost, TurnFailed) as error:
+            self._tell_turn("the rename", rename, error)
+            return
+
+        if not self._may_start():
+            return
+        # Written false before the start is handed over, so a start an agent
+        # dies of is never sent again.
+        if not self._write_over(start_owed=False):
+            return
+        # Asked here and not at the return of ``/compact``, which can come
+        # before the compaction has run.
+        self._end_compaction()
+        start = _Turn(self._agent)
+        try:
+            await self._hand(start, _ROLE_START)
+        except (TurnLost, TurnFailed) as error:
+            self._tell_turn("the role's start", start, error)
+            did_not_run = (isinstance(error, TurnFailed)
+                           and error.kind == "quota")
+            cut = isinstance(error, TurnLost) and start.cut
+            # A release has taken the entry off: nothing puts it back.
+            if (did_not_run or cut) and self._releases == 0:
+                self._write_over(start_owed=True)
+
+    def _write_over(self, **changes: object) -> bool:
+        """Write the named fields over the entry as it stands, and say whether
+        they were written."""
+        entry = self._entries.get(self._folder)
+        if entry is None:
+            return False
+        try:
+            self._entries.put(replace(entry, **changes))
+        except OSError as error:
+            self._line(f"{', '.join(changes)} could not be written "
+                       f"({type(error).__name__})")
+            return False
+        return True
+
+    # The compaction
+
+    async def _compact_body(self, act: _Act) -> None:
+        """Hand the agent ``/compact``, then send the start the entry owes.
+        ``/compact`` is never sent again."""
+        try:
+            if self._may_start():
+                turn = _Turn(self._agent)
+                act.compacted = False
+                try:
+                    await self._hand(turn, _COMPACT)
+                except (TurnLost, TurnFailed) as error:
+                    self._tell_turn("the compaction", turn, error)
+            await self._send_owed_start()
+        finally:
+            self._end_compaction()
+
+    def _end_compaction(self) -> None:
+        """End the compaction under way where the running act is it, and tell
+        the person where no completed compaction was seen.
+
+        A start another act sends, a load's or the one after a compaction
+        Sakshi did not send, does nothing here, and neither does the end of an
+        act whose successor was admitted during its start's turn.
+        """
+        act = self._running
+        if self._compacting is not act:
+            return
+        self._compacting = None
+        if act.compacted is not True and self._closed_to_new() is None:
+            self._line("not compacted, no completed compaction was seen")
+            self._spawn_report(
+                partial(self._report_not_compacted, self._folder))
+
+    # What is told
+
+    def _tell_turn(self, what: str, turn: _Turn, error: Exception) -> None:
+        """One line for a turn the head sends itself that did not end, never
+        with the provider's text."""
+        if isinstance(error, TurnFailed):
+            kind = f"failed ({error.kind})"
+        else:
+            kind = "was cut" if turn.cut else "was lost"
+        self._line(f"{what} {kind}")
+
+    def _line(self, what: str) -> None:
+        print(f"Head {self._folder}: {what}", file=sys.stderr, flush=True)
+
+    def _spawn_report(self, send: Callable[[], None]) -> None:
+        task = self._spawn(self._send_report(send))
+        self._reports.add(task)
+        task.add_done_callback(self._reports.discard)
+
+    async def _send_report(self, send: Callable[[], None]) -> None:
+        # Off the loop's thread: the send behind it blocks.
+        try:
+            await asyncio.to_thread(send)
+        except Exception as error:
+            self._line(f"the report failed ({type(error).__name__})")
+
+    # release and stop
+
+    async def _end_use(self, deadline: float) -> None:
+        """Let the running act end, a turn cut past the deadline, end the
+        agent, and wait out a retry of its close until the same deadline."""
+        running = self._running
+        if running is not None:
+            if not await self._within(running.outcome, deadline):
+                self._cut_turn(by_gate=True)
+                await asyncio.wait({running.outcome})
+        await self._end_agent()
+        if self._failure is not None:
+            await self._within(self._retrying, deadline)
+
+    async def _released(self, deadline: float) -> None:
+        try:
+            await self._end_use(deadline)
+            if self._failure is not None:
+                self._untold = False
+                raise self._failure
+        finally:
+            self._releases -= 1
+
+    async def _stopped_for_good(self, deadline: float) -> None:
+        await self._end_use(deadline)
+        if self._failure is not None:
+            self._retrying.cancel()
+            self._untold = False
+            self._line("its agent could not be ended")
+        if self._reports:
+            await asyncio.wait(set(self._reports))

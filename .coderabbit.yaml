@@ -10,7 +10,7 @@ reviews:
         the code does not have yet is intended; do not ask to change a doc to
         match the code because the code lags. A doc that contradicts itself or
         another doc is a defect: flag it.
-    - path: "orchestrator/**"
+    - path: "{orchestrator,packages}/**"
       instructions: >-
         The docs under docs/ are the governing spec, and they run ahead of the
         code: the roadmap carries what is documented and not built yet. Read

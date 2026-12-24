@@ -16,15 +16,10 @@ from pathlib import Path
 
 import sys
 
-from .claude_cli import (
-    TURN_DISALLOWED_TOOLS,
-    TURN_ENVIRONMENT,
-    _classify_result,
-    _resolve_claude,
-    is_session_id,
-    session_start_directory,
-)
-from .heads import HeadRuntimeProtocol, HeadTurn, HeadTurnError, HeadTurnFailure
+from foundation.claude_facts import TURN_DISALLOWED_TOOLS, TURN_ENVIRONMENT, classify_result, resolve_claude
+
+from .claude_session import is_session_id, session_start_directory
+from .heads import HeadTurn, HeadTurnError, HeadTurnFailure
 from .reviews import is_user_name
 
 # asyncio's reader limit: a single stream line may reach 64 MiB before the
@@ -49,7 +44,7 @@ class ClaudeHeadRuntime:
     def __init__(self, executable: str | None = None,
                  environment_names: Sequence[str] = (),
                  *, sudo: str = SUDO, kill: str = KILL) -> None:
-        self._executable = executable if executable is not None else _resolve_claude()
+        self._executable = executable if executable is not None else resolve_claude()
         # the names of Sakshi's own environment a fresh session is
         # given; a turn's child keeps the whole environment
         self._environment_names = tuple(environment_names)
@@ -441,7 +436,7 @@ class ClaudeHeadRuntime:
             detail = text[:_DETAIL_LIMIT]
             is_error = final.get("is_error", False)
             # one attempt of one, so the classifier can never answer "retry"
-            verdict = _classify_result(final, text, returncode, is_error, 1, 1)
+            verdict = classify_result(final, text, returncode, is_error, 1, 1)
             if verdict == "ratelimit":
                 raise HeadTurnError(HeadTurnFailure.RATE_LIMITED, detail)
             if verdict == "error":

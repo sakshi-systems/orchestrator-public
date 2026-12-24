@@ -16,6 +16,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, NamedTuple, NoReturn, Sequence
 
+from foundation.locator import HeadAddress, HeadIdentity, LocatorFault, read_address
+
 from .agents import SpecLayer
 from .alert_step import ALERT_KINDS, AlertStep
 from .claude_cli import ClaudeAgentBackend
@@ -23,12 +25,11 @@ from .codex_cli import CodexAgentBackend
 from .commands import COMMANDS, CommandStep
 from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
-from .courier import non_send_reason
+from .courier import non_send_reason, send
 from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, UsageRefusal
 from .exchange import answer_command, exchange_root, remove_call
 from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
-from .locator import HeadAddress, HeadIdentity, LocatorFault, read_address
 from .role_backend import RoleRoutedBackend, backend_key
 from .layout import (
     _artifact_subdir,
@@ -132,8 +133,10 @@ def _build_players(
 
     Prints each role's line and registers the runtimes with the usage watcher:
     Claude and Codex by name, a head as the runtime its address names, and
-    Hermes none. A head's call files lie under `calls_root`, and its message
-    names `settings_file`."""
+    Hermes none. Claude's backend is handed the watcher's `told`, the place where
+    what its turns say of the login's limits is told, and a head's backend the
+    courier's send bound to the same `told`. A head's call files lie under
+    `calls_root`, and its message names `settings_file`."""
     heads: dict[str, HeadIdentity] = {}
     for entry in players.values():
         if entry["runtime"] == "head":
@@ -149,14 +152,16 @@ def _build_players(
         built.add(key)
         runtime = entry["runtime"]
         if runtime == "claude":
-            backends[key] = ClaudeAgentBackend(claude_agents)
+            backends[key] = ClaudeAgentBackend(claude_agents, _usage_watcher().told)
         elif runtime == "codex":
             backends[key] = CodexAgentBackend(codex_agents)
         elif runtime == "hermes":
             settings = hermes_instances[entry["instance"]]
             backends[key] = HermesAgentBackend(settings["server"], settings["port"], settings["key_file"])
         else:
-            backends[key] = HeadAgentBackend(heads[key], calls_root, settings_file)
+            backends[key] = HeadAgentBackend(
+                heads[key], calls_root, settings_file, send=partial(send, tell_limits=_usage_watcher().told),
+            )
     backend = RoleRoutedBackend(backends, players)
     for name, entry in players.items():
         if entry["runtime"] == "hermes":
@@ -1033,6 +1038,9 @@ def cli() -> None:
 
     completed_normally = False
     try:
+        # A run's log is read while the run works, so each line is written out
+        # when it is printed, into a file or a pipe too.
+        sys.stdout.reconfigure(line_buffering=True)
         if args.command == "run":
             # A refused scenario starts nothing: the load, the --arg values and
             # the templates of the role steps, those of every called scenario

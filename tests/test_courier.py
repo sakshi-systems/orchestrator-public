@@ -18,10 +18,13 @@ NAME = "the head"
 TEXT = "Line one.\nLine two, with 'quotes' and \"doubles\"."
 _CLAUDE_ADDRESS = {"session-id": "tid", "runtime": "claude", "session-name": NAME,
                    "permission-mode": "bypassPermissions"}
+# What a Claude stream says of the login's limits, and the line that says it.
+_LIMIT = {"unifiedWindows": {"seven_day": {"utilization": 0.07}}}
+_LIMIT_LINE = json.dumps({"type": "rate_limit_event", "rate_limit_info": _LIMIT}) + "\n"
 
 
 def _identity(tmp_path, owner=OWNER, folder=FOLDER):
-    from orchestrator.locator import HeadIdentity
+    from foundation.locator import HeadIdentity
     return HeadIdentity(repository=tmp_path, owner=owner, folder=folder)
 
 
@@ -58,7 +61,7 @@ def _install(monkeypatch, recorder):
         TimeoutExpired=subprocess.TimeoutExpired,
         CompletedProcess=subprocess.CompletedProcess,
     ))
-    monkeypatch.setattr(courier_module, "_resolve_claude", lambda: Path(CLAUDE))
+    monkeypatch.setattr(courier_module, "resolve_claude", lambda: Path(CLAUDE))
 
 
 # ---------------------------------------------------------------------------
@@ -71,14 +74,14 @@ def test_the_dispatch_follows_the_address_s_runtime_and_nothing_else(tmp_path, m
     _address(tmp_path, {"session-id": "tid", "runtime": "codex",
                         "session-name": "a name nobody uses", "permission-mode": "plan"})
 
-    result = send(_identity(tmp_path), TEXT)
+    result = send(_identity(tmp_path), TEXT, lambda limits: None)
 
     assert result == SendResult(sent=True, reason=None)
     (argv, _) = recorder.calls[0]
     assert argv[0] == "codex"  # a Codex address, whatever the other fields say
 
     _address(tmp_path, _CLAUDE_ADDRESS)
-    result = send(_identity(tmp_path), TEXT)
+    result = send(_identity(tmp_path), TEXT, lambda limits: None)
     assert recorder.calls[1][0][0] == str(Path(CLAUDE))  # a Claude address, by runtime alone
 
 
@@ -104,7 +107,7 @@ def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
     _install(monkeypatch, recorder)
     _address(tmp_path, _CLAUDE_ADDRESS)
 
-    result = send(_identity(tmp_path), TEXT)
+    result = send(_identity(tmp_path), TEXT, lambda limits: None)
 
     assert result == SendResult(sent=False, reason="no SendMessage call to 'the head' with the exact text")
     (argv, kwargs) = recorder.calls[0]
@@ -123,10 +126,14 @@ def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
 
 
 def test_a_timeout_or_a_missing_claude_is_a_non_send_raising_nothing(tmp_path, monkeypatch):
-    _install(monkeypatch, Recorder(result=subprocess.TimeoutExpired(cmd=["claude"], timeout=30)))
+    """Neither tells anything of the login's limits, a cut one-shot not even
+    where its partial output names a window."""
+    told = []
+    _install(monkeypatch, Recorder(result=subprocess.TimeoutExpired(
+        cmd=["claude"], timeout=30, output=_LIMIT_LINE.encode("utf-8"))))
     _address(tmp_path, _CLAUDE_ADDRESS)
 
-    result = send(_identity(tmp_path), TEXT)
+    result = send(_identity(tmp_path), TEXT, told.append)
 
     assert result.sent is False
     assert result.reason == "claude send timed out after 30 seconds"  # the bound, never the command
@@ -134,10 +141,11 @@ def test_a_timeout_or_a_missing_claude_is_a_non_send_raising_nothing(tmp_path, m
 
     _install(monkeypatch, Recorder(result=OSError("claude: not found")))
 
-    result = send(_identity(tmp_path), TEXT)
+    result = send(_identity(tmp_path), TEXT, told.append)
 
     assert result.sent is False
     assert "not found" in result.reason
+    assert told == []
 
 
 # ---------------------------------------------------------------------------
@@ -161,10 +169,10 @@ def _stream(*blocks):
     return assistant + "\n" + user + "\n"
 
 
-def _claude_send(tmp_path, monkeypatch, stdout, returncode=0):
+def _claude_send(tmp_path, monkeypatch, stdout, returncode=0, tell_limits=lambda limits: None):
     _install(monkeypatch, Recorder(stdout=stdout, returncode=returncode))
     _address(tmp_path, _CLAUDE_ADDRESS)
-    return send(_identity(tmp_path), TEXT)
+    return send(_identity(tmp_path), TEXT, tell_limits)
 
 
 @pytest.mark.parametrize("returncode", [0, 1])
@@ -183,6 +191,19 @@ def test_defective_evidence_is_a_non_send(tmp_path, monkeypatch, stream):
     result = _claude_send(tmp_path, monkeypatch, stream)
     assert result.sent is False
     assert result.reason
+
+
+@pytest.mark.parametrize("stream,expected", [
+    (_stream(_call(), _result_for(payload={"success": True})), SendResult(sent=True, reason=None)),
+    (_stream(_call()), SendResult(sent=False, reason="the SendMessage call had no result")),
+])
+def test_a_send_and_a_non_send_tell_the_limits_their_stream_names(tmp_path, monkeypatch, stream, expected):
+    told = []
+
+    result = _claude_send(tmp_path, monkeypatch, _LIMIT_LINE + stream, tell_limits=told.append)
+
+    assert told == [[_LIMIT]]
+    assert result == expected
 
 
 @pytest.mark.parametrize("call_id,result_id", [

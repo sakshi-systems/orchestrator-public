@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator import claude_head
-from orchestrator.claude_cli import TURN_DISALLOWED_TOOLS
-from orchestrator.claude_head import ClaudeHeadRuntime
-from orchestrator.heads import HeadTurn, HeadTurnError, HeadTurnFailure
+from foundation.claude_facts import TURN_DISALLOWED_TOOLS, TURN_ENVIRONMENT
+from sakshi import claude_head
+from sakshi.claude_head import ClaudeHeadRuntime
+from sakshi.heads import HeadTurn, HeadTurnError, HeadTurnFailure
 
 SESSION_ID = "3f2b8a10-9c4d-4e5f-8a7b-1c2d3e4f5a6b"
 PROJECT_KEY = "-home-head-work"
@@ -633,7 +633,7 @@ def _baseline_environment(fake: Path, work: Path,
     and the interpreter add lands in its recorded start line, which the
     runtime's child is then measured against."""
     env = {name: os.environ[name] for name in names if name in os.environ}
-    env.update(claude_head.TURN_ENVIRONMENT)
+    env.update(TURN_ENVIRONMENT)
     subprocess.run([str(fake)], cwd=str(work), env=env, check=False,
                    stdin=subprocess.DEVNULL, capture_output=True)
 

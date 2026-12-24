@@ -3,7 +3,7 @@ person, with the send replaced by a recorder."""
 
 import pytest
 
-from orchestrator import notify as notify_module
+from foundation import alert_send
 from orchestrator.alert_step import AlertStep
 from orchestrator.ports import StepCall, StepResult
 from tests.fakes import common_settings
@@ -19,7 +19,7 @@ def sent(monkeypatch):
     def _fake_send_telegram(token, chat_id, text):
         recorded.append(text)
 
-    monkeypatch.setattr(notify_module, "send_telegram", _fake_send_telegram)
+    monkeypatch.setattr(alert_send, "send_telegram", _fake_send_telegram)
     return recorded
 
 

@@ -1,6 +1,5 @@
 """The placement of a head exchange: the one home of the message, the marker
-and the answer files, outside every project's tree, and of the write that lays
-a file down whole."""
+and the answer files, outside every project's tree."""
 
 from __future__ import annotations
 
@@ -110,22 +109,6 @@ def deposit(answer_path: Path, text: str) -> None:
         os.link(temporary, answer_path)
     finally:
         os.unlink(temporary)
-
-
-def write_whole(path: Path, text: str) -> None:
-    """Write a file so that it appears whole, replacing what stands there,
-    where `deposit` refuses: the parent directories are created, a temporary
-    sibling is written and renamed over the target. The temporary file is
-    removed where the write fails."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=".whole-", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as written:
-            written.write(text)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
 
 
 def remove_call(root: Path, name: str) -> None:

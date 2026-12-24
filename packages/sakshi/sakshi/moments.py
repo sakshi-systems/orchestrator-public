@@ -1,0 +1,106 @@
+"""The machine's moments, the lines it puts into a head's context: the text of
+a moment and, apart from it, whether a session is held over the protocol, since
+a harness without hooks is handed the text with no such question.
+
+Nothing is printed here: a line is returned, and saying it is the caller's.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+
+from foundation.locator import FolderFormFault
+
+from .team_record import head_sentence
+
+# the names a process that only passes a command on goes by
+_SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "fish"))
+
+PS_TIMEOUT = 5  # seconds, the bound of one `ps` call
+
+
+def session_start_text(environment: Mapping[str, str]) -> str | None:
+    """The head's line of the session-start moment: the folder of
+    `SAKSHI_HEAD` and the head's roles. None where the variable is absent or is
+    not the path of a head's folder. Whether the session is held is not asked.
+    """
+    folder = environment.get("SAKSHI_HEAD")
+    if folder is None:
+        return None
+    try:
+        return head_sentence(folder)
+    except FolderFormFault:
+        return None
+
+
+def read_process(pid: int, columns: Sequence[str]) -> str | None:
+    """What `ps` says of one process in the named columns, or None where it
+    cannot say."""
+    argv = ["ps", "-ww"]
+    for column in columns:
+        argv += ["-o", f"{column}="]
+    argv += ["-p", str(pid)]
+    try:
+        completed = subprocess.run(
+            argv, timeout=PS_TIMEOUT, check=False,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    # taken as bytes, so that no command line can fail the decoding
+    return os.fsdecode(completed.stdout)
+
+
+def _reads_a_stream(command: str) -> bool:
+    """Whether a command line reads its input as a stream and is no one-shot."""
+    words = command.split()
+    streams = ("--input-format=stream-json" in words
+               or ("--input-format", "stream-json") in zip(words, words[1:]))
+    return streams and "-p" not in words and "--print" not in words
+
+
+def session_is_held(
+        parent: int,
+        ask: Callable[[int, Sequence[str]], str | None]) -> bool:
+    """Whether the session a command runs in is held over the protocol, told by
+    the command line of the session's own process: the nearest one, from
+    `parent` upwards, that is not a shell.
+
+    `ask` answers about one process as `read_process` does. A process that
+    cannot be asked about means not held.
+    """
+    pid = parent
+    while pid > 0:
+        answer = ask(pid, ("ppid", "comm"))
+        if answer is None:
+            return False
+        # split once, so that a path with spaces stays whole
+        parts = answer.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdecimal():
+            return False
+        above, comm = parts
+        if os.path.basename(comm).removeprefix("-") in _SHELLS:
+            pid = int(above)
+            continue
+        # Only the nearest is asked: a one-shot or a terminal session under a
+        # held head has the held session further up, and a search for the
+        # option there would tell the head's line to a stranger.
+        command = ask(pid, ("command",))
+        return command is not None and _reads_a_stream(command)
+    return False
+
+
+def session_start_line(
+        environment: Mapping[str, str], parent: int,
+        ask: Callable[[int, Sequence[str]], str | None]) -> str | None:
+    """What the session-start hook says: the head's line in a session held over
+    the protocol, otherwise None. No process is asked about where there is no
+    line to say."""
+    text = session_start_text(environment)
+    if text is None or not session_is_held(parent, ask):
+        return None
+    return text

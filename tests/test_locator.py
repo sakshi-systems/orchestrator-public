@@ -5,7 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.locator import HeadAddress, HeadIdentity, read_address
+from foundation.locator import (
+    FolderFormFault,
+    HeadAddress,
+    HeadIdentity,
+    identity_of_folder,
+    read_address,
+    session_name,
+)
 
 OWNER = "max"
 FOLDER = "r&d-head"
@@ -78,23 +85,68 @@ def test_every_locator_fault_reaches_send_as_a_non_send(tmp_path, monkeypatch, k
         (folder / "address.json").write_text("{}", encoding="utf-8")
         folder.chmod(0)
         try:
-            result = send(_identity(tmp_path), "a text")
+            result = send(_identity(tmp_path), "a text", lambda limits: None)
         finally:
             folder.chmod(0o755)
     elif kind in ("loop", "dangling"):
         _beside_valid_legacy(folder)
         link = folder / "address.json"
         link.symlink_to(link if kind == "loop" else folder / "nowhere")
-        result = send(_identity(tmp_path), "a text")
+        result = send(_identity(tmp_path), "a text", lambda limits: None)
     elif kind == "md-directory":
         (folder / "address.md").mkdir()
-        result = send(_identity(tmp_path), "a text")
+        result = send(_identity(tmp_path), "a text", lambda limits: None)
     elif kind == "md-bytes":
         (folder / "address.md").write_bytes(b"\xff\xfe")
-        result = send(_identity(tmp_path), "a text")
+        result = send(_identity(tmp_path), "a text", lambda limits: None)
     else:
         (folder / "address.json").write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
-        result = send(_identity(tmp_path), "a text")
+        result = send(_identity(tmp_path), "a text", lambda limits: None)
 
     assert result.sent is False
     assert result.reason and str(tmp_path) in result.reason
+
+
+def test_a_head_folder_is_read_into_its_parts():
+    identity = identity_of_folder("/srv/code/orchestrator/.ai-factory/architects/max/01")
+
+    assert identity == HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder="01")
+    assert isinstance(identity.repository, Path)
+
+
+def test_a_folder_through_a_link_is_read_as_its_text(tmp_path):
+    memory = tmp_path / "memory"
+    (memory / "architects" / OWNER / "01").mkdir(parents=True)
+    repository = tmp_path / "code"
+    repository.mkdir()
+    (repository / ".ai-factory").symlink_to(memory, target_is_directory=True)
+
+    identity = identity_of_folder(f"{repository}/.ai-factory/architects/{OWNER}/01")
+
+    assert identity.repository == repository
+
+
+@pytest.mark.parametrize("folder", [
+    "srv/code/.ai-factory/architects/max/01",
+    "/srv/code/.ai-factory/architects/max/01/",
+    "/srv//code/.ai-factory/architects/max/01",
+    "/srv/./code/.ai-factory/architects/max/01",
+    "/srv/code/../other/.ai-factory/architects/max/01",
+    "/srv/code/ai-factory/architects/max/01",
+    "/srv/code/.ai-factory/max/01",
+    "/srv/code/.ai-factory/architects/max/1",
+    "/srv/code/.ai-factory/architects/max/001",
+    "/srv/code/.ai-factory/architects/max/ab",
+    "/srv/code/.ai-factory/architects/max/\u0660\u0661",
+    "/.ai-factory/architects/max/01",
+    "/srv/co\x00de/.ai-factory/architects/max/01",
+])
+def test_a_folder_outside_the_form_is_refused(folder):
+    with pytest.raises(FolderFormFault):
+        identity_of_folder(folder)
+
+
+def test_a_session_is_named_after_its_repository_and_folder():
+    identity = HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder="01")
+
+    assert session_name(identity) == "orchestrator-01"

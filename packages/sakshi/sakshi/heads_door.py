@@ -1,0 +1,260 @@
+"""The heads' door: the boundary a request to hold or to release a head
+crosses.
+
+The socket's mechanics are the line door's; this module holds the request's
+form, its refusals, the answers on the wire, the port of what answers the door
+and the client. Standard library only, beside the line door,
+``agent_session``, whose reasons name the refusals of a failed load or end of
+an agent, and ``reviews``, the slug's home. Only a refusal's value ever
+crosses the wire; a detail, which may carry the sender's own text, never
+reaches the wire, standard error or a log.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from enum import StrEnum
+from pathlib import Path
+from typing import NamedTuple, Protocol
+
+from .agent_session import HoldReason
+from .line_door import (
+    LineDoor,
+    LineDoorUnavailable,
+    bind_line_door,
+    exchange_line,
+)
+from .reviews import is_slug
+
+HEADS_SOCKET_NAME = "heads.sock"
+
+_FIELDS = (
+    "command", "folder", "model", "effort", "session", "new", "roles")
+_REQUIRED = ("command", "folder")
+_COMMANDS = ("hold", "release")
+_TEXT_FIELDS = ("model", "effort", "session")
+_HOLD_ONLY = ("model", "effort", "session", "new", "roles")
+
+
+class HeadsRefusal(StrEnum):
+    """The typed refusals of a request to hold or release a head.
+
+    The values are the contract a sender branches on, so they are part of the
+    boundary and never respelled. A failure's reason is the refusal of the same
+    value.
+    """
+
+    #: A field is missing, unknown or outside its form, or no line was read.
+    INVALID_REQUEST = "invalid-request"
+    #: A stop is in progress.
+    STOPPING = "stopping"
+    #: The folder is outside a head folder's form, or, for a ``hold``, its
+    #: repository is no directory.
+    INVALID_FOLDER = "invalid-folder"
+    #: The head is not on the list, or was released while the request waited.
+    HEAD_NOT_LISTED = "head-not-listed"
+    #: A head not on the list was given without a model or without an effort.
+    MODEL_AND_EFFORT_REQUIRED = "model-and-effort-required"
+    #: The session is another head's.
+    SESSION_ALREADY_LISTED = "session-already-listed"
+    #: The team's record is faulty or cannot be written.
+    TEAM_RECORD_FAILED = "team-record-failed"
+    LOAD_REFUSED = HoldReason.LOAD_REFUSED.value
+    ADAPTER_MISSING = HoldReason.ADAPTER_MISSING.value
+    LOAD_UNANSWERED = HoldReason.LOAD_UNANSWERED.value
+    AGENT_NOT_ENDED = HoldReason.AGENT_NOT_ENDED.value
+
+
+class HeadsRefused(Exception):
+    """A refused request, carried by meaning.
+
+    The message is the refusal's value, followed by ": " and the detail when
+    there is one.
+    """
+
+    def __init__(self, refusal: HeadsRefusal, detail: str | None = None) -> None:
+        self.refusal = refusal
+        self.detail = detail
+        if detail:
+            super().__init__(f"{refusal}: {detail}")
+        else:
+            super().__init__(f"{refusal}")
+
+
+class HeadsUnanswered(Exception):
+    """The act failed for something that is no refusal, and what answers the
+    door has already told it on standard error."""
+
+
+class HeadsDoorUnavailable(Exception):
+    """The heads' door cannot be reached, or its reply is not the answer's
+    form."""
+
+
+class HeadsRequest(NamedTuple):
+    """One request to hold or release a head; ``None`` where a value was not
+    given, and ``new`` true where a new session is asked for."""
+
+    command: str
+    folder: str
+    model: str | None
+    effort: str | None
+    session: str | None
+    new: bool
+    roles: tuple[str, ...] | None = None
+
+
+class HeadsAnswer(NamedTuple):
+    """The answer to a request: a refusal, or none when it is accepted, and the
+    session's id of an accepted ``hold``."""
+
+    refusal: HeadsRefusal | None
+    session: str | None
+
+
+class HeadsHandlerProtocol(Protocol):
+    """What answers the heads' door.  Either method may raise
+    ``HeadsUnanswered``, and the connection is then closed with no answer."""
+
+    async def hold(self, request: HeadsRequest) -> HeadsAnswer:
+        """Lay what the request gives over the head's entry, or over none."""
+        ...
+
+    async def release(self, request: HeadsRequest) -> HeadsAnswer:
+        """Take the head off the list and end its agent."""
+        ...
+
+
+def _invalid(detail: str) -> HeadsRefused:
+    return HeadsRefused(HeadsRefusal.INVALID_REQUEST, detail)
+
+
+def parse_heads_request(fields: object) -> HeadsRequest:
+    """Read one request, refusing an invalid one by meaning with the key in the
+    detail.
+
+    No value is converted. A folder is only asked to be a string here: whether
+    it is a head's folder is for what answers the door.
+    """
+    if not isinstance(fields, Mapping):
+        raise _invalid("not an object")
+    for key in fields:
+        if key not in _FIELDS:
+            raise _invalid(f"unknown field: {key}")
+    for key in _REQUIRED:
+        if key not in fields:
+            raise _invalid(f"missing field: {key}")
+    command = fields["command"]
+    if not isinstance(command, str) or command not in _COMMANDS:
+        raise _invalid("invalid field: command")
+    folder = fields["folder"]
+    if not isinstance(folder, str):
+        raise _invalid("invalid field: folder")
+    for key in _TEXT_FIELDS:
+        if key in fields and (not isinstance(fields[key], str)
+                              or not fields[key]):
+            raise _invalid(f"invalid field: {key}")
+    if "new" in fields and fields["new"] is not True:
+        raise _invalid("invalid field: new")
+    if "new" in fields and "session" in fields:
+        raise _invalid("new beside session")
+    if "roles" in fields:
+        roles = fields["roles"]
+        # The slugs first: an item that cannot be hashed never reaches a set.
+        if (not isinstance(roles, list) or not roles
+                or not all(is_slug(role) for role in roles)
+                or len(set(roles)) != len(roles)):
+            raise _invalid("invalid field: roles")
+    if command == "release":
+        for key in _HOLD_ONLY:
+            if key in fields:
+                raise _invalid(f"field of a hold on a release: {key}")
+    return HeadsRequest(
+        command=command,
+        folder=folder,
+        model=fields.get("model"),
+        effort=fields.get("effort"),
+        session=fields.get("session"),
+        new="new" in fields,
+        roles=tuple(fields["roles"]) if "roles" in fields else None)
+
+
+def _reply_line(command: str | None, answer: HeadsAnswer) -> bytes:
+    """An answer as its line.  A refusal needs no command."""
+    if answer.refusal is not None:
+        payload: dict[str, object] = {
+            "accepted": False, "refusal": answer.refusal.value}
+    elif command == "hold":
+        payload = {"accepted": True, "session": answer.session}
+    else:
+        payload = {"accepted": True}
+    return json.dumps(payload).encode("utf-8")
+
+
+def _decision(handler: HeadsHandlerProtocol,
+              ) -> Callable[[bytes], Awaitable[bytes | None]]:
+    """The heads' decision: one request line to its answer's line, or to none
+    where the act was left unanswered."""
+
+    async def decide(line: bytes) -> bytes | None:
+        try:
+            request = parse_heads_request(json.loads(line.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError, RecursionError, HeadsRefused):
+            return _reply_line(
+                None, HeadsAnswer(HeadsRefusal.INVALID_REQUEST, None))
+        act = handler.hold if request.command == "hold" else handler.release
+        try:
+            answer = await act(request)
+        except HeadsUnanswered:
+            return None
+        return _reply_line(request.command, answer)
+
+    return decide
+
+
+def serve_heads(directory: Path, handler: HeadsHandlerProtocol) -> LineDoor:
+    """Bind the heads' socket in the state directory and return its door, under
+    the line door's rules for a name already taken."""
+    return bind_line_door(directory, HEADS_SOCKET_NAME, "heads",
+                          _decision(handler))
+
+
+def ask_heads(directory: Path,
+              fields: Mapping[str, object]) -> HeadsAnswer:
+    """Send one request over the socket and wait for its answer, with no time
+    limit.
+
+    When the door cannot be reached, closes with no answer or replies outside
+    the answer's form for the command sent, HeadsDoorUnavailable names the
+    socket path.
+    """
+    path = directory / HEADS_SOCKET_NAME
+    payload = json.dumps(fields).encode("utf-8")
+    try:
+        line = exchange_line(path, payload, None, "heads")
+    except LineDoorUnavailable as e:
+        raise HeadsDoorUnavailable(str(e)) from e
+    outside_form = f"the heads door at {path} answered outside its form"
+    try:
+        reply = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise HeadsDoorUnavailable(outside_form) from None
+    if not isinstance(reply, dict):
+        raise HeadsDoorUnavailable(outside_form)
+    command = fields.get("command")
+    if (command == "hold" and set(reply) == {"accepted", "session"}
+            and reply["accepted"] is True
+            and isinstance(reply["session"], str) and reply["session"]):
+        return HeadsAnswer(None, reply["session"])
+    if (command == "release" and set(reply) == {"accepted"}
+            and reply["accepted"] is True):
+        return HeadsAnswer(None, None)
+    if (set(reply) == {"accepted", "refusal"} and reply["accepted"] is False
+            and isinstance(reply["refusal"], str)):
+        try:
+            refusal = HeadsRefusal(reply["refusal"])
+        except ValueError:
+            raise HeadsDoorUnavailable(outside_form) from None
+        return HeadsAnswer(refusal, None)
+    raise HeadsDoorUnavailable(outside_form)

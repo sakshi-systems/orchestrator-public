@@ -7,9 +7,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from foundation.git_runner import as_bytes, run_git_sync
+
 from .artifact_layout import PLANS_DIRNAME, artifact_dir
 from .errors import IterationCommitNotMadeError
-from .git_runner import _as_bytes, run_git_sync
 from .ports import IterationState, Repository
 from .repositories import _raise_git_failure
 
@@ -116,7 +117,7 @@ def _iteration_tree(repository: Repository, base: str, ref: str) -> str:
         if held.stdout:
             dropped = run_git_sync(
                 ["update-index", "--force-remove", "-z", "--stdin"],
-                cwd=directory, index=index, stdin=_as_bytes(held.stdout),
+                cwd=directory, index=index, stdin=as_bytes(held.stdout),
             )
             _halted(dropped, ref)
         staged = run_git_sync(["ls-files", "-s", "-z", "--full-name", "--", "."], cwd=directory)
@@ -124,7 +125,7 @@ def _iteration_tree(repository: Repository, base: str, ref: str) -> str:
         if staged.stdout:
             overlaid = run_git_sync(
                 ["update-index", "-z", "--index-info"],
-                cwd=directory, index=index, stdin=_as_bytes(staged.stdout),
+                cwd=directory, index=index, stdin=as_bytes(staged.stdout),
             )
             _halted(overlaid, ref)
         written = run_git_sync(["write-tree"], cwd=directory, index=index)

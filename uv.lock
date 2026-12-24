@@ -1,6 +1,13 @@
 version = 1
 revision = 5
-requires-python = ">=3.11"
+requires-python = ">=3.12"
+
+[manifest]
+members = [
+    "orchestrator",
+    "sakshi",
+    "sakshi-systems-foundation",
+]
 
 [[package]]
 name = "colorama"
@@ -22,22 +29,30 @@ wheels = [
 
 [[package]]
 name = "orchestrator"
-version = "1.0.0"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "ruamel-yaml" },
+    { name = "sakshi-systems-foundation" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
+    { name = "sakshi" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "ruamel-yaml", specifier = "==0.19.1" }]
+requires-dist = [
+    { name = "ruamel-yaml", specifier = "==0.19.1" },
+    { name = "sakshi-systems-foundation", editable = "packages/foundation" },
+]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.1.1" }]
+dev = [
+    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "sakshi", editable = "packages/sakshi" },
+]
 
 [[package]]
 name = "packaging"
@@ -90,3 +105,28 @@ sdist = { url = "https://files.pythonhosted.org/packages/c7/3b/ebda527b56beb90cb
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b8/0c/51f6841f1d84f404f92463fc2b1ba0da357ca1e3db6b7fbda26956c3b82a/ruamel_yaml-0.19.1-py3-none-any.whl", hash = "sha256:27592957fedf6e0b62f281e96effd28043345e0e66001f97683aa9a40c667c93", size = 118102, upload-time = "2026-01-02T16:50:29.201Z" },
 ]
+
+[[package]]
+name = "sakshi"
+version = "0.1.0"
+source = { editable = "packages/sakshi" }
+dependencies = [
+    { name = "sakshi-acp" },
+    { name = "sakshi-systems-foundation" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "sakshi-acp", git = "https://github.com/sakshi-systems/sakshi-acp?rev=v0.2.0" },
+    { name = "sakshi-systems-foundation", editable = "packages/foundation" },
+]
+
+[[package]]
+name = "sakshi-acp"
+version = "0.2.0"
+source = { git = "https://github.com/sakshi-systems/sakshi-acp?rev=v0.2.0#82a1df406ed3f19a400f02e2acb82d21c3804f52" }
+
+[[package]]
+name = "sakshi-systems-foundation"
+version = "0.0.0"
+source = { editable = "packages/foundation" }

@@ -1,4 +1,4 @@
-"""Shared child-process cleanup — killing a process group, killing the active agent child on interruption, and the registry of live usage-read processes that an exit hook ends when the interpreter exits."""
+"""Shared child-process cleanup — killing a process group, killing the active agent child, and the registry of live usage-read processes that an exit hook ends when the interpreter exits."""
 
 from __future__ import annotations
 

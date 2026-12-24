@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from orchestrator.waiting import wait_out
+from sakshi.waiting import wait_out
 
 
 def test_the_wait_out_helper_raises_only_after_the_waited_task_ends() -> None:

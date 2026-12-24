@@ -1,0 +1,568 @@
+"""Sakshi, the always-running process: it starts, claims the machine
+once, holds the heads of its list, serves the review door, the heads' door
+and the window's door and runs the reviews it accepts.  Its commands send a
+review request, a hold and a release to the running process, and `window`
+joins its standard streams to it; `team` reads a repository's heads without
+it, and `hook` prints a moment's line for the provider's hook, without it
+too.  `setup` lays what Sakshi needs of a person's machine, the service that
+starts her with it among it, starts her anew by that service, and takes away
+what it laid, and needs no running process.
+With `--service`, as a service starts it, a start it refuses ends with 0 and
+is reported."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import fcntl
+import os
+import signal
+import stat
+import sys
+import time
+from functools import partial
+from pathlib import Path
+from typing import Protocol
+
+from foundation.locator import LocatorFault
+
+from .acp_session import AcpOpener
+from .agent_session import PAGE_BOUNDS
+from .alerts import (
+    report_head_not_compacted,
+    report_head_not_held,
+    report_review_failure,
+    report_start_refused,
+)
+from .claude_head import ClaudeHeadRuntime
+from .held_heads import HeldHeads
+from .held_list import LIST_NAME, HeldList
+from .heads_door import HeadsDoorUnavailable, ask_heads, serve_heads
+from .machine_setup import Machine, run_command, set_up, start_anew, take_away
+from .moments import read_process, session_start_line
+from .review_door import ReviewDoorUnavailable, ask, serve
+from .review_intake import AcceptedReview, ReviewIntake
+from .review_run import ReviewRun
+from .review_workspace import ReviewWorkspaces
+from .sakshi_settings import SETTINGS_NAME, load_sakshi_settings
+from .seeds import SeedFault, lay_seeds
+from .team_heads import TeamHead, heads_of
+from .team_record import TeamRecordFault
+from .waiting import wait_out
+from .window import WINDOW_SOCKET_NAME, serve_window
+from .window_pipe import WindowUnavailable, join_window
+
+LOCK_NAME = "sakshi.lock"
+LOG_NAME = "sakshi.log"
+
+
+def _state_dir(given: str | None) -> Path:
+    """The state directory resolved to its absolute path, symlinks included, whatever form
+    the argument took; the default is resolved here, never at import time."""
+    if given is not None:
+        return Path(given).expanduser().resolve()
+    return (Path.home() / ".local/state/sakshi").resolve()
+
+
+def _prepare(directory: Path) -> None:
+    """Create the state directory readable by its owner only; refuse one that is not.
+
+    A directory that cannot be looked at or made is refused too. An existing directory's mode
+    is never changed.
+    """
+    try:
+        if directory.exists():
+            mode = stat.S_IMODE(directory.stat().st_mode)
+            if mode & 0o077:
+                raise SystemExit(
+                    f"Sakshi's state directory {directory} is open to the group or to others "
+                    f"(mode {mode:04o}); it must be readable by its owner only"
+                )
+            return
+        directory.mkdir(mode=0o700, parents=True)
+    except OSError as error:
+        raise SystemExit(f"Sakshi cannot use her state directory {directory}: {error}") from None
+
+
+def _claim(directory: Path) -> int:
+    """Hold the non-blocking exclusive flock on sakshi.lock; the lock is the claim, not the file.
+
+    The descriptor is non-inheritable, so a child process started later never keeps the lock
+    after Sakshi has ended. The file itself stays on disk when the process ends.
+    """
+    lock_path = directory / LOCK_NAME
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError as exc:
+        raise SystemExit(f"Sakshi cannot create its lock file {lock_path}: {exc}")
+    os.set_inheritable(fd, False)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise SystemExit(f"Sakshi is already running: the lock {lock_path} is held")
+    return fd
+
+
+def _is_living(directory: Path) -> bool:
+    """Whether a Sakshi lives on the state directory, asked of her lock.
+
+    It creates nothing, a lock file that is not there meaning that none lives, and keeps
+    nothing: a lock it gets is given back at once by the closing of the file.
+    """
+    lock_path = directory / LOCK_NAME
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise SystemExit(f"Cannot open Sakshi's lock file {lock_path}: {exc}")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+class DoorFault(SystemExit):
+    """A door ended with an error and Sakshi has stopped, which may mend
+    itself."""
+
+
+class DoorProtocol(Protocol):
+    """What _stay asks of every door, whatever its kind."""
+
+    async def serve(self) -> None:
+        """Serve the door until it is closed, and return once its last
+        connection has ended."""
+
+    def aclose(self) -> None:
+        """Take no new connection from now on; the open ones go on."""
+
+    def close_connections(self) -> None:
+        """The heads have stopped, so end the connections still open.
+        It only tells the door and waits for nothing: what the door
+        still has to finish is waited for in serve()."""
+
+
+async def _stay(directory: Path) -> None:
+    """Load the settings, bind its doors, hold the listed heads, run
+    the reviews it accepts and stop in order.
+
+    The settings are loaded first, so a bad file stops the start with
+    the loader's message and the lock released by _run, and the seeds
+    are laid before a door is bound. The list of heads is read after
+    the seeds, and one that cannot be read stops the start the same
+    way, with a message naming it. The runtime, the workspaces and the
+    run are built, when a repository is listed, before a door is
+    bound — a missing claude stops the start naming it with no socket
+    laid — and the review door is bound with no repository listed too,
+    its answer then being a refusal. The doors are one list, each with
+    the name its message uses, under one rule. The startup line comes
+    after the handlers are installed and every door is bound, and the
+    first loads of the heads begin after it, so no head's wait or hang
+    delays it. The stop runs in order on every way out — a signal, a
+    listener that ends, a cancellation — and a step's failure does not
+    skip the next: the intake and the heads closed to new acts, the
+    doors closed to new connections, the reviews, the heads, the doors'
+    open connections, the runtime, the door tasks awaited last, so an
+    idle connection never holds a review's cancellation. A
+    cancellation of Sakshi during the stop waits for the stop to end
+    and then surfaces. A review admitted before the refusal has begun
+    when it is cut, its own run recording the failure and reporting it.
+    A hold the stop ends is answered before the heads' door's task
+    ends. A listener that ends with an error stops Sakshi by a
+    DoorFault naming its door and the error, the first of the list
+    where several did.
+    """
+    settings = load_sakshi_settings(directory / SETTINGS_NAME)
+    await lay_seeds(settings)
+    entries = HeldList.read(directory / LIST_NAME)
+    reviews: set[asyncio.Task] = set()
+    runs: list[ReviewRun] = []
+
+    def on_accepted(review: AcceptedReview) -> None:
+        # only schedule the review: this awaits nothing and raises
+        # nothing; the set holds the task until it is done
+        if not runs:
+            return
+        task = asyncio.get_running_loop().create_task(runs[0].run(review))
+        reviews.add(task)
+        task.add_done_callback(reviews.discard)
+
+    intake = ReviewIntake(settings, directory, on_accepted)
+    runtime: ClaudeHeadRuntime | None = None
+    if settings.repositories:
+        try:
+            runtime = ClaudeHeadRuntime(
+                environment_names=settings.environment)
+        except FileNotFoundError as error:
+            raise SystemExit(str(error)) from None
+        runs.append(ReviewRun(
+            runtime=runtime, intake=intake,
+            workspaces=ReviewWorkspaces(settings.workspace_root),
+            report_failure=partial(report_review_failure, settings)))
+    held = HeldHeads(
+        opener=AcpOpener(PAGE_BOUNDS),
+        entries=entries,
+        bounds=PAGE_BOUNDS,
+        report=partial(report_head_not_held, settings),
+        report_not_compacted=partial(report_head_not_compacted, settings),
+        clock=time.monotonic,
+        wall_clock=time.time,
+        sleep=asyncio.sleep,
+        parent_environment=os.environ)
+    doors: list[tuple[str, DoorProtocol]] = [
+        ("review", serve(directory, intake)),
+        ("heads'", serve_heads(directory, held)),
+        ("window's", serve_window(directory, held)),
+    ]
+    stopped = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stopped.set)
+    door_tasks = [asyncio.ensure_future(door.serve()) for _, door in doors]
+    print(f"Sakshi is running. State directory: {directory}")
+    signal_wait = asyncio.ensure_future(stopped.wait())
+
+    async def run_every_step() -> Exception | None:
+        """The stop in order — the intake and the heads closed to new
+        acts, the doors closed to new connections, the reviews, the
+        heads, the doors' open connections, the runtime, the door tasks
+        awaited last — every step run whatever an earlier one raised,
+        the first Exception kept, to be raised after the last step when
+        nothing else is on its way out. The heads' stop ends a hold
+        under way, whose answer its door writes before its task ends."""
+        error: Exception | None = None
+
+        def keep(step: Exception) -> None:
+            nonlocal error
+            if error is None:
+                error = step
+
+        signal_wait.cancel()
+        intake.stop()
+        held.close_to_new()
+        # a review admitted before the refusal has begun by now: yield
+        # once, so its run has taken its first step and its own cancel
+        # path records the failure and reports it
+        await asyncio.sleep(0)
+        for _, door in doors:
+            try:
+                door.aclose()
+            except Exception as step:
+                keep(step)
+        for task in list(reviews):
+            task.cancel()
+        try:
+            await asyncio.gather(*reviews, return_exceptions=True)
+        except Exception as step:
+            keep(step)
+        try:
+            await held.stop()
+        except Exception as step:
+            keep(step)
+        for _, door in doors:
+            try:
+                door.close_connections()
+            except Exception as step:
+                keep(step)
+        if runtime is not None:
+            try:
+                await runtime.aclose()
+            except Exception as step:
+                keep(step)
+        try:
+            await asyncio.gather(*door_tasks, return_exceptions=True)
+        except Exception as step:
+            keep(step)
+        return error
+
+    async def stop_waited_out() -> Exception | None:
+        """The stop as a task of its own, waited out: a cancellation of
+        Sakshi that lands during the stop is raised once the stop has
+        ended and every step has run."""
+        stop_task = asyncio.ensure_future(run_every_step())
+        await wait_out(stop_task)
+        return stop_task.result()
+
+    try:
+        held.start()
+        await asyncio.wait({signal_wait, *door_tasks},
+                           return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        # the stop runs on every way out, waited out; what was raised
+        # surfaces once the stop has ended
+        await stop_waited_out()
+        raise
+    step_error = await stop_waited_out()
+    listener_error: DoorFault | None = None
+    for (name, _), task in zip(doors, door_tasks):
+        # a listener that ended with an error stops Sakshi with it,
+        # whether or not a signal arrived in the same turn
+        if not task.cancelled() and task.exception() is not None:
+            listener_error = DoorFault(
+                f"The {name} door stopped: {task.exception()}")
+            break
+    if listener_error is not None:
+        # the listener's exit surfaces; a step's error is not reported
+        raise listener_error
+    if step_error is not None:
+        raise step_error
+
+
+def _run(directory: Path) -> None:
+    """Stay until a signal once the claim is held, then release the lock on every way out."""
+    fd = _claim(directory)
+    try:
+        asyncio.run(_stay(directory))
+    finally:
+        os.close(fd)
+
+
+def _run_for_a_service(directory: Path) -> None:
+    """Prepare and stay as the bare call does, a refused start ending as no fault.
+
+    A refused start is what a person has to mend, so it is printed, reported and returned
+    from, and a service starts nothing after it. A fault goes on up, so that the service
+    starts her again. A refusal for the settings file itself is not reported, since the
+    alerts' keys lie in it.
+    """
+    try:
+        _prepare(directory)
+        _run(directory)
+    except (SeedFault, DoorFault):
+        raise
+    except SystemExit as refusal:
+        print(refusal, file=sys.stderr)
+        try:
+            settings = load_sakshi_settings(directory / SETTINGS_NAME)
+        except SystemExit:
+            return
+        report_start_refused(settings, directory / LOG_NAME)
+
+
+def _review(args: argparse.Namespace) -> int:
+    """Send one review request to the running Sakshi over its socket."""
+    directory = _state_dir(args.state_dir)
+    fields: dict[str, object] = {
+        "repository": args.repository,
+        "number": args.number,
+        "head_commit": args.head_commit,
+        "head_repository": args.head_repository,
+    }
+    try:
+        answer = ask(directory, fields)
+    except ReviewDoorUnavailable as e:
+        print(e, file=sys.stderr)
+        return 4
+    if answer.accepted:
+        return 0
+    print(answer.refusal.value, file=sys.stderr)
+    return 1
+
+
+def _ask_heads(state_dir: str | None, fields: dict[str, object]) -> int:
+    """Send one request to the running Sakshi over the heads' socket and
+    wait for its outcome, printing the session of an accepted hold."""
+    directory = _state_dir(state_dir)
+    try:
+        answer = ask_heads(directory, fields)
+    except HeadsDoorUnavailable as e:
+        print(e, file=sys.stderr)
+        return 4
+    if answer.refusal is not None:
+        print(answer.refusal.value, file=sys.stderr)
+        return 1
+    if answer.session is not None:
+        print(answer.session)
+    return 0
+
+
+def _hold(args: argparse.Namespace) -> int:
+    """Put a head on the running Sakshi's list, or change it there."""
+    # The folder is made absolute by its text alone: resolved through a
+    # link it would be another address than the head's.
+    fields: dict[str, object] = {
+        "command": "hold", "folder": os.path.abspath(args.folder)}
+    for name in ("model", "effort", "session", "roles"):
+        value = getattr(args, name)
+        if value is not None:
+            fields[name] = value
+    if args.new:
+        fields["new"] = True
+    return _ask_heads(args.state_dir, fields)
+
+
+def _release(args: argparse.Namespace) -> int:
+    """Take a head off the running Sakshi's list."""
+    return _ask_heads(args.state_dir, {
+        "command": "release", "folder": os.path.abspath(args.folder)})
+
+
+def _window(args: argparse.Namespace) -> int:
+    """Join the standard streams to the running Sakshi's window."""
+    path = _state_dir(args.state_dir) / WINDOW_SOCKET_NAME
+    try:
+        join_window(path, sys.stdin.fileno(), sys.stdout.fileno())
+    except WindowUnavailable as e:
+        print(e, file=sys.stderr)
+        return 4
+    return 0
+
+
+def _team_line(head: TeamHead) -> str:
+    """One head's line: the head, its roles and where it is, separated by
+    tabs, every value as it was read."""
+    if head.roles is None:
+        roles = "no role recorded"
+    elif isinstance(head.roles, TeamRecordFault):
+        roles = "roles unreadable"
+    else:
+        roles = ", ".join(head.roles)
+    address = head.address
+    if isinstance(address, LocatorFault):
+        where = str(address)
+    else:
+        parts = (address.runtime, address.session_name, address.session_id)
+        where = " ".join(part for part in parts if part is not None)
+    return "\t".join((f"{head.owner}/{head.number}", roles, where))
+
+
+def _team(args: argparse.Namespace) -> int:
+    """Print the heads of a repository, read from its files alone."""
+    # made absolute by its text, as a head's folder is
+    repository = os.path.abspath(args.repository)
+    if not os.path.isdir(repository):
+        print(f"Not a directory: {repository}", file=sys.stderr)
+        return 1
+    try:
+        found = heads_of(Path(repository))
+    except OSError as e:
+        print(f"Cannot list the heads' folder: {e}", file=sys.stderr)
+        return 1
+    for fault in found.record_faults:
+        print(fault, file=sys.stderr)
+    for head in found.heads:
+        print(_team_line(head))
+    return 1 if found.record_faults else 0
+
+
+def _hook(args: argparse.Namespace) -> int:
+    """Print the moment's line, where there is one, for the provider's hook."""
+    try:
+        line = session_start_line(os.environ, os.getppid(), read_process)
+        if line is not None:
+            # Written straight to the descriptor: a folder's surrogate escapes,
+            # which a strict standard output refuses, come out as the bytes they
+            # stand for, and nothing stays buffered, so a closed pipe cannot
+            # turn the interpreter's exit flush into another status.
+            os.write(sys.stdout.fileno(), os.fsencode(line + "\n"))
+    except Exception:
+        # A session starts behind this command, so no fault may give another
+        # status.
+        pass
+    return 0
+
+
+def _setup(args: argparse.Namespace) -> int:
+    """Lay what Sakshi needs of this Mac, start her anew by her service, or take
+    away what was laid."""
+    if sys.platform != "darwin":
+        raise SystemExit("sakshi setup works on macOS alone")
+    if os.getuid() == 0:
+        # What root lays in the person's home would be closed to that person.
+        raise SystemExit("Call sakshi setup as yourself, without sudo")
+    # A step can take minutes, so each line is written out when it is printed,
+    # into a pipe too.
+    sys.stdout.reconfigure(line_buffering=True)
+    directory = _state_dir(None)
+    if not args.remove:
+        _prepare(directory)
+    machine = Machine(
+        home=Path.home(),
+        user=os.getuid(),
+        environment=os.environ,
+        state=directory,
+        log=directory / LOG_NAME,
+        living=partial(_is_living, directory),
+        run=run_command,
+        sleep=time.sleep)
+    if args.remove:
+        take_away(machine)
+    elif args.restart:
+        start_anew(machine)
+    else:
+        set_up(machine)
+    return 0
+
+
+def cli() -> None:
+    parser = argparse.ArgumentParser(description="Sakshi, the always-running process")
+    parser.add_argument("--state-dir", help="state directory (default: ~/.local/state/sakshi/)")
+    parser.add_argument("--service", action="store_true",
+                        help="a service starts Sakshi so: a refused start then ends with 0")
+    commands = parser.add_subparsers(dest="command")
+    review = commands.add_parser(
+        "review", help="send a review request to the running Sakshi")
+    review.add_argument("repository", help="the repository to review, as owner/name")
+    review.add_argument("number", type=int, help="the pull request's number")
+    review.add_argument("--head-commit", required=True,
+                        help="the head commit of the pull request")
+    review.add_argument("--head-repository", required=True,
+                        help="the head repository, as owner/name")
+    review.add_argument("--state-dir", default=argparse.SUPPRESS)
+    hold = commands.add_parser(
+        "hold", help="put a head on the running Sakshi's list, or change it")
+    hold.add_argument("folder", help="the head's folder")
+    hold.add_argument("--model", help="the model the head's session runs under")
+    hold.add_argument("--effort", help="the effort the head's session runs under")
+    hold.add_argument("--role", action="append", dest="roles", metavar="ROLE",
+                      help="a role the head plays, given once for each; those "
+                           "given are the whole of its roles")
+    session = hold.add_mutually_exclusive_group()
+    session.add_argument("--session", metavar="ID", help="load this session")
+    session.add_argument("--new", action="store_true", help="begin a new session")
+    hold.add_argument("--state-dir", default=argparse.SUPPRESS)
+    release = commands.add_parser(
+        "release", help="take a head off the running Sakshi's list")
+    release.add_argument("folder", help="the head's folder")
+    release.add_argument("--state-dir", default=argparse.SUPPRESS)
+    window = commands.add_parser(
+        "window", help="join standard input and output to the running Sakshi's "
+                       "window, for Zed to start")
+    window.add_argument("--state-dir", default=argparse.SUPPRESS)
+    team = commands.add_parser(
+        "team", help="print the heads of a repository, their roles and where they are")
+    team.add_argument("repository", help="the repository's directory")
+    hook = commands.add_parser(
+        "hook", help="print a moment's line for the provider's hook")
+    hook.add_argument("moment", choices=["session-start"], help="the moment")
+    setup = commands.add_parser(
+        "setup", help="lay what Sakshi needs of this Mac, and start her with it")
+    act = setup.add_mutually_exclusive_group()
+    act.add_argument("--remove", action="store_true",
+                     help="take away what setup laid, which ends Sakshi")
+    act.add_argument("--restart", action="store_true",
+                     help="start Sakshi anew by her service")
+    args = parser.parse_args()
+    handlers = {"review": _review, "hold": _hold, "release": _release,
+                "window": _window, "team": _team, "hook": _hook,
+                "setup": _setup}
+    if args.command in handlers:
+        raise SystemExit(handlers[args.command](args))
+    # The log of the process that stays is read while it works, so each line
+    # is written out when it is printed, into a file or a pipe too.
+    sys.stdout.reconfigure(line_buffering=True)
+    directory = _state_dir(args.state_dir)
+    if args.service:
+        _run_for_a_service(directory)
+    else:
+        _prepare(directory)
+        _run(directory)
+
+
+if __name__ == "__main__":
+    cli()

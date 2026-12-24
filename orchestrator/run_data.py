@@ -19,6 +19,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
+from foundation.locator import is_single_component
+
 from .artifact_layout import (
     DISPOSITIONS_DIRNAME,
     PLAN_REVIEWS_DIRNAME,
@@ -43,7 +45,6 @@ from .errors import RunDataRefusal
 from .exchange import remove_task
 from .iteration_ref import remove_iteration_refs
 from .layout import _artifact_subdir, _roadmap_relpath
-from .locator import is_single_component
 from .observations import collect_entries
 from .places import place_key
 from .ports import TASK, Repository

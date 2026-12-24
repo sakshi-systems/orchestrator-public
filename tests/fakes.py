@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -101,6 +102,9 @@ class FakeUsageWatcher:
 
     def register(self, runtime: str) -> None:
         self.registered.append(f"{self.prefix}{runtime}")
+
+    def told(self, limits: Iterable[Mapping[str, object]]) -> None:
+        pass
 
     def start(self) -> None:
         pass

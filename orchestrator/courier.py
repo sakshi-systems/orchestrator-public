@@ -12,10 +12,13 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from typing import NamedTuple
 
-from .claude_cli import _resolve_claude
-from .locator import HeadAddress, HeadIdentity, LocatorFault, read_address
+from foundation.claude_facts import resolve_claude
+from foundation.locator import HeadAddress, HeadIdentity, LocatorFault, read_address
+
+from .claude_cli import turn_limits
 
 SEND_TIMEOUT = 30  # seconds
 
@@ -77,13 +80,19 @@ def non_send_reason(identity: HeadIdentity, address: HeadAddress) -> str | None:
     return None
 
 
-def send(identity: HeadIdentity, text: str) -> SendResult:
+def send(identity: HeadIdentity, text: str, tell_limits: Callable[[list[dict]], None]) -> SendResult:
     """Read a head's address fresh and send `text` by the runtime it names.
 
     A locator that cannot be read is a non-send whose reason is the fault's
     text, and an address the courier will not send to is a non-send before any
     call. The runtime is chosen once, at one dispatch point, from the address
     alone; the text is passed verbatim.
+
+    `tell_limits` is given what the stream of a Claude one-shot said of the
+    login's limits, as it came, once the one-shot has ended by itself, for a
+    send and a non-send alike; an empty list where the stream said nothing of
+    them. In every other case nothing is told, and what is told changes
+    nothing of the result.
     """
     try:
         address = read_address(identity)
@@ -94,10 +103,10 @@ def send(identity: HeadIdentity, text: str) -> SendResult:
         return SendResult(sent=False, reason=reason)
     if address.runtime == "codex":
         return send_codex(address.session_id, text)
-    return _send_claude(address, text)
+    return _send_claude(address, text, tell_limits)
 
 
-def _send_claude(address: HeadAddress, text: str) -> SendResult:
+def _send_claude(address: HeadAddress, text: str, tell_limits: Callable[[list[dict]], None]) -> SendResult:
     """Send `text` to a Claude head by one one-shot call, judged by its evidence alone.
 
     Reached only for an address `non_send_reason` has passed, so the session
@@ -106,7 +115,7 @@ def _send_claude(address: HeadAddress, text: str) -> SendResult:
     prompt = _CLAUDE_PROMPT.replace("{session_name}", address.session_name).replace("{text}", text)
     try:
         argv = [
-            str(_resolve_claude()), "-p", prompt,
+            str(resolve_claude()), "-p", prompt,
             "--tools", "SendMessage", "--allowedTools", "SendMessage",
             "--model", "haiku",
             "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
@@ -121,6 +130,7 @@ def _send_claude(address: HeadAddress, text: str) -> SendResult:
         return SendResult(sent=False, reason=f"claude send timed out after {SEND_TIMEOUT} seconds")
     except (OSError, ValueError) as exc:  # an absent claude, output that cannot be decoded
         return SendResult(sent=False, reason=str(exc))
+    tell_limits(turn_limits(completed.stdout.splitlines()))
     return _evidence_of(completed.stdout, address.session_name, text)
 
 

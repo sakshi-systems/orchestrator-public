@@ -13,17 +13,17 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.heads import HeadTurn, HeadTurnError, HeadTurnFailure
-from orchestrator.review_intake import (AcceptedReview, ReviewIntake,
-                                        ReviewState)
-from orchestrator.review_run import ReviewRun, collect_reports
-from orchestrator.review_workspace import (
+from sakshi.heads import HeadTurn, HeadTurnError, HeadTurnFailure
+from sakshi.review_intake import (AcceptedReview, ReviewIntake,
+                                  ReviewState)
+from sakshi.review_run import ReviewRun, collect_reports
+from sakshi.review_workspace import (
     ReviewWorkspaces,
     Workspace,
 )
-from orchestrator.reviews import ReviewFailureReason, ReviewRequest
-from orchestrator.sakshi_settings import (ReviewedRepository, ReviewTeam,
-                                          RoleSettings, SakshiSettings)
+from sakshi.reviews import ReviewFailureReason, ReviewRequest
+from sakshi.sakshi_settings import (ReviewedRepository, ReviewTeam,
+                                    RoleSettings, SakshiSettings)
 
 
 REQUEST = ReviewRequest(repository="owner/name", number=1,

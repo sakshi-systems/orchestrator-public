@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from foundation.locator import HeadIdentity
 from orchestrator import exchange
 from orchestrator.courier import SendResult
 from orchestrator.errors import HeadNotReachedError
 from orchestrator.exchange import answer_command, exchange_paths, exchange_root, standing_id
 from orchestrator.head_backend import HeadAgentBackend
-from orchestrator.locator import HeadIdentity
 from orchestrator.ports import Repository
 from orchestrator.roles import AgentRole
 from tests.conftest import bounded_sleep

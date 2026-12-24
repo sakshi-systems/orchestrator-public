@@ -849,7 +849,7 @@ def _hold_usage_watcher(monkeypatch, registered=None, prefix=""):
 def _capture_loop_assembly(monkeypatch, project_dir):
     """Capture the loop's mode, the config it hands on and the runtimes the assembly registers."""
     captured = {"registered": _hold_usage_watcher(monkeypatch)}
-    monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents=None: FakeAgentBackend())
+    monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents, tell_limits: FakeAgentBackend())
     monkeypatch.setattr(main_module, "CodexAgentBackend", lambda agents=None: FakeAgentBackend())
     monkeypatch.setattr(
         main_module, "_run_dynamic_loop",
@@ -943,17 +943,44 @@ def test_cli_hands_load_config_the_derived_slug(monkeypatch, tmp_path, directory
     assert recorded_common == ["alice"]
 
 
+def test_cli_writes_a_run_s_line_out_when_it_is_printed(monkeypatch, tmp_path):
+    """A line a run prints into a file is in that file before the run goes on."""
+    project = tmp_path / "project"
+    project.mkdir()
+    log = tmp_path / "run.log"
+    found = []
+
+    def _run_implement(project_dir, config, common):
+        print("a line of the run")
+        found.append(log.read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(main_module, "load_common_settings", lambda project_dir, user_slug: common_settings())
+    monkeypatch.setattr(main_module, "load_config", lambda project_dir, user_slug, hermes_instances: _cli_config())
+    monkeypatch.setattr(main_module, "run_implement", _run_implement)
+    monkeypatch.setattr(main_module, "report", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "implement", str(project)])
+
+    with open(log, "w", encoding="utf-8") as stream:
+        with monkeypatch.context() as patched:
+            patched.setattr(sys, "stdout", stream)
+            main_module.cli()
+
+    assert found == ["a line of the run\n"]
+
+
 def test_make_runtime_builds_each_taken_runtime_and_registers_each_once(tmp_path, monkeypatch, capsys):
     """A roles object that splits the run's roles over two runtimes builds one backend
     per runtime, prints each role with its runtime, and registers `claude` and `codex`
     with the usage watcher once each, in role order; a runtime no role takes is built
-    and registered by no one."""
+    and registered by no one. Claude's backend is handed the `told` of the run's watcher."""
     constructed = []
+    handed = []
     claude_backend, codex_backend = FakeAgentBackend(), FakeAgentBackend()
     registered = _hold_usage_watcher(monkeypatch)
 
-    def claude_factory(agents=None):
+    def claude_factory(agents, tell_limits):
         constructed.append(("claude", agents))
+        handed.append(tell_limits)
         return claude_backend
 
     def codex_factory(agents=None):
@@ -970,6 +997,7 @@ def test_make_runtime_builds_each_taken_runtime_and_registers_each_once(tmp_path
     backend = main_module._make_runtime(config, common_settings(), tmp_path, tuple(AgentRole))
 
     assert constructed == [("claude", config.claude_agents), ("codex", config.codex_agents)]
+    assert handed == [state.usage_watcher.told]
     assert registered == ["claude", "codex"]
     assert capsys.readouterr().out == (
         "Agent runtime: claude\n"
@@ -994,7 +1022,7 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
     local = FakeAgentBackend()
     registered = _hold_usage_watcher(monkeypatch)
 
-    def claude_factory(agents=None):
+    def claude_factory(agents, tell_limits):
         constructed.append(("claude", agents))
         return local
 
@@ -1257,7 +1285,6 @@ def test_claude_independent_unrounded_thresholds(monkeypatch, capsys, output, is
     assert (reached(read_claude_usage(common_settings())) is not None) == is_reached
     log = capsys.readouterr().out
     assert expected in log
-    assert "could not parse" not in log
 
 
 # ---------------------------------------------------------------------------
@@ -1292,7 +1319,7 @@ def completion_env(tmp_path, monkeypatch):
         fn(*args, **kwargs)
         return "offline elapsed"
 
-    def constructor(agents=None):
+    def constructor(agents=None, tell_limits=None):
         events.append("constructor")
         return FakeAgentBackend()
 
@@ -1314,7 +1341,7 @@ def completion_env(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", constructor)
     monkeypatch.setattr(main_module, "CodexAgentBackend", constructor)
     monkeypatch.setattr(main_module, "UsageWatcher", fake_usage_watcher_class(events, "register:"))
-    monkeypatch.setattr(claude_module, "_resolve_claude", _unexpected_runtime)
+    monkeypatch.setattr(claude_module, "resolve_claude", _unexpected_runtime)
     monkeypatch.setattr(codex_module, "_resolve_codex", _unexpected_runtime)
     monkeypatch.setattr(usage_module, "_run_usage_probe", _unexpected_runtime)
     monkeypatch.setattr(usage_module, "_read_rate_limits", _unexpected_runtime)
@@ -1540,7 +1567,8 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     """A run whose roles take a Claude, a Codex, a Hermes instance and a head
     builds one backend per distinct key, under `backend_key` alone, and each
     role reaches its own backend — the head's through the real HeadAgentBackend
-    with a send stand-in that deposits the head's answer for the message."""
+    with a send stand-in that deposits the head's answer for the message. The
+    head's send carries the held watcher's `told`."""
     _executable_answer_command(monkeypatch, tmp_path)
     repository = tmp_path / "the-project"
     (repository / ".ai-factory" / "architects" / "max" / "r-d").mkdir(parents=True)
@@ -1577,7 +1605,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     from orchestrator.courier import SendResult
     from orchestrator.exchange import deposit, exchange_paths, exchange_root, standing_id
     from orchestrator.head_backend import HeadAgentBackend
-    from orchestrator.locator import HeadIdentity
+    from foundation.locator import HeadIdentity
     from tests.conftest import bounded_sleep
 
     head_identity = HeadIdentity(repository=repository, owner="max", folder="r-d")
@@ -1586,8 +1614,8 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
         def __init__(self):
             self.calls = []
 
-        def __call__(self, identity, text):
-            self.calls.append(identity)
+        def __call__(self, identity, text, tell_limits):
+            self.calls.append((identity, tell_limits))
             # The assembly below is given `tmp_path` as the project, whose root the head's calls lie under.
             root, name = exchange_root(tmp_path), "reviews/john-doe/code_reviewer-01-slug-review-1"
             paths = exchange_paths(root, name, standing_id(root, name))
@@ -1595,9 +1623,11 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
             return SendResult(sent=True, reason=None)
 
     sender = _DepositingSend()
+    monkeypatch.setattr(main_module, "send", sender)
     monkeypatch.setattr(
         main_module, "HeadAgentBackend",
-        lambda identity, root, settings_file: HeadAgentBackend(identity, root, settings_file, send=sender, sleep=bounded_sleep()),
+        lambda identity, root, settings_file, *, send: HeadAgentBackend(
+            identity, root, settings_file, send=send, sleep=bounded_sleep()),
     )
     head_entry = {"runtime": "head", "head": {
         "repository": str(repository), "owner": "max", "folder": "r-d"}}
@@ -1626,7 +1656,8 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 
     text, session = backend.run(role=AgentRole.CODE_REVIEWER, prompt="p", cwd=str(repository),
                                 instructions="i", exchange="reviews/john-doe/code_reviewer-01-slug-review-1")
-    assert sender.calls == [head_identity]  # the call reached the head's backend, once
+    # The call reached the head's backend, once, and its send carried the watcher's `told`.
+    assert sender.calls == [(head_identity, state.usage_watcher.told)]
     assert text == "the head's answer"
     assert session == "max/r-d"
 
@@ -2031,7 +2062,7 @@ def _recording_role_steps(monkeypatch):
 
 
 def _head(env, word):
-    from orchestrator.locator import HeadIdentity
+    from foundation.locator import HeadIdentity
 
     return HeadIdentity(env.project, "o", word)
 

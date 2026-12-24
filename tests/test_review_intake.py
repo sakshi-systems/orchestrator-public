@@ -3,14 +3,14 @@ commit, and what it hands on."""
 
 from pathlib import Path
 
-from orchestrator.review_intake import (
+from sakshi.review_intake import (
     AcceptedReview,
     ReviewIntake,
     ReviewRecord,
     ReviewState,
 )
-from orchestrator.reviews import ReviewAnswer, ReviewRefusal, ReviewRequest
-from orchestrator.sakshi_settings import (
+from sakshi.reviews import ReviewAnswer, ReviewRefusal, ReviewRequest
+from sakshi.sakshi_settings import (
     ReviewedRepository,
     ReviewTeam,
     RoleSettings,

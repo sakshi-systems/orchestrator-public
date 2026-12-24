@@ -372,7 +372,7 @@ def test_load_config_accepts_a_head_for_every_role_a_head_takes(tmp_path, monkey
 
 
 def test_is_path_text_answers_for_an_ordinary_path_a_nul_and_a_surrogate():
-    from orchestrator.locator import is_path_text
+    from foundation.locator import is_path_text
 
     assert is_path_text("/repos/the-project")
     assert not is_path_text("/repos/p\x00")

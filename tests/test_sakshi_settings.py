@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.sakshi_settings import (
+from sakshi.sakshi_settings import (
     SETTINGS_NAME,
     RoleSettings,
     SakshiSettings,
@@ -77,6 +77,15 @@ def test_an_absent_file_is_no_repository(tmp_path) -> None:
     settings = load_sakshi_settings(tmp_path / SETTINGS_NAME)
     assert settings == SakshiSettings()
     assert settings.repositories == {}
+
+
+def test_a_file_that_cannot_be_looked_for_is_refused(tmp_path) -> None:
+    # below a file, since root may enter every directory
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    path = tmp_path / "file" / "state" / SETTINGS_NAME
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(path)
+    assert str(path) in str(raised.value)
 
 
 def test_full_settings_load_as_read(tmp_path) -> None:

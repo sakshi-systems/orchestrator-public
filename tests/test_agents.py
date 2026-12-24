@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from foundation import claude_facts
+from foundation.claude_facts import classify_result
 from orchestrator import claude_cli, process_control, state
 from orchestrator.agents import (
     CodeReviewer,
@@ -22,7 +24,7 @@ from orchestrator.agents import (
     _load_prompt,
 )
 from orchestrator.instructions import load_shared_prompt
-from orchestrator.claude_cli import ClaudeAgentBackend, _classify_result
+from orchestrator.claude_cli import ClaudeAgentBackend, turn_limits
 from orchestrator.process_control import kill_active_child
 from orchestrator.errors import EmptyAnswerError, EscalationError, HaltError
 from orchestrator.protocol import (
@@ -90,14 +92,14 @@ def test_signal_as_substring_rejected():
 
 
 # ---------------------------------------------------------------------------
-# --- _resolve_claude ---
+# --- resolve_claude ---
 # ---------------------------------------------------------------------------
 
 
 def _make_claude_bin(node_dir: Path) -> Path:
     """Create `node_dir/bin/claude` as an empty file and return its path.
 
-    Content is irrelevant — `_resolve_claude` only calls `.exists()` on it.
+    Content is irrelevant — `resolve_claude` only calls `.exists()` on it.
     """
     bin_dir = node_dir / "bin"
     bin_dir.mkdir(parents=True)
@@ -107,7 +109,7 @@ def _make_claude_bin(node_dir: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# _resolve_claude — nvm candidate selection -- multi-candidate, partial-install,
+# resolve_claude — nvm candidate selection -- multi-candidate, partial-install,
 # non-dir tolerance
 # ---------------------------------------------------------------------------
 
@@ -119,9 +121,9 @@ def test_resolve_claude_multi_candidate_returns_highest(monkeypatch, tmp_path):
     node_dir = fakehome / ".nvm" / "versions" / "node"
     _make_claude_bin(node_dir / "v18.0.0")
     v20 = _make_claude_bin(node_dir / "v20.1.0")
-    monkeypatch.setattr(claude_cli.shutil, "which", lambda name: None)
-    monkeypatch.setattr(claude_cli.Path, "home", lambda: fakehome)
-    assert claude_cli._resolve_claude() == str(v20)
+    monkeypatch.setattr(claude_facts.shutil, "which", lambda name: None)
+    monkeypatch.setattr(claude_facts.Path, "home", lambda: fakehome)
+    assert claude_facts.resolve_claude() == str(v20)
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +135,7 @@ def test_sorted_nvm_node_dirs_orders_by_semver_not_lexicographic():
     """Single- vs double-digit majors order semantically: v20 and v10 both
     outrank v9, which a plain lexicographic sort would get wrong."""
     dirs = [Path("v9.0.0"), Path("v20.11.0"), Path("v10.0.0")]
-    result = claude_cli._sorted_nvm_node_dirs(dirs)
+    result = claude_facts._sorted_nvm_node_dirs(dirs)
     assert [d.name for d in result] == ["v20.11.0", "v10.0.0", "v9.0.0"]
 
 
@@ -185,7 +187,7 @@ class _FakePipe:
 
 def test_run_usage_probe_timeout_kills_group_reaps_and_unregisters(monkeypatch, clean_usage_reads):
     """A timed-out probe's group is killed and reaped, its pipes closed, and the same timeout propagates."""
-    monkeypatch.setattr(claude_cli, "_resolve_claude", lambda: "/marker/bin/claude")
+    monkeypatch.setattr(claude_cli, "resolve_claude", lambda: "/marker/bin/claude")
     timeout = subprocess.TimeoutExpired(["claude", "/usage"], 30)
     probe = _FakeProbe(timeout)
     monkeypatch.setattr(claude_cli.subprocess, "Popen", lambda *a, **k: probe)
@@ -330,7 +332,7 @@ def test_kill_active_child_kills_live_process_group(clean_active_proc):
 
 
 # ---------------------------------------------------------------------------
-# --- _classify_result ---
+# --- classify_result ---
 # ---------------------------------------------------------------------------
 #
 # The decision table: which terminal action a finished CLI invocation maps to.
@@ -339,41 +341,41 @@ def test_kill_active_child_kills_live_process_group(clean_active_proc):
 
 def test_classify_result_network_death_retry_left():
     """Row 2: no result event, nonzero returncode, retries remain -> retry."""
-    assert _classify_result({}, "", 1, False, 1, 3) == "retry"
+    assert classify_result({}, "", 1, False, 1, 3) == "retry"
 
 
 def test_classify_result_network_death_exhausted():
     """Row 3: no result event, nonzero returncode, retries exhausted -> network_halt."""
-    assert _classify_result({}, "", 1, False, 3, 3) == "network_halt"
+    assert classify_result({}, "", 1, False, 3, 3) == "network_halt"
 
 
 def test_classify_result_rate_limit_via_returncode():
     """Row 4: nonzero returncode with a rate-limit signal -> ratelimit."""
-    assert _classify_result({"result": "You hit your limit"}, "You hit your limit", 1, False, 3, 3) == "ratelimit"
+    assert classify_result({"result": "You hit your limit"}, "You hit your limit", 1, False, 3, 3) == "ratelimit"
 
 
 def test_classify_result_clean_success():
     """Row 8: zero returncode, no error -> ok."""
-    assert _classify_result({"result": "done", "is_error": False}, "done", 0, False, 1, 3) == "ok"
+    assert classify_result({"result": "done", "is_error": False}, "done", 0, False, 1, 3) == "ok"
 
 
 def test_classify_result_transport_marker_in_successful_result_is_inert():
     """A transport marker inside a successful result text is not a transport fault."""
-    assert _classify_result({"result": "handles connection reset", "is_error": False}, "handles connection reset", 0, False, 1, 3) == "ok"
+    assert classify_result({"result": "handles connection reset", "is_error": False}, "handles connection reset", 0, False, 1, 3) == "ok"
 
 
 # ---------------------------------------------------------------------------
-# --- _run_claude rate-limit halt ---
+# --- _run_claude's launch and what a turn tells of the limits ---
 # ---------------------------------------------------------------------------
 
 
-class _FakeOkProc:
+class _FakeClaudeProc:
     """Minimal stand-in for subprocess.Popen exposing only what _run_claude touches
-    for a single successful attempt: .stdout, .wait(), and .returncode."""
+    for a single attempt, a successful one by default: .stdout, .wait(), and .returncode."""
 
-    def __init__(self):
-        self.stdout = ['{"session_id": "s1", "result": "ok"}\n']
-        self.returncode = 0
+    def __init__(self, lines=('{"session_id": "s1", "result": "ok"}\n',), returncode=0):
+        self.stdout = list(lines)
+        self.returncode = returncode
 
     def wait(self):
         pass
@@ -384,7 +386,7 @@ def test_run_claude_argv_resumed_call(monkeypatch, tmp_path, clean_active_proc):
     place of the system prompt, and the environment still carries the shared
     turn variable."""
     monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
-    fake = _FakeOkProc()
+    fake = _FakeClaudeProc()
     recorded: dict = {}
 
     def _fake_popen(*args, **kwargs):
@@ -394,7 +396,7 @@ def test_run_claude_argv_resumed_call(monkeypatch, tmp_path, clean_active_proc):
 
     monkeypatch.setattr(claude_cli.subprocess, "Popen", _fake_popen)
 
-    claude_cli._run_claude("do it", cwd=str(tmp_path), session_id="s1")
+    claude_cli._run_claude("do it", cwd=str(tmp_path), tell_limits=lambda limits: None, session_id="s1")
 
     assert recorded["cmd"] == [
         "/usr/local/bin/claude",
@@ -406,6 +408,93 @@ def test_run_claude_argv_resumed_call(monkeypatch, tmp_path, clean_active_proc):
         "--resume", "s1",
     ]
     assert recorded["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+
+
+def test_run_claude_environment_drops_compaction_switch_and_keeps_the_rest(monkeypatch, tmp_path, clean_active_proc):
+    """A role's process gets the caller's environment without the compaction
+    switch, with the shared turn variable."""
+    monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
+    fake = _FakeClaudeProc()
+    recorded: dict = {}
+
+    def _fake_popen(*args, **kwargs):
+        recorded["env"] = kwargs.get("env")
+        return fake
+
+    monkeypatch.setattr(claude_cli.subprocess, "Popen", _fake_popen)
+    monkeypatch.setenv("DISABLE_AUTO_COMPACT", "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/claude-config-of-the-caller")
+
+    claude_cli._run_claude("do it", cwd=str(tmp_path), tell_limits=lambda limits: None)
+
+    assert "DISABLE_AUTO_COMPACT" not in recorded["env"]
+    assert recorded["env"]["CLAUDE_CONFIG_DIR"] == "/tmp/claude-config-of-the-caller"
+    assert recorded["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+
+
+def test_turn_limits_gives_the_events_objects_in_order_and_as_they_came():
+    """Lines that are no JSON or no object, events of another type and events with no
+    `rate_limit_info` object are passed over; nothing inside an object is read."""
+    first = {"status": "allowed", "unifiedWindows": {"seven_day": {"utilization": 0.07, "resetsAt": 1798491600}}}
+    second = {"unifiedWindows": "no object", "another": [1, None]}
+    lines = [
+        "a warning on standard error",
+        "",
+        "[1, 2]",
+        json.dumps({"type": "system", "session_id": "s1", "rate_limit_info": {"of": "another type"}}),
+        json.dumps({"type": "rate_limit_event", "rate_limit_info": first}),
+        json.dumps({"type": "rate_limit_event"}),
+        json.dumps({"type": "rate_limit_event", "rate_limit_info": "no object"}),
+        json.dumps({"type": "rate_limit_event", "rate_limit_info": second}),
+        json.dumps({"type": "result", "result": "ok"}),
+    ]
+
+    assert turn_limits(lines) == [first, second]
+
+
+def test_a_turn_that_ends_in_an_error_has_told_the_limits_before_it_raises(monkeypatch, tmp_path, clean_active_proc):
+    """The callable gets the failed turn's objects once, and the turn's own error still surfaces."""
+    info = {"unifiedWindows": {"seven_day": {"utilization": 0.07}}}
+    fake = _FakeClaudeProc(
+        lines=[
+            json.dumps({"type": "rate_limit_event", "session_id": "s1", "rate_limit_info": info}) + "\n",
+            json.dumps({"type": "result", "session_id": "s1", "is_error": True, "result": "the work failed"}) + "\n",
+        ],
+        returncode=1,
+    )
+    monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
+    monkeypatch.setattr(claude_cli.subprocess, "Popen", lambda *args, **kwargs: fake)
+    told = []
+    backend = ClaudeAgentBackend(shipped_agents("claude"), told.append)
+
+    with pytest.raises(RuntimeError, match="exit code 1"):
+        backend.run(exchange="plans/01-slug", role=AgentRole.IMPLEMENTER, prompt="p", cwd=str(tmp_path), instructions="i")
+
+    assert told == [[info]]
+
+
+def test_a_turn_whose_output_raises_ends_its_process(monkeypatch, tmp_path, clean_active_proc):
+    """An error while the output is read ends the turn's process, and the same error comes out."""
+    error = OSError("the output cannot be read")
+
+    def _broken_output():
+        yield '{"session_id": "s1"}\n'
+        raise error
+
+    fake = _FakeClaudeProc()
+    fake.stdout = _broken_output()
+    monkeypatch.setattr(claude_cli, "_CLAUDE_BIN", "/usr/local/bin/claude")
+    monkeypatch.setattr(claude_cli.subprocess, "Popen", lambda *args, **kwargs: fake)
+    killed = []
+    monkeypatch.setattr(claude_cli, "kill_active_child", lambda: killed.append(state.active_proc))
+    told = []
+
+    with pytest.raises(OSError) as raised:
+        claude_cli._run_claude("do it", cwd=str(tmp_path), tell_limits=told.append)
+
+    assert raised.value is error
+    assert killed == [fake]
+    assert told == []
 
 
 # ---------------------------------------------------------------------------
@@ -717,8 +806,12 @@ _EXPECTED_POLICY = {
 
 @pytest.mark.parametrize("role", list(AgentRole))
 def test_claude_backend_policy_and_instruction_delivery(monkeypatch, role):
-    """Shipped settings follow the role; only fresh sessions receive instructions."""
+    """Shipped settings follow the role; only fresh sessions receive instructions; every
+    call carries the callable the backend was built with."""
     seen: list[dict] = []
+
+    def _tell(limits):
+        pass
 
     def _recorder(**kwargs):
         seen.append(kwargs)
@@ -728,13 +821,13 @@ def test_claude_backend_policy_and_instruction_delivery(monkeypatch, role):
     monkeypatch.setattr(claude_cli, "_run_claude", _recorder)
     model, effort = _EXPECTED_POLICY[role]
 
-    assert ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
-    assert ClaudeAgentBackend(shipped_agents("claude")).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
+    assert ClaudeAgentBackend(shipped_agents("claude"), _tell).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL") == ("out", "sid-x")
+    assert ClaudeAgentBackend(shipped_agents("claude"), _tell).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
 
     fresh, resumed = seen
-    assert fresh == dict(prompt="p", cwd="c", system_prompt="FULL", session_id=None,
+    assert fresh == dict(prompt="p", cwd="c", tell_limits=_tell, system_prompt="FULL", session_id=None,
                          model=model, effort=effort)
-    assert resumed == dict(prompt="p", cwd="c", system_prompt=None, session_id="s1",
+    assert resumed == dict(prompt="p", cwd="c", tell_limits=_tell, system_prompt=None, session_id="s1",
                            model=model, effort=effort)
 
 

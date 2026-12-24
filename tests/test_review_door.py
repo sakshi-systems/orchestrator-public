@@ -13,15 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.review_door import (
+from sakshi.review_door import (
     SOCKET_NAME,
     ReviewDoorUnavailable,
     ask,
     serve,
 )
-from orchestrator.review_intake import ReviewIntake
-from orchestrator.reviews import ReviewAnswer, ReviewRequest
-from orchestrator.sakshi_settings import (
+from sakshi.review_intake import ReviewIntake
+from sakshi.reviews import ReviewAnswer, ReviewRequest
+from sakshi.sakshi_settings import (
     ReviewedRepository,
     ReviewTeam,
     RoleSettings,
@@ -222,7 +222,7 @@ async def _run_command(argv: list[str]) -> tuple[int, bytes, bytes]:
 def _review_command(state_dir: Path, *, before: bool = False,
                     repository: str = "owner/name",
                     number: str = "7") -> list[str]:
-    argv = [sys.executable, "-m", "orchestrator.sakshi"]
+    argv = [sys.executable, "-m", "sakshi.sakshi"]
     if before:
         argv += ["--state-dir", str(state_dir)]
     argv += ["review", repository, number, "--head-commit", COMMIT,

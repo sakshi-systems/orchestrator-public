@@ -29,8 +29,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from foundation.git_runner import run_git_sync
+
 from .errors import HaltError
-from .git_runner import run_git_sync
 from .ports import Repository
 
 

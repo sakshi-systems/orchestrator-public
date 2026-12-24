@@ -4,19 +4,21 @@
 
 The orchestrator is a command-line tool that reads the pending tasks of a target project's roadmap and carries each one to a commit, on Claude or Codex. It holds two engines side by side, over shared services both use: the players of its roles, the alerts, the commit and a task's record. The script engine, `orchestrator implement` and `orchestrator test`, runs each task through five stages written in code — plan → plan review → implement → review → commit. A planner writes the plan, a plan reviewer checks it until it passes, an implementer writes the code, a reviewer checks the result until it passes, and the engine commits the work and marks the task done. The scenario engine, `orchestrator run`, runs a declared file of steps. It authors nothing on the roadmap: the roadmap arrives already decomposed, and the orchestrator only executes it. The script engine's stages are described in [The script engine](docs/script-engine/flow.md), and the files the agents exchange and the signals that end each stage in [What a role answers](docs/shared-services/signals.md).
 
+This repository holds a second product, [Sakshi](packages/sakshi/README.md), the process that holds a person's long-lived Claude sessions and shows them in Zed, installed apart from the orchestrator.
+
 ## What a target project provides
 
 A target project needs an initialized git repository and a handful of files under `.ai-factory/`: a `ROADMAP.md` of tasks written as markdown checkboxes, and optionally `ARCHITECTURE.md` and `RULES.md` that the agents treat as requirements. The roadmap format, the task line, phases and the stop marker are in [Target project requirements](docs/shared-services/reference/target-project.md).
 
 ## Install
 
-The orchestrator needs Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and git. It is installed as a tool from a release tag of this repository, in an environment of its own outside every repository:
+The orchestrator needs Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and git. It is installed as a tool from a release tag of this repository, in an environment of its own outside every repository:
 
 ```bash
 uv tool install git+https://github.com/sakshi-systems/orchestrator-public@vX.Y.Z
 ```
 
-`vX.Y.Z` is the tag of the release to install. Updating is the same command with `--force` and the next tag; `uv tool upgrade` does not move an install pinned to a tag. A project records the version of the surface it is written for, and every command that takes a project, `orchestrator adopt` aside, refuses until it matches the install's. A new project records it with `orchestrator adopt /path/to/project`. After a move of the install, read `CHANGELOG.md` of the public repository from the project's recorded value, in `.ai-factory/orchestrator-surface`, to the install's: each entry's "What to do on upgrade" marks each step the machine's or the project's. Make the project's steps, then run `adopt` again ([A project at the install's surface](docs/command-line.md#a-project-at-the-installs-surface)). The `orchestrator`, `orchestrator-launch`, `orchestrator-answer` and `sakshi` commands start from the install. To work on the orchestrator itself, clone the repository, run `uv sync` and run its tests with `uv run pytest`.
+`vX.Y.Z` is the tag of the release to install. Updating is the same command with `--force` and the next tag; `uv tool upgrade` does not move an install pinned to a tag. A project records the version of the surface it is written for, and every command that takes a project, `orchestrator adopt` aside, refuses until it matches the install's. A new project records it with `orchestrator adopt /path/to/project`. After a move of the install, read `CHANGELOG.md` of the public repository from the project's recorded value, in `.ai-factory/orchestrator-surface`, to the install's: each entry's "What to do on upgrade" marks each step the machine's or the project's. Make the project's steps, then run `adopt` again ([A project at the install's surface](docs/command-line.md#a-project-at-the-installs-surface)). The `orchestrator`, `orchestrator-launch` and `orchestrator-answer` commands start from the install. To work on the orchestrator itself, clone the repository, run `uv sync` and run its tests with `uv run pytest`.
 
 It also needs the command-line tool of the runtime it runs on, installed and authorized; the runtime is chosen in each engine's settings, see [the script engine's roles](docs/script-engine/settings.md#roles) and [the scenario engine's roles](docs/scenario-engine/settings.md#roles).
 

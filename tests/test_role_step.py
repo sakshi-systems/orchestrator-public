@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from foundation.locator import HeadIdentity
 from orchestrator.errors import EmptyAnswerError, HaltError
 from orchestrator.exchange import answer_copy, exchange_paths
-from orchestrator.locator import HeadIdentity
 from orchestrator.ports import RoleSession, RoleSessionsProtocol, RoundKeeperProtocol, StepCall, StepResult
 from orchestrator.role_step import RoleStep
 from orchestrator.run_record import RunRecord

@@ -256,7 +256,7 @@ def _as_text(output: bytes, errors: str) -> str:
     return output.decode(locale.getpreferredencoding(False), errors)
 
 
-def _as_bytes(text: str) -> bytes:
+def as_bytes(text: str) -> bytes:
     """Encode text ``_as_text`` decoded back to the bytes git printed, the
     standard input of a call that feeds what another call listed."""
     return text.encode(locale.getpreferredencoding(False), "surrogateescape")

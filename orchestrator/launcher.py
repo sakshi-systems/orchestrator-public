@@ -67,13 +67,13 @@ def _launch(command: list[str], target: str, options: list[str],
     root.mkdir(parents=True, exist_ok=True)
     invocation_dir.mkdir()
     child_argv = [
-        sys.executable, "-m", "orchestrator.main", *command, target,
+        sys.executable, "-P", "-m", "orchestrator.main", *command, target,
         "--completion-file", str(invocation_dir / "completion.json"),
         "--invocation-id", invocation_id, *options,
     ]
     with (invocation_dir / "waiter.log").open("wb") as waiter_log:
         subprocess.Popen(
-            [sys.executable, "-m", "orchestrator.launcher", "_wait",
+            [sys.executable, "-P", "-m", "orchestrator.launcher", "_wait",
              *(["--thread", thread_id] if thread_id is not None else []),
              "--invocation-id", invocation_id, "--invocation-dir", str(invocation_dir),
              "--", *child_argv],

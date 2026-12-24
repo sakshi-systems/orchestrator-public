@@ -1,7 +1,7 @@
 """A hosted head's turn port: the failure values a sender branches on and
 the error that carries them."""
 
-from orchestrator.heads import HeadTurnError, HeadTurnFailure
+from sakshi.heads import HeadTurnError, HeadTurnFailure
 
 def test_error_carries_failure_and_detail() -> None:
     error = HeadTurnError(HeadTurnFailure.SESSION_NOT_SAVED_HERE,

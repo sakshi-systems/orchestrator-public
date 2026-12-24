@@ -25,4 +25,6 @@ One attempt is made under the [courier delivery bound](reference/courier.md#cour
 
 What counts as a send depends on the runtime. A Codex send is the queue call's own success. A Claude send is never read from the one-shot's exit status, which is success whether the send reached the head or failed: the courier captures the one-shot's output as a stream of events and counts a send only when the stream holds a messaging call to the head's session name carrying the supplied text byte for byte, and that call's result reports success; a send so counted is an enqueue, one the receiver has queued and not read. Anything else is a non-send that names what was missing ([Claude send evidence](reference/courier.md#claude-send-evidence)).
 
+The one-shot is a Claude turn of the run's own, so what its stream says of the login's limits is told to the run's usage watcher when the one-shot ends by itself, for a send and a non-send alike ([How usage is read](usage-limits.md#how-usage-is-read)). It changes nothing of the send's outcome.
+
 For the waiter a non-send is logged and changes nothing, as [fault handling](../concepts/fault-handling.md) states for notifications. For the run a stage depends on the send: a non-send halts the run at once. The courier's send is the message and never the answer, and the wait for an answer is the caller's ([A head](agent-runtime.md#a-head)).

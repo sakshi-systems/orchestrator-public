@@ -37,8 +37,9 @@ from ruamel.yaml import YAML
 from ruamel.yaml.constructor import DuplicateKeyError
 from ruamel.yaml.error import YAMLError
 
+from foundation.locator import is_single_component
+
 from .errors import ScenarioRefusal
-from .locator import is_single_component
 from .ports import CLIMBING, EXHAUSTED
 from .scenario_lookup import PLACEHOLDERS, is_placeholder_name
 

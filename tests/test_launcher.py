@@ -58,7 +58,7 @@ def test_actual_exit_and_exact_proof_decide_single_token(monkeypatch, tmp_path, 
 
     def run(argv, **kwargs):
         calls.append(argv)
-        assert argv == [sys.executable, "-m", "orchestrator.main", "implement", target,
+        assert argv == [sys.executable, "-P", "-m", "orchestrator.main", "implement", target,
                         "--completion-file", str(proof_path), "--invocation-id", INVOCATION]
         assert kwargs == dict(cwd=os.getcwd(), check=False, stdin=subprocess.DEVNULL,
                               stdout=kwargs["stdout"], stderr=subprocess.STDOUT)
@@ -87,7 +87,7 @@ def test_actual_exit_and_exact_proof_decide_single_token(monkeypatch, tmp_path, 
         STDOUT=subprocess.STDOUT, SubprocessError=subprocess.SubprocessError,
         TimeoutExpired=subprocess.TimeoutExpired,
     ))
-    launcher._wait([sys.executable, "-m", "orchestrator.main", "implement", target,
+    launcher._wait([sys.executable, "-P", "-m", "orchestrator.main", "implement", target,
                     "--completion-file", str(proof_path), "--invocation-id", INVOCATION],
                    THREAD, INVOCATION, invocation)
     assert len(calls) == 2
@@ -123,7 +123,7 @@ def test_run_launches_detached_without_a_tell(monkeypatch, tmp_path, capsys, opt
     monkeypatch.setattr(launcher.uuid, "uuid4", lambda: uuid.UUID(INVOCATION))
     invocation = tmp_path / "home/.local/state/orchestrator/invocations" / INVOCATION
     target = "../target/."
-    child = [sys.executable, "-m", "orchestrator.main", "run", SCENARIO, target,
+    child = [sys.executable, "-P", "-m", "orchestrator.main", "run", SCENARIO, target,
              "--completion-file", str(invocation / "completion.json"),
              "--invocation-id", INVOCATION, *expected_options]
     waiter_argvs = []
@@ -153,7 +153,7 @@ def test_run_launches_detached_without_a_tell(monkeypatch, tmp_path, capsys, opt
     ))
     invoke(monkeypatch, "run", SCENARIO, target, *options)
     assert capsys.readouterr().out == str(invocation.resolve()) + "\n"
-    assert waiter_argvs == [[sys.executable, "-m", "orchestrator.launcher", "_wait",
+    assert waiter_argvs == [[sys.executable, "-P", "-m", "orchestrator.launcher", "_wait",
                              "--invocation-id", INVOCATION, "--invocation-dir", str(invocation.resolve()),
                              "--", *child]]
     launcher._wait(waiter_argvs[0][waiter_argvs[0].index("--") + 1:], None, INVOCATION, invocation)

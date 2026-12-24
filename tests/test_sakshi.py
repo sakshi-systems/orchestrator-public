@@ -1,12 +1,19 @@
-"""Sakshi starts, stays running as a singleton, serves the door, runs
-the reviews it accepts and stops.
+"""Sakshi starts, stays running as a singleton, serves its three doors,
+runs the reviews it accepts and stops, its commands `hold` and `release`
+reach the running process and `window` looks for it in the state directory
+given, `team` prints a repository's heads without it, and a malformed call
+of `hook` is refused with nothing on standard output. For a service a
+refused start ends with 0 and is reported. `setup` refuses another system
+and root, and hands the machine in to the acts, which no test here calls.
 
 Every test that starts Sakshi uses a short directory under /tmp: on
 macOS a socket path of 104 bytes or more does not bind, and /tmp
 resolves to /private/tmp, so pytest's tmp_path is too long there.
 """
 
+import argparse
 import asyncio
+import contextlib
 import json
 import os
 import selectors
@@ -18,21 +25,38 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
-from orchestrator import sakshi as sakshi_module
-from orchestrator.review_door import ask
-from orchestrator.review_intake import ReviewIntake
-from orchestrator.reviews import ReviewRequest
-from orchestrator.sakshi import _stay
+from foundation import alert_send
+from foundation.locator import HeadIdentity, LocatorFault, read_address
+from sakshi import sakshi as sakshi_module
+from sakshi.agent_session import PAGE_BOUNDS
+from sakshi.heads_door import (
+    HeadsAnswer,
+    HeadsRefusal,
+    HeadsRequest,
+    ask_heads,
+    serve_heads,
+)
+from sakshi.machine_setup import run_command
+from sakshi.review_door import ask
+from sakshi.review_intake import ReviewIntake
+from sakshi.reviews import ReviewRequest
+from sakshi.sakshi import DoorFault, _run_for_a_service, _stay
+from sakshi.seeds import SeedFault
 
+from tests.held_fakes import ENTRY, FOLDER, FakeClock, FakeOpener
 from tests.test_review_run import FakeRuntime
 
 REPO = Path(__file__).resolve().parent.parent
 STARTUP_PREFIX = "Sakshi is running. State directory: "
 TIMEOUT = 10.0
+# the settings under which a stop is sent to the person
+ALERTING = {"telegram_bot_token": "t", "telegram_chat_id": "c",
+            "telegram_alerts": ["stop"]}
 
 _SHORT_ROOTS: list[Path] = []
 
@@ -56,17 +80,29 @@ def _clean_short_roots():
 
 def _spawn(args: list[str], *, cwd: Path = REPO, env: dict[str, str] | None = None) -> subprocess.Popen:
     return subprocess.Popen(
-        [sys.executable, "-m", "orchestrator.sakshi", *args],
+        [sys.executable, "-m", "sakshi.sakshi", *args],
         cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
 
 
-def _try_start(state_dir: Path) -> subprocess.CompletedProcess:
+def _try_start(state_dir: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "orchestrator.sakshi", "--state-dir", str(state_dir)],
+        [sys.executable, "-m", "sakshi.sakshi", "--state-dir", str(state_dir), *options],
         cwd=str(REPO), capture_output=True, timeout=TIMEOUT,
     )
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Replace send_telegram with a recorder of the texts; never hits the network."""
+    recorded = []
+
+    def _fake_send_telegram(token, chat_id, text):
+        recorded.append(text)
+
+    monkeypatch.setattr(alert_send, "send_telegram", _fake_send_telegram)
+    return recorded
 
 
 @pytest.fixture
@@ -125,6 +161,12 @@ def _wait_exit(process: subprocess.Popen) -> int:
     return process.returncode
 
 
+def test_the_default_state_directory_is_sakshis_own(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert sakshi_module._state_dir(None) == (tmp_path / ".local/state/sakshi").resolve()
+
+
 def test_missing_state_directory_is_created_owner_only_and_named(sakshi):
     state = _short("state")
     process = sakshi(["--state-dir", str(state)])
@@ -152,6 +194,18 @@ def test_second_start_on_the_same_directory_is_refused(sakshi):
     third = _try_start(state)
     assert third.returncode != 0
     assert str(state / "sakshi.lock") in third.stderr.decode()
+
+
+def test_a_refused_start_by_a_service_ends_with_0(sakshi):
+    state = _short("state")
+    first = sakshi(["--state-dir", str(state)])
+    _wait_for_startup(first, state)
+
+    second = _try_start(state, "--service")
+
+    assert second.returncode == 0
+    assert str(state / "sakshi.lock") in second.stderr.decode()
+    assert first.poll() is None
 
 
 def test_after_sigkill_a_new_start_takes_the_lock(sakshi):
@@ -412,6 +466,9 @@ def test_a_door_that_fails_stops_sakshi_and_runs_the_stop(
             listener.close()
             socket_path.unlink()
 
+        def close_connections(self) -> None:
+            pass
+
     def boom_serve(directory, intake):
         listener.bind(str(socket_path))
         return BoomDoor()
@@ -440,6 +497,7 @@ def test_a_door_that_fails_stops_sakshi_and_runs_the_stop(
     else:
         raise AssertionError("_stay ended without a SystemExit")
     staying["task"].exception()
+    assert isinstance(error, DoorFault)
     assert str(error) == "The review door stopped: boom"
     assert order == ["intake", "door", "runtime"]
     assert not socket_path.exists()
@@ -496,3 +554,705 @@ def test_a_review_admitted_inside_the_stop_is_cut_by_it(
     assert order == ["intake", "door", "runtime"]
     assert capsys.readouterr().out.count(
         "Review owner/name#1 failed: stop-cut-the-review") == 1
+
+
+def test_an_unreadable_list_of_heads_stops_the_start() -> None:
+    state = _short("state")
+    heads = state / "heads.json"
+    heads.write_text("not json", encoding="utf-8")
+    staying: dict = {}
+
+    async def scenario():
+        staying["task"] = asyncio.ensure_future(_stay(state))
+        done, pending = await asyncio.wait({staying["task"]},
+                                           timeout=TIMEOUT)
+        assert not pending
+
+    try:
+        asyncio.run(scenario())
+    except SystemExit as ended:
+        error = ended
+    else:
+        raise AssertionError("_stay ended without a SystemExit")
+    staying["task"].exception()
+    assert str(heads) in str(error)
+    assert not _ready(state)
+
+
+def test_a_refused_list_of_heads_is_printed_and_reported_for_a_service(
+        sent, capsys) -> None:
+    state = _short("state")
+    (state / "sakshi.json").write_text(json.dumps(ALERTING), encoding="utf-8")
+    heads = state / "heads.json"
+    heads.write_text("not json", encoding="utf-8")
+
+    _run_for_a_service(state)
+
+    assert str(heads) in capsys.readouterr().err
+    assert sent == [f"\U0001f7e1 Sakshi did not start\n"
+                    f"Reason: her start was refused, and the log says why: "
+                    f"{state / 'sakshi.log'}"]
+
+
+def test_a_refused_settings_file_is_printed_and_not_reported_for_a_service(
+        sent, capsys) -> None:
+    state = _short("state")
+    settings = state / "sakshi.json"
+    settings.write_text("not json", encoding="utf-8")
+
+    _run_for_a_service(state)
+
+    assert str(settings) in capsys.readouterr().err
+    assert sent == []
+
+
+def test_a_state_directory_that_cannot_be_made_is_a_refusal_for_a_service(
+        tmp_path, capsys) -> None:
+    # below a file, since root may make a directory everywhere else
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    state = tmp_path / "file" / "state"
+
+    _run_for_a_service(state)
+
+    assert str(state) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", [SeedFault, DoorFault])
+def test_a_fault_goes_on_up_to_the_service_unreported(
+        sent, monkeypatch, kind) -> None:
+    state = _short("state")
+    (state / "sakshi.json").write_text(json.dumps(ALERTING), encoding="utf-8")
+    fault = kind("a fault")
+
+    async def failing(settings) -> None:
+        raise fault
+
+    monkeypatch.setattr(sakshi_module, "lay_seeds", failing)
+
+    with pytest.raises(SystemExit) as raised:
+        _run_for_a_service(state)
+
+    assert raised.value is fault
+    assert sent == []
+
+
+def test_the_stop_ends_the_heads_between_the_reviews_and_the_runtime(
+        tmp_path, git_stand, monkeypatch) -> None:
+    order: list[str] = []
+    state = _stop_fixture(git_stand)
+    (state / "heads.json").write_text(
+        json.dumps({"heads": [asdict(ENTRY)]}), encoding="utf-8")
+    opener = FakeOpener(FakeClock())
+
+    def record_close(session) -> None:
+        real_close = session.close
+
+        async def recording_close() -> None:
+            order.append("heads")
+            await real_close()
+
+        session.close = recording_close
+
+    opener.prepare = record_close
+
+    class RecordingRuntime(FakeRuntime):
+        async def aclose(self) -> None:
+            order.append("runtime")
+
+    async def hold(add_dirs) -> str:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            order.append("cancelled")
+            raise
+
+    runtime = RecordingRuntime({"reviewer-1": hold})
+    monkeypatch.setattr(sakshi_module, "AcpOpener",
+                        lambda bounds: opener)
+    monkeypatch.setattr(sakshi_module, "PAGE_BOUNDS",
+                        PAGE_BOUNDS._replace(load_wait=0.0))
+    monkeypatch.setattr(sakshi_module, "ClaudeHeadRuntime",
+                        lambda **kwargs: runtime)
+
+    async def scenario() -> None:
+        staying = asyncio.ensure_future(_stay(state))
+        deadline = time.monotonic() + TIMEOUT
+        while not _ready(state) and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        answer = await asyncio.to_thread(
+            ask, state,
+            {"repository": "owner/name", "number": 1,
+             "head_commit": git_stand.head_commit,
+             "head_repository": "owner/name"})
+        assert answer.accepted
+        deadline = time.monotonic() + TIMEOUT
+        while (("reviewer-1" not in runtime.entered or not opener.sessions)
+               and time.monotonic() < deadline):
+            await asyncio.sleep(0.05)
+        assert "reviewer-1" in runtime.entered
+        assert opener.sessions
+        os.kill(os.getpid(), signal.SIGTERM)
+        await staying
+
+    asyncio.run(scenario())
+    assert order == ["cancelled", "heads", "runtime"]
+
+
+def _command(*args: str) -> subprocess.CompletedProcess:
+    """One run of the `sakshi` command to its end."""
+    return subprocess.run(
+        [sys.executable, "-m", "sakshi.sakshi", *args],
+        cwd=str(REPO), stdin=subprocess.DEVNULL, capture_output=True,
+        timeout=TIMEOUT,
+    )
+
+
+class _RecordingHeads:
+    """Records each request that reaches the heads' door and gives the set
+    answer."""
+
+    def __init__(self, answer: HeadsAnswer) -> None:
+        self.answer = answer
+        self.requests: list[HeadsRequest] = []
+
+    async def hold(self, request: HeadsRequest) -> HeadsAnswer:
+        self.requests.append(request)
+        return self.answer
+
+    async def release(self, request: HeadsRequest) -> HeadsAnswer:
+        self.requests.append(request)
+        return self.answer
+
+
+@contextlib.asynccontextmanager
+async def _heads_door(directory: Path, handler: _RecordingHeads):
+    door = serve_heads(directory, handler)
+    task = asyncio.ensure_future(door.serve())
+    try:
+        yield
+    finally:
+        door.aclose()
+        await asyncio.wait_for(task, TIMEOUT)
+
+
+def _asked(answer: HeadsAnswer, *args: str,
+           ) -> tuple[subprocess.CompletedProcess, list[HeadsRequest]]:
+    """Run one command against a heads' door that gives ``answer``, and give
+    the command's end with the requests that reached the door."""
+    state = _short("state")
+    handler = _RecordingHeads(answer)
+
+    async def scenario() -> subprocess.CompletedProcess:
+        async with _heads_door(state, handler):
+            return await asyncio.to_thread(
+                _command, *args, "--state-dir", str(state))
+
+    return asyncio.run(scenario()), handler.requests
+
+
+HEAD_FOLDER = "/work/repo/.ai-factory/architects/someone/01"
+
+
+@pytest.mark.parametrize("command", ["hold", "release"])
+@pytest.mark.parametrize("state_dir_first", [True, False])
+def test_a_command_with_no_sakshi_exits_4_naming_the_socket(
+        command, state_dir_first) -> None:
+    state = _short("state")
+    option = ["--state-dir", str(state)]
+    args = [command, HEAD_FOLDER]
+
+    ended = _command(*(option + args if state_dir_first else args + option))
+
+    assert ended.returncode == 4
+    assert str(state / "heads.sock") in ended.stderr.decode()
+    assert ended.stdout == b""
+
+
+@pytest.mark.parametrize("state_dir_first", [True, False])
+def test_window_reads_its_state_directory_before_and_after_the_word(
+        state_dir_first) -> None:
+    state = _short("state")
+    option = ["--state-dir", str(state)]
+
+    ended = _command(*([*option, "window"] if state_dir_first
+                       else ["window", *option]))
+
+    assert ended.returncode == 4
+    assert ended.stdout == b""
+    assert ended.stderr.decode() == (
+        f"Sakshi is not running: nothing answers at {state}/window.sock\n")
+
+
+@pytest.mark.parametrize("command", ["hold", "release"])
+def test_a_relative_folder_arrives_absolute_with_its_link_unresolved(
+        command) -> None:
+    root = _short("link")
+    target = root / "memory"
+    target.mkdir()
+    link = root / "repository"
+    link.symlink_to(target, target_is_directory=True)
+    folder = link / ".ai-factory" / "architects" / "someone" / "01"
+    session = "session-1" if command == "hold" else None
+
+    ended, requests = _asked(HeadsAnswer(None, session),
+                             command, os.path.relpath(folder, REPO))
+
+    assert ended.returncode == 0
+    assert [request.folder for request in requests] == [str(folder)]
+
+
+@pytest.mark.parametrize("flags, model, effort, session, new, roles", [
+    ([], None, None, None, False, None),
+    (["--model", "opus", "--effort", "high", "--session", "session-1"],
+     "opus", "high", "session-1", False, None),
+    (["--new"], None, None, None, True, None),
+    (["--role", "razor", "--role", "navigator"],
+     None, None, None, False, ("razor", "navigator")),
+])
+def test_a_hold_carries_the_flags_given_and_no_others(
+        flags, model, effort, session, new, roles) -> None:
+    ended, requests = _asked(HeadsAnswer(None, "session-1"),
+                             "hold", HEAD_FOLDER, *flags)
+
+    assert ended.returncode == 0
+    assert requests == [HeadsRequest(
+        "hold", HEAD_FOLDER, model, effort, session, new, roles)]
+
+
+def test_a_session_beside_new_is_a_usage_error() -> None:
+    ended = _command("hold", HEAD_FOLDER, "--session", "session-1", "--new",
+                     "--state-dir", str(_short("state")))
+
+    assert ended.returncode == 2
+
+
+@pytest.mark.parametrize("command, answer, code, out, err", [
+    ("hold", HeadsAnswer(None, "session-1"), 0, b"session-1\n", b""),
+    ("release", HeadsAnswer(None, None), 0, b"", b""),
+    ("hold", HeadsAnswer(HeadsRefusal.LOAD_REFUSED, None), 1, b"",
+     b"load-refused\n"),
+])
+def test_a_command_tells_the_door_s_answer(
+        command, answer, code, out, err) -> None:
+    ended, _requests = _asked(answer, command, HEAD_FOLDER)
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (code, out, err)
+
+
+def test_a_heads_door_that_fails_stops_sakshi_and_runs_the_stop(
+        git_stand, monkeypatch) -> None:
+    order: list[str] = []
+    state = _stop_fixture(git_stand)
+
+    class BoomDoor:
+        async def serve(self) -> None:
+            raise OSError("boom")
+
+        def aclose(self) -> None:
+            order.append("heads door")
+
+        def close_connections(self) -> None:
+            pass
+
+    class RecordingRuntime(FakeRuntime):
+        async def aclose(self) -> None:
+            order.append("runtime")
+
+    runtime = RecordingRuntime({})
+    monkeypatch.setattr(sakshi_module, "serve_heads",
+                        lambda directory, handler: BoomDoor())
+    monkeypatch.setattr(sakshi_module, "ClaudeHeadRuntime",
+                        lambda **kwargs: runtime)
+    staying: dict = {}
+
+    async def scenario():
+        staying["task"] = asyncio.ensure_future(_stay(state))
+        done, pending = await asyncio.wait({staying["task"]},
+                                           timeout=TIMEOUT)
+        assert not pending
+
+    try:
+        asyncio.run(scenario())
+    except SystemExit as ended:
+        error = ended
+    else:
+        raise AssertionError("_stay ended without a SystemExit")
+    staying["task"].exception()
+    assert str(error) == "The heads' door stopped: boom"
+    assert order == ["heads door", "runtime"]
+    assert not _ready(state)
+
+
+def test_a_hold_in_flight_at_the_stop_is_answered_stopping(
+        monkeypatch) -> None:
+    state = _short("state")
+    repository = _short("repo")
+    folder = str(repository / ".ai-factory" / "architects" / "someone" / "01")
+    opener = FakeOpener(FakeClock())
+    monkeypatch.setattr(sakshi_module, "AcpOpener",
+                        lambda bounds: opener)
+
+    async def scenario() -> None:
+        opener.gate = asyncio.Event()
+        staying = asyncio.ensure_future(_stay(state))
+        async with asyncio.timeout(TIMEOUT):
+            while not (state / "heads.sock").exists():
+                await asyncio.sleep(0.05)
+        asking = asyncio.ensure_future(asyncio.to_thread(ask_heads, state, {
+            "command": "hold", "folder": folder,
+            "model": "opus", "effort": "high"}))
+        async with asyncio.timeout(TIMEOUT):
+            while not opener.openings:
+                await asyncio.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+        answer = await asyncio.wait_for(asking, TIMEOUT)
+        await asyncio.wait_for(staying, TIMEOUT)
+        assert answer == HeadsAnswer(HeadsRefusal.STOPPING, None)
+
+    asyncio.run(scenario())
+    assert not (state / "heads.sock").exists()
+    assert not (state / "heads.json").exists()
+
+
+@contextlib.asynccontextmanager
+async def _window(state: Path):
+    """A client of the window's door, once its socket is there."""
+    path = state / "window.sock"
+    async with asyncio.timeout(TIMEOUT):
+        while not path.exists():
+            await asyncio.sleep(0.05)
+        reader, writer = await asyncio.open_unix_connection(str(path))
+    try:
+        yield reader, writer
+    finally:
+        writer.close()
+        with contextlib.suppress(ConnectionError):
+            await asyncio.wait_for(writer.wait_closed(), TIMEOUT)
+
+
+async def _window_answer(reader: asyncio.StreamReader,
+                         writer: asyncio.StreamWriter, request: int,
+                         method: str, params: dict) -> dict:
+    """Send one request and read up to its answer."""
+    writer.write(json.dumps({
+        "jsonrpc": "2.0", "id": request, "method": method,
+        "params": params}).encode() + b"\n")
+    async with asyncio.timeout(TIMEOUT):
+        while True:
+            message = json.loads(await reader.readline())
+            if message.get("id") == request:
+                return message
+
+
+async def _window_end(reader: asyncio.StreamReader) -> bytes:
+    """What comes until the connection's end, which is an empty read or a
+    ConnectionError."""
+    received = bytearray()
+    with contextlib.suppress(ConnectionError):
+        async with asyncio.timeout(TIMEOUT):
+            while chunk := await reader.read(4096):
+                received += chunk
+    return bytes(received)
+
+
+def test_the_window_s_door_is_served_until_the_stop() -> None:
+    state = _short("state")
+
+    async def scenario() -> None:
+        staying = asyncio.ensure_future(_stay(state))
+        async with _window(state) as (reader, writer):
+            answer = await _window_answer(
+                reader, writer, 1, "initialize", {"protocolVersion": 1})
+            assert answer["result"]["agentInfo"]["name"] == "sakshi"
+            os.kill(os.getpid(), signal.SIGTERM)
+            assert await _window_end(reader) == b""
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert not (state / "window.sock").exists()
+
+
+def test_a_window_s_door_that_fails_stops_sakshi_and_is_asked_both_acts(
+        monkeypatch) -> None:
+    acts: list[str] = []
+    state = _short("state")
+
+    class BoomDoor:
+        async def serve(self) -> None:
+            raise OSError("boom")
+
+        def aclose(self) -> None:
+            acts.append("aclose")
+
+        def close_connections(self) -> None:
+            acts.append("close_connections")
+
+    monkeypatch.setattr(sakshi_module, "serve_window",
+                        lambda directory, heads: BoomDoor())
+    staying: dict = {}
+
+    async def scenario():
+        staying["task"] = asyncio.ensure_future(_stay(state))
+        done, pending = await asyncio.wait({staying["task"]},
+                                           timeout=TIMEOUT)
+        assert not pending
+
+    try:
+        asyncio.run(scenario())
+    except SystemExit as ended:
+        error = ended
+    else:
+        raise AssertionError("_stay ended without a SystemExit")
+    staying["task"].exception()
+    assert str(error) == "The window's door stopped: boom"
+    assert acts == ["aclose", "close_connections"]
+    assert not _ready(state)
+
+
+def test_an_open_window_is_closed_after_the_heads_have_stopped(
+        monkeypatch) -> None:
+    state = _short("state")
+    (state / "heads.json").write_text(
+        json.dumps({"heads": [asdict(ENTRY)]}), encoding="utf-8")
+    opener = FakeOpener(FakeClock())
+
+    def hold_the_close(session) -> None:
+        session.close_gate = asyncio.Event()
+
+    opener.prepare = hold_the_close
+    monkeypatch.setattr(sakshi_module, "AcpOpener",
+                        lambda bounds: opener)
+    monkeypatch.setattr(sakshi_module, "PAGE_BOUNDS",
+                        PAGE_BOUNDS._replace(load_wait=0.0))
+
+    async def scenario() -> None:
+        staying = asyncio.ensure_future(_stay(state))
+        async with _window(state) as (reader, writer):
+            loaded = await _window_answer(
+                reader, writer, 1, "session/load", {"sessionId": FOLDER})
+            assert loaded["result"] == {}
+            [session] = opener.sessions
+
+            os.kill(os.getpid(), signal.SIGTERM)
+            async with asyncio.timeout(TIMEOUT):
+                while session.closes != 1:
+                    await asyncio.sleep(0.05)
+            listed = await _window_answer(
+                reader, writer, 2, "session/list", {})
+            assert [head["sessionId"]
+                    for head in listed["result"]["sessions"]] == [FOLDER]
+
+            session.close_gate.set()
+            assert await _window_end(reader) == b""
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+
+
+def _lay_head(repository: Path, owner: str, number: str, runtime: str,
+              session_id: str, session_name: str | None = None) -> None:
+    """A head's folder with its locator."""
+    folder = repository / ".ai-factory" / "architects" / owner / number
+    folder.mkdir(parents=True)
+    fields = {"session-id": session_id, "runtime": runtime}
+    if session_name is not None:
+        fields["session-name"] = session_name
+    (folder / "address.json").write_text(json.dumps(fields), encoding="utf-8")
+
+
+def _lay_record(repository: Path, owner: str, text: str) -> Path:
+    path = repository / ".ai-factory" / "architects" / owner / "team.json"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_team_prints_one_line_for_each_head(tmp_path) -> None:
+    repository = tmp_path / "repo"
+    _lay_head(repository, "someone", "01", "claude", "session-1", "repo-01")
+    _lay_head(repository, "someone", "02", "codex", "session-2")
+    _lay_record(repository, "someone", json.dumps({"heads": [
+        {"folder": "01", "roles": ["razor", "navigator"]},
+        {"folder": "03", "roles": ["architect"]},
+    ]}))
+    with pytest.raises(LocatorFault) as raised:
+        read_address(HeadIdentity(repository, "someone", "03"))
+
+    ended = _command("team", str(repository))
+
+    assert ended.returncode == 0
+    assert ended.stderr == b""
+    assert ended.stdout.decode() == (
+        "someone/01\trazor, navigator\tclaude repo-01 session-1\n"
+        "someone/02\tno role recorded\tcodex session-2\n"
+        f"someone/03\tarchitect\t{raised.value}\n"
+    )
+
+
+def test_team_names_a_faulty_record_and_prints_every_head(tmp_path) -> None:
+    repository = tmp_path / "repo"
+    _lay_head(repository, "amy", "01", "claude", "session-1")
+    _lay_head(repository, "zed", "01", "codex", "session-2")
+    _lay_record(repository, "amy", json.dumps(
+        {"heads": [{"folder": "01", "roles": ["builder"]}]}))
+    record = _lay_record(repository, "zed", "{")
+
+    ended = _command("team", str(repository))
+
+    assert ended.returncode == 1
+    assert str(record) in ended.stderr.decode()
+    assert ended.stdout.decode() == (
+        "amy/01\tbuilder\tclaude session-1\n"
+        "zed/01\troles unreadable\tcodex session-2\n"
+    )
+
+
+@pytest.mark.parametrize("kind", ["missing", "file"])
+def test_team_refuses_a_path_that_is_no_directory(tmp_path, kind) -> None:
+    path = tmp_path / "repo"
+    if kind == "file":
+        path.write_text("", encoding="utf-8")
+
+    ended = _command("team", str(path))
+
+    assert ended.returncode == 1
+    assert ended.stdout == b""
+    assert str(path) in ended.stderr.decode()
+
+
+@pytest.mark.parametrize("looped", ["architects", "an owner's folder"])
+def test_team_refuses_a_folder_that_cannot_be_listed(tmp_path, looped) -> None:
+    repository = tmp_path / "repo"
+    architects = repository / ".ai-factory" / "architects"
+    if looped == "architects":
+        folder = architects
+        folder.parent.mkdir(parents=True)
+    else:
+        _lay_head(repository, "amy", "01", "claude", "session-1")
+        folder = architects / "zed"
+    # a link to itself cannot be listed by any user
+    folder.symlink_to(folder)
+
+    ended = _command("team", str(repository))
+
+    assert ended.returncode == 1
+    assert ended.stdout == b""
+    assert str(folder) in ended.stderr.decode()
+    assert ended.stderr.decode().count("\n") == 1
+
+
+def test_team_prints_nothing_for_a_repository_with_no_heads(tmp_path) -> None:
+    ended = _command("team", str(tmp_path))
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+
+
+def test_team_uses_no_state_directory(tmp_path) -> None:
+    state = tmp_path / "state"
+
+    ended = _command("--state-dir", str(state), "team", str(tmp_path))
+
+    assert ended.returncode == 0
+    assert not state.exists()
+
+
+def test_team_without_a_repository_is_a_usage_error() -> None:
+    assert _command("team").returncode == 2
+
+
+@pytest.mark.parametrize("args", [
+    ("hook",),
+    ("hook", "compact"),
+    ("hook", "session-start", "extra"),
+])
+def test_a_malformed_hook_call_is_a_usage_error(args) -> None:
+    ended = _command(*args)
+
+    assert ended.returncode == 2
+    assert ended.stdout == b""
+
+
+def test_whether_a_sakshi_lives_is_asked_of_her_lock() -> None:
+    state = _short("living")
+
+    assert sakshi_module._is_living(state) is False
+    assert list(state.iterdir()) == []
+
+    claim = sakshi_module._claim(state)
+    try:
+        assert sakshi_module._is_living(state) is True
+    finally:
+        os.close(claim)
+
+    assert sakshi_module._is_living(state) is False
+    # the question kept nothing, so the lock can be claimed again
+    os.close(sakshi_module._claim(state))
+
+
+@pytest.mark.parametrize("act", ["set_up", "start_anew", "take_away"])
+@pytest.mark.parametrize("platform, user, word", [
+    ("linux", 501, "macOS"),
+    ("darwin", 0, "sudo"),
+])
+def test_setup_refuses_another_system_and_root(
+        tmp_path, monkeypatch, act, platform, user, word) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def reached(machine) -> None:
+        raise AssertionError("a refused call reached the machine")
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sakshi_module, "set_up", reached)
+    monkeypatch.setattr(sakshi_module, "start_anew", reached)
+    monkeypatch.setattr(sakshi_module, "take_away", reached)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(os, "getuid", lambda: user)
+
+    with pytest.raises(SystemExit) as refused:
+        sakshi_module._setup(argparse.Namespace(
+            remove=act == "take_away", restart=act == "start_anew"))
+
+    assert word in str(refused.value)
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("act", ["set_up", "start_anew", "take_away"])
+def test_setup_hands_the_machine_in(
+        tmp_path, monkeypatch, capsys, act) -> None:
+    # capsys gives every form an output of its own, not line-buffered yet
+    home = tmp_path / "home"
+    home.mkdir()
+    called = []
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("set_up", "start_anew", "take_away"):
+        monkeypatch.setattr(
+            sakshi_module, name,
+            lambda machine, name=name: called.append(
+                (name, machine, sys.stdout.line_buffering)))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "getuid", lambda: 501)
+
+    assert sakshi_module._setup(argparse.Namespace(
+        remove=act == "take_away", restart=act == "start_anew")) == 0
+
+    assert [name for name, _, _ in called] == [act]
+    _, machine, line_buffering = called[0]
+    assert line_buffering is True
+    state = (home / ".local/state/sakshi").resolve()
+    assert machine.home == home
+    assert machine.user == 501
+    assert machine.environment is os.environ
+    assert machine.state == state
+    assert machine.log == state / "sakshi.log"
+    assert machine.run is run_command
+    assert machine.sleep is time.sleep
+    assert machine.living() is False
+    if act == "take_away":
+        assert not state.exists()
+        return
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+    claim = sakshi_module._claim(state)
+    try:
+        assert machine.living() is True
+    finally:
+        os.close(claim)

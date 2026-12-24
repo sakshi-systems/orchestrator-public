@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from foundation.alert_send import NotificationSettingsProtocol
+
 from .agents import REVIEW_VERIFY, TEST_RUN_VERIFY, CodeReviewer, Implementer, Planner, PlanReviewer
 from .artifact_layout import (
     PLAN_REVIEWS_DIRNAME,
@@ -25,7 +27,7 @@ from .errors import EscalationError, PipelineStopError
 from .exchange import remove_task
 from .iteration_ref import share_iteration_state
 from .landing import land_task
-from .notify import NotificationSettingsProtocol, Outcome, report
+from .notify import Outcome, report
 from .ports import AgentBackendProtocol, PlannerProtocol, Repository, VerifyKind
 from .roles import AgentRole
 from .repositories import require_matching_bases, task_bases

@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from foundation import whole_file
 from orchestrator import exchange
 from orchestrator.errors import HaltError
 from orchestrator.ports import RoleSession
@@ -35,7 +36,7 @@ def test_a_failed_replace_keeps_the_previous_record_and_leaves_no_temporary(tmp_
     def refuse(source, destination):
         raise OSError("the replace failed")
 
-    monkeypatch.setattr(exchange.os, "replace", refuse)
+    monkeypatch.setattr(whole_file.os, "replace", refuse)
     with pytest.raises(OSError, match="the replace failed"):
         record.write(("1-y",), {}, {})
 
@@ -508,19 +509,19 @@ def test_a_take_makes_the_target_the_position_with_what_its_step_was_first_hande
 def test_a_take_stopped_before_the_replacement_ends_the_same_when_repeated(tmp_path, monkeypatch):
     record, files, taken = _laid_for_a_take(tmp_path)
     laid = record.path.read_bytes()
-    real = exchange.os.replace
+    real = whole_file.os.replace
 
     def refuse(source, destination):
         raise OSError("the replace failed")
 
-    monkeypatch.setattr(exchange.os, "replace", refuse)
+    monkeypatch.setattr(whole_file.os, "replace", refuse)
     with pytest.raises(OSError, match="the replace failed"):
         record.take_target()
 
     assert record.path.read_bytes() == laid
     _assert_calls_taken(files)
 
-    monkeypatch.setattr(exchange.os, "replace", real)
+    monkeypatch.setattr(whole_file.os, "replace", real)
     record.take_target()
 
     assert _held(record) == taken
