@@ -20,7 +20,7 @@ To have him go by an App, make these steps too, in this order. Do it only for a 
 - **machine** — Make a GitHub App, with the right to read and write contents, issues and pull requests, and workflows too if his work may change files in `.github/workflows`. It needs no webhook. Install it on the repositories he serves and on no others: his heads run as the same user and could use its key for every repository it is installed on. All of them have to belong to one owner.
 - **machine** — Make a private key on the App's page and lay it in that user's home, readable by him alone.
 - **machine** — See that the user's `gh` holds no other sign-in: `gh auth logout` takes one out. If `gh` has left anything but `{}` in its `hosts.yml`, move that file away. Sakshi writes over nobody's sign-in, and waits until the file is gone. Set neither `GH_TOKEN` nor `GITHUB_TOKEN` there, since `gh` would take them before his.
-- **machine** — Call `gh auth setup-git --hostname github.com --force` once as that user, and make the clones over https, the project's and its memory's. A clone over ssh pushes by its own key and not by the App.
+- **machine** — Call `gh auth setup-git --hostname github.com --force` once as that user, so that git asks `gh`.
 - **machine** — Name the App in `~/.local/state/sakshi/sakshi.json`, beside `tickets`, and start him anew:
 
   ```json
@@ -28,8 +28,9 @@ To have him go by an App, make these steps too, in this order. Do it only for a 
   ```
 
   `id` is the App's id, `key` the absolute path of its key, and `owner` the organization or account it is installed on.
+- **machine** — Make the clones once `gh auth status` shows the App, since a private repository does not open before: the project's and its memory's, over https. A clone over ssh pushes by its own key and not by the App.
 
-If you ever go back to `sakshi-v0.3.0`, take the key `github_app` out of `sakshi.json` first, since the older one refuses to start with it.
+If you ever go back to `sakshi-v0.3.0`, take the key `github_app` out of `sakshi.json` first, since the older one refuses to start with it, and call `gh auth logout`, since the App's sign-in stays in `gh` until then.
 
 **What changed**
 

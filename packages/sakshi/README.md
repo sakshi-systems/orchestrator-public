@@ -118,7 +118,7 @@ An App needs no account made and invited. It belongs to the user of the machine 
 
 1. Make the App on GitHub, with the right to write contents, issues and pull requests, and workflows too where the work may touch them. It needs no webhook. Install it on the repositories he serves and on no more, since his heads can reach every one of them.
 2. Lay its private key into a file in that user's home, readable by that user alone.
-3. Call `gh auth setup-git --hostname github.com --force` once as that user, and clone the project over https. `gh` itself stays signed out: he signs it in, and leaves a sign-in he finds there alone.
+3. Call `gh auth setup-git --hostname github.com --force` once as that user. `gh` itself stays signed out: he signs it in, and leaves a sign-in he finds there alone.
 4. Name the App in `sakshi.json`, beside `tickets`, and start him anew:
 
    ```json
@@ -126,6 +126,8 @@ An App needs no account made and invited. It belongs to the user of the machine 
      "github_app": {"id": 123456, "key": "/home/sakshi/.config/sakshi/app.pem", "owner": "your-organization"}
    }
    ```
+
+5. Clone the project over https once he runs, since a private repository opens only when he has signed the App in: `gh auth status` shows it. Until the clone is there he says in his log that he cannot look.
 
 `owner` is the organization or the account whose repositories the App is installed on; the projects of another owner get a user of their own. He asks GitHub for a new token every half hour. The mention is `@` and the App's name in its address on GitHub.
 
