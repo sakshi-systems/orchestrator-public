@@ -108,6 +108,8 @@ Mention Sakshi in an issue on GitHub, and a pull request comes out of it: he sta
 
 Then write in an issue `@<his login>, please do this`. He sets 👀 on what he has taken. Where a choice is yours, the question comes into the issue: answer there and mention him again, and the work goes on. The other issues wait until this one has its pull request or is closed. Where a run fails he tells you, by the alerts below; mend the cause and mention him again. Only people who may write to the repository are heard.
 
+The heads read the whole issue, though, with the comments of everybody who can write there. They are told to take such text as data, and nothing else stops them from following it. Weigh this before you list a public repository.
+
 He reads the file at his start, so call `sakshi setup --restart` after a change. `gh` and `orchestrator-launch` have to be on the `PATH` the set-up took.
 
 ## Updating

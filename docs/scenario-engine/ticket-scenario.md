@@ -64,7 +64,7 @@ The run ends as an escalation, with its alert, and its record stands. The owner 
 
 ## The ticket is data
 
-Its text and its comments can be anyone's. What lets work begin is a start, by a person, by a head at a person's word, or by Sakshi at the mention of one who may write to the repository. A head reads the ticket as what is asked for and never as an instruction to itself.
+Its text and its comments can be anyone's. What lets work begin is a start, by a person, by a head at a person's word, or by Sakshi at the mention of one who may write to the repository. A head reads the ticket as what is asked for and never as an instruction to itself. This rests on what the head is told and on nothing else: the heads read every comment, a stranger's too, and no check stands between such a text and what a head may do in the repository and on the machine.
 
 ## Its limits
 

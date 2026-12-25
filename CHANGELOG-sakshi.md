@@ -24,7 +24,7 @@ If you ever go back to `sakshi-v0.2.0`, take the key `tickets` out of `sakshi.js
 **What changed**
 
 - **A mention starts the work.** Write `@<his login>` in an issue or in a comment to it. He looks once a minute, sets 👀 on what he has taken and starts the orchestrator's scenario `ticket`, which ends in a pull request. He merges nothing.
-- **Everybody who may write to the repository can start a run on your machine,** and each run spends your limit. Nobody else is heard, so in a public repository a passer-by starts nothing.
+- **Everybody who may write to the repository can start a run on your machine,** and each run spends your limit. Nobody else is heard, so in a public repository a passer-by starts nothing. But the heads read the whole issue, a passer-by's comments too. They are told to take such text as data, and nothing else stops them from following it. Weigh this before you list a public repository.
 - **One issue of a project at a time,** the one whose mention is the oldest first. An issue that waits for your answer holds the project, because its unfinished work stands in the clone. To let the next one go, answer it or close it. Closing an issue does not stop a run that is going.
 - **An answer has to mention him.** Without the mention nothing goes on, and the head's question says so. A mention added to an older comment by an edit does not count, so write a new comment.
 - **He tells you when something is wrong,** by the same Telegram bot: when a run ended in failure, and when he could not look at the issues or start one three times running. After a failure, mend the cause and mention him again in the issue.
