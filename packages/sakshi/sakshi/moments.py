@@ -1,6 +1,7 @@
 """The machine's moments, the lines it puts into a head's context: the text of
 a moment and, apart from it, whether a session is held over the protocol, since
-a harness without hooks is handed the text with no such question.
+a caller that already knows its session is held takes the text with no such
+question.
 
 Nothing is printed here: a line is returned, and saying it is the caller's.
 """

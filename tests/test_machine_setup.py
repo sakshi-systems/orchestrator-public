@@ -1,9 +1,9 @@
-"""The adapter, the head's line and the service that starts Sakshi are laid,
+"""The adapters, the head's line and the service that starts Sakshi are laid,
 corrected and taken away, and the service is loaded and started anew, on a
 stand-in for the machine: its home with Claude's settings, its state directory
 and its folder of commands lie under the test's own directory, and `npm`, the
-adapter and `launchctl` are played by a function. No test reaches the real
-ones."""
+adapters, `hermes` and `launchctl` are played by a function. No test reaches the
+real ones."""
 
 import json
 import os
@@ -14,7 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from sakshi.adapter import PACKAGE, VERSION, check, install, service_path
+from sakshi.adapter import (
+    CLAUDE,
+    CODEX,
+    Adapter,
+    check,
+    install,
+    service_path,
+)
+from sakshi.hermes_profile import KEYS, ask, make, switch_off
 from sakshi.login_service import (
     bootout,
     bootstrap,
@@ -33,6 +41,9 @@ USER = 501
 SLEEP = "sleep"
 ENDING = "Ending the service, which can take a minute"
 INSTALLING = "Installing the adapter, which can take some minutes"
+LEFT_ALONE = "Codex's adapter: left alone, codex is not on the PATH"
+HERMES_LEFT_ALONE = "Hermes's profile: left alone, hermes is not on the PATH"
+PROFILE_LEFT = "Hermes's profile: left, it holds the heads' sessions"
 
 GROUP = {"hooks": [{
     "type": "command",
@@ -82,11 +93,20 @@ class StandIn:
         self.bootstrap_answer: tuple[int, str] | None = None
         # the failing answer of `npm`, where a test lays one
         self.npm_answer: tuple[int, str] | None = None
-        # whether npm brings the Claude the adapter carries, and whether that
-        # Claude is there
+        # whether npm brings the harness an adapter carries, and whether that
+        # harness is there, for each of the two
         self.npm_brings_claude = True
         self.claude = False
+        self.npm_brings_codex = True
+        self.codex = False
+        # the values of the held heads' Hermes profile, None where there is
+        # none, and the person's own values, which a new one takes
+        self.profile: dict[str, str] | None = None
+        self.own_values = dict.fromkeys(KEYS, "true")
+        # the failing answers of `hermes` a test lays, each by its call
+        self.hermes_answers: dict[tuple[str, ...], tuple[int, str]] = {}
         self.adapter = self.state / "adapter"
+        self.codex_adapter = self.state / "codex-adapter"
         self.file = service_file(self.home)
         self.settings = self.home / ".claude/settings.json"
 
@@ -94,17 +114,35 @@ class StandIn:
         self.settings.parent.mkdir(exist_ok=True)
         self.settings.write_bytes(data)
 
-    def lay_adapter(self, version: str) -> None:
-        """What npm leaves in the adapter's folder, at a version."""
-        (self.adapter / "node_modules/.bin").mkdir(parents=True, exist_ok=True)
-        (self.adapter / "package.json").write_text(
-            json.dumps({"dependencies": {PACKAGE: version}}), encoding="utf-8")
+    def lay_codex_command(self) -> None:
+        """Put a `codex` of the person's own on the `PATH`."""
+        self._lay_command("codex")
+
+    def lay_hermes_command(self) -> None:
+        """Put a `hermes` of the person's own on the `PATH`."""
+        self._lay_command("hermes")
+
+    def _lay_command(self, name: str) -> None:
+        program = self.commands / name
+        program.write_text("#!/bin/sh\n", encoding="utf-8")
+        program.chmod(0o755)
+
+    def lay_adapter(self, adapter: Adapter, *versions: str) -> None:
+        """What npm leaves in an adapter's folder, its packages at the versions
+        given, in their order."""
+        folder = self.state / adapter.folder
+        (folder / "node_modules/.bin").mkdir(parents=True, exist_ok=True)
+        names = [name for name, _ in adapter.packages]
+        (folder / "package.json").write_text(
+            json.dumps({"dependencies": dict(
+                zip(names, versions, strict=True))}), encoding="utf-8")
 
     def machine(self) -> Machine:
         return Machine(
             home=self.home, user=USER, environment=self.environment,
             state=self.state, log=self.log,
             living=lambda: self.living or self.by_hand,
+            runtimes=("claude",),
             run=self.run, sleep=self.sleep)
 
     def sleep(self, seconds: float) -> None:
@@ -115,16 +153,26 @@ class StandIn:
     def run(self, argv) -> tuple[int, str]:
         argv = list(argv)
         self.events.append(argv)
-        if argv == install(self.adapter):
+        if argv == install(CLAUDE, self.adapter):
             if self.npm_answer is not None:
                 return self.npm_answer
-            self.lay_adapter(argv[-1].rpartition("@")[2])
+            self._installed_by(CLAUDE, argv)
             self.claude = self.npm_brings_claude
             return 0, ""
-        if argv == check(self.adapter):
+        if argv == check(CLAUDE, self.adapter):
             if self.claude:
                 return 0, "1.2.3 (Claude Code)"
             return 1, "the Claude of this platform is missing"
+        if argv == install(CODEX, self.codex_adapter):
+            if self.npm_answer is not None:
+                return self.npm_answer
+            self._installed_by(CODEX, argv)
+            self.codex = self.npm_brings_codex
+            return 0, ""
+        if argv == check(CODEX, self.codex_adapter):
+            if self.codex:
+                return 0, "codex-cli 1.2.3"
+            return 1, "the Codex of this platform is missing"
         if argv == bootout(USER):
             if self.bootout_answers:
                 return self.bootout_answers.pop(0)
@@ -140,7 +188,36 @@ class StandIn:
                 return 5, "Bootstrap failed: 5: Input/output error"
             self.loaded = True
             return 0, ""
+        if argv[0] == "hermes":
+            return self._hermes(argv)
         raise AssertionError(f"an unknown command: {argv}")
+
+    def _hermes(self, argv: list[str]) -> tuple[int, str]:
+        """Play a call of the held heads' profile."""
+        failing = self.hermes_answers.get(tuple(argv))
+        if failing is not None:
+            return failing
+        if argv == make():
+            if self.profile is not None:
+                return 1, "Error: Profile 'sakshi-heads' already exists."
+            self.profile = dict(self.own_values)
+            return 0, "Profile 'sakshi-heads' created."
+        for key in KEYS:
+            if argv not in (ask(key), switch_off(key)):
+                continue
+            if self.profile is None:
+                return 1, "Error: Profile 'sakshi-heads' does not exist."
+            if argv == switch_off(key):
+                self.profile[key] = "false"
+                return 0, ""
+            return 0, f"{self.profile[key]}\n"
+        raise AssertionError(f"an unknown command: {argv}")
+
+    def _installed_by(self, adapter: Adapter, argv: list[str]) -> None:
+        """Lay what an install leaves, at the versions its call asked for."""
+        asked = argv[-len(adapter.packages):]
+        self.lay_adapter(
+            adapter, *(entry.rpartition("@")[2] for entry in asked))
 
     def text(self) -> str:
         """The service's text for this machine as it stands."""
@@ -161,7 +238,7 @@ def test_the_service_is_laid_and_loaded_where_nothing_is(stand, capsys) -> None:
     assert plistlib.loads(stand.file.read_bytes())["EnvironmentVariables"] == {
         "PATH": f"{stand.state}/adapter/node_modules/.bin:{stand.commands}"}
     assert stand.events == [
-        install(stand.adapter), check(stand.adapter),
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter),
         bootout(USER), bootstrap(USER, stand.file)]
     assert stand.loaded
     out = capsys.readouterr().out
@@ -169,7 +246,8 @@ def test_the_service_is_laid_and_loaded_where_nothing_is(stand, capsys) -> None:
     assert "Sakshi is starting" in out
     assert str(stand.log) in out
     assert f'"command": {json.dumps(str(stand.command))}' in out
-    assert "sakshi hold" in out
+    assert ("sakshi hold <folder> --runtime <runtime> --model <model> "
+            "--effort <effort>") in out.splitlines()
 
 
 def test_a_second_call_leaves_the_file_and_loads_the_service_anew(
@@ -182,14 +260,16 @@ def test_a_second_call_leaves_the_file_and_loads_the_service_anew(
     set_up(stand.machine())
 
     out = capsys.readouterr().out
-    assert out.splitlines()[:3] == [
+    assert out.splitlines()[:5] == [
         f"Adapter: stood, {stand.adapter}",
+        LEFT_ALONE,
+        HERMES_LEFT_ALONE,
         f"Head's line: stood, {stand.settings}",
         f"Service: stood, {stand.file}"]
     assert "Installing" not in out
     assert stand.file.read_bytes() == standing
     assert stand.events == [
-        check(stand.adapter),
+        check(CLAUDE, stand.adapter),
         bootout(USER), SLEEP, bootout(USER), bootstrap(USER, stand.file)]
     assert stand.loaded
 
@@ -218,7 +298,8 @@ def test_a_living_sakshi_is_not_stopped_and_the_restart_is_named(
     set_up(stand.machine())
 
     assert stand.file.read_text(encoding="utf-8") == stand.text()
-    assert stand.events == [install(stand.adapter), check(stand.adapter)]
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter)]
     out = capsys.readouterr().out
     assert ("Sakshi is running and goes on as she is. To start her anew, call "
             "sakshi setup --restart in a terminal; it cuts a turn that does "
@@ -233,7 +314,7 @@ def test_the_service_is_loaded_once_the_unloading_has_ended(stand) -> None:
     set_up(stand.machine())
 
     assert stand.events == [
-        install(stand.adapter), check(stand.adapter),
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter),
         bootout(USER), SLEEP, bootout(USER), SLEEP, bootout(USER),
         bootstrap(USER, stand.file)]
 
@@ -293,7 +374,8 @@ def test_a_file_in_the_place_of_the_agents_folder_is_told(stand) -> None:
         set_up(stand.machine())
 
     assert str(stand.file) in str(failed.value)
-    assert stand.events == [install(stand.adapter), check(stand.adapter)]
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter)]
 
 
 def test_a_living_sakshi_is_started_anew(stand, capsys) -> None:
@@ -388,7 +470,8 @@ def test_the_way_back_unloads_the_service_and_removes_its_file(
     assert capsys.readouterr().out.splitlines() == [
         ENDING, f"Service: taken away, {stand.file}",
         f"Head's line: taken away, {stand.settings}",
-        f"Adapter: taken away, {stand.adapter}"]
+        f"Adapter: taken away, {stand.adapter}",
+        f"Codex's adapter: not there, {stand.codex_adapter}"]
     assert not stand.file.exists()
     assert not stand.adapter.exists()
     assert not stand.loaded
@@ -398,7 +481,8 @@ def test_the_way_back_unloads_the_service_and_removes_its_file(
     assert capsys.readouterr().out.splitlines() == [
         f"Service: not there, {stand.file}",
         f"Head's line: not there, {stand.settings}",
-        f"Adapter: not there, {stand.adapter}"]
+        f"Adapter: not there, {stand.adapter}",
+        f"Codex's adapter: not there, {stand.codex_adapter}"]
 
 
 def test_the_way_back_keeps_the_file_of_a_service_that_may_be_loaded(
@@ -442,9 +526,11 @@ def test_the_three_are_laid_in_their_order_where_no_settings_are(
     assert json.loads(stand.settings.read_bytes()) == {
         "hooks": {"SessionStart": [GROUP]}}
     assert stat.S_IMODE(stand.settings.stat().st_mode) == 0o600
-    assert capsys.readouterr().out.splitlines()[:4] == [
+    assert capsys.readouterr().out.splitlines()[:6] == [
         INSTALLING,
         f"Adapter: laid, {stand.adapter}",
+        LEFT_ALONE,
+        HERMES_LEFT_ALONE,
         f"Head's line: laid, {stand.settings}",
         f"Service: laid, {stand.file}"]
 
@@ -560,6 +646,7 @@ def test_the_line_stays_under_a_sakshi_started_by_hand(stand, capsys) -> None:
     assert f"Service: taken away, {stand.file}" in out.splitlines()
     assert "Head's line" not in out
     assert "Adapter" not in out
+    assert "Codex's adapter" not in out
     assert stand.settings.read_bytes() == settings
     assert (stand.adapter / "package.json").exists()
 
@@ -569,21 +656,23 @@ def test_the_line_stays_under_a_sakshi_started_by_hand(stand, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == [
         f"Service: not there, {stand.file}",
         f"Head's line: taken away, {stand.settings}",
-        f"Adapter: taken away, {stand.adapter}"]
+        f"Adapter: taken away, {stand.adapter}",
+        f"Codex's adapter: not there, {stand.codex_adapter}"]
     assert b"sakshi hook session-start" not in stand.settings.read_bytes()
     assert not stand.adapter.exists()
 
 
 def test_an_adapter_at_another_version_is_corrected(stand, capsys) -> None:
-    stand.lay_adapter("1.2.3")
+    stand.lay_adapter(CLAUDE, "1.2.3")
 
     set_up(stand.machine())
 
     assert f"Adapter: corrected, {stand.adapter}" in (
         capsys.readouterr().out.splitlines())
-    assert stand.events[:2] == [install(stand.adapter), check(stand.adapter)]
+    assert stand.events[:2] == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter)]
     package = json.loads((stand.adapter / "package.json").read_bytes())
-    assert package["dependencies"] == {PACKAGE: VERSION}
+    assert package["dependencies"] == dict(CLAUDE.packages)
 
 
 def test_an_adapter_without_its_claude_is_told_and_installed_again(
@@ -597,7 +686,8 @@ def test_an_adapter_without_its_claude_is_told_and_installed_again(
     assert "the Claude of this platform is missing" in str(failed.value)
     assert "the same call of sakshi setup installs it again" in (
         str(failed.value))
-    assert stand.events == [install(stand.adapter), check(stand.adapter)]
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter)]
     assert not stand.settings.exists()
     assert not stand.file.exists()
     assert "Adapter:" not in capsys.readouterr().out
@@ -607,7 +697,8 @@ def test_an_adapter_without_its_claude_is_told_and_installed_again(
     set_up(stand.machine())
 
     assert stand.events[:3] == [
-        check(stand.adapter), install(stand.adapter), check(stand.adapter)]
+        check(CLAUDE, stand.adapter), install(CLAUDE, stand.adapter),
+        check(CLAUDE, stand.adapter)]
     assert f"Adapter: corrected, {stand.adapter}" in (
         capsys.readouterr().out.splitlines())
 
@@ -620,9 +711,133 @@ def test_an_npm_that_fails_is_told_and_nothing_more_is_laid(stand) -> None:
 
     assert "npm ended with 243" in str(failed.value)
     assert "npm error code EACCES" in str(failed.value)
-    assert stand.events == [install(stand.adapter)]
+    assert stand.events == [install(CLAUDE, stand.adapter)]
     assert not stand.settings.exists()
     assert not stand.file.exists()
+
+
+def test_codexs_adapter_is_laid_where_codex_is_on_the_path(
+        stand, capsys) -> None:
+    stand.lay_codex_command()
+
+    set_up(stand.machine())
+
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter),
+        install(CODEX, stand.codex_adapter),
+        check(CODEX, stand.codex_adapter),
+        bootout(USER), bootstrap(USER, stand.file)]
+    assert capsys.readouterr().out.splitlines()[:7] == [
+        INSTALLING,
+        f"Adapter: laid, {stand.adapter}",
+        INSTALLING,
+        f"Codex's adapter: laid, {stand.codex_adapter}",
+        HERMES_LEFT_ALONE,
+        f"Head's line: laid, {stand.settings}",
+        f"Service: laid, {stand.file}"]
+    assert plistlib.loads(stand.file.read_bytes())["EnvironmentVariables"] == {
+        "PATH": f"{stand.state}/adapter/node_modules/.bin:{stand.commands}"}
+
+    stand.events.clear()
+    set_up(stand.machine())
+
+    out = capsys.readouterr().out
+    assert out.splitlines()[:2] == [
+        f"Adapter: stood, {stand.adapter}",
+        f"Codex's adapter: stood, {stand.codex_adapter}"]
+    assert "Installing" not in out
+    assert stand.events == [
+        check(CLAUDE, stand.adapter), check(CODEX, stand.codex_adapter),
+        bootout(USER), SLEEP, bootout(USER), bootstrap(USER, stand.file)]
+
+
+def test_codexs_adapter_is_left_alone_where_there_is_no_codex(
+        stand, capsys) -> None:
+    set_up(stand.machine())
+
+    assert LEFT_ALONE in capsys.readouterr().out.splitlines()
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter),
+        bootout(USER), bootstrap(USER, stand.file)]
+    assert not stand.codex_adapter.exists()
+    assert json.loads(stand.settings.read_bytes()) == {
+        "hooks": {"SessionStart": [GROUP]}}
+    assert stand.file.read_text(encoding="utf-8") == stand.text()
+    assert stand.loaded
+
+
+def test_codexs_adapter_that_is_there_is_corrected_where_there_is_no_codex(
+        stand, capsys) -> None:
+    stand.lay_adapter(CODEX, "1.2.3", "0.1.0")
+
+    set_up(stand.machine())
+
+    assert f"Codex's adapter: corrected, {stand.codex_adapter}" in (
+        capsys.readouterr().out.splitlines())
+    assert stand.events[2:4] == [
+        install(CODEX, stand.codex_adapter),
+        check(CODEX, stand.codex_adapter)]
+    package = json.loads((stand.codex_adapter / "package.json").read_bytes())
+    assert package["dependencies"] == {
+        "@agentclientprotocol/codex-acp": "2.16.1",
+        "@openai/codex": "0.178.0"}
+
+
+def test_codexs_adapter_without_its_codex_is_told_and_installed_again(
+        stand, capsys) -> None:
+    stand.lay_codex_command()
+    stand.npm_brings_codex = False
+
+    with pytest.raises(SystemExit) as failed:
+        set_up(stand.machine())
+
+    assert "codex ended with 1" in str(failed.value)
+    assert "the Codex of this platform is missing" in str(failed.value)
+    assert str(stand.codex_adapter) in str(failed.value)
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter),
+        install(CODEX, stand.codex_adapter),
+        check(CODEX, stand.codex_adapter)]
+    out = capsys.readouterr().out
+    assert f"Adapter: laid, {stand.adapter}" in out.splitlines()
+    assert "Codex's adapter" not in out
+    assert not stand.settings.exists()
+    assert not stand.file.exists()
+
+    stand.npm_brings_codex = True
+    stand.events.clear()
+    set_up(stand.machine())
+
+    assert stand.events[:4] == [
+        check(CLAUDE, stand.adapter), check(CODEX, stand.codex_adapter),
+        install(CODEX, stand.codex_adapter),
+        check(CODEX, stand.codex_adapter)]
+    assert f"Codex's adapter: corrected, {stand.codex_adapter}" in (
+        capsys.readouterr().out.splitlines())
+
+
+def test_the_way_back_takes_both_adapters_away(stand, capsys) -> None:
+    stand.lay_codex_command()
+    set_up(stand.machine())
+    capsys.readouterr()
+
+    take_away(stand.machine())
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"Service: taken away, {stand.file}",
+        f"Head's line: taken away, {stand.settings}",
+        f"Adapter: taken away, {stand.adapter}",
+        f"Codex's adapter: taken away, {stand.codex_adapter}"]
+    assert not stand.adapter.exists()
+    assert not stand.codex_adapter.exists()
+
+    take_away(stand.machine())
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"Service: not there, {stand.file}",
+        f"Head's line: not there, {stand.settings}",
+        f"Adapter: not there, {stand.adapter}",
+        f"Codex's adapter: not there, {stand.codex_adapter}"]
 
 
 def test_the_way_back_leaves_the_rest_of_the_state_directory(stand) -> None:
@@ -637,6 +852,169 @@ def test_the_way_back_leaves_the_rest_of_the_state_directory(stand) -> None:
     assert sorted(os.listdir(stand.state)) == sorted(rest)
     for name, data in rest.items():
         assert (stand.state / name).read_bytes() == data
+
+
+def hermes_calls(stand: StandIn) -> list[object]:
+    """The calls of `hermes` among what `run` was given, in their order."""
+    return [event for event in stand.events
+            if isinstance(event, list) and event[0] == "hermes"]
+
+
+def test_a_profile_is_made_where_there_is_none(stand, capsys) -> None:
+    stand.lay_hermes_command()
+
+    set_up(stand.machine())
+
+    first, second, third = KEYS
+    assert stand.events == [
+        install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter),
+        ask(first), make(), ask(first), switch_off(first),
+        ask(second), switch_off(second),
+        ask(third), switch_off(third),
+        bootout(USER), bootstrap(USER, stand.file)]
+    assert "--no-alias" in stand.events[3]
+    assert capsys.readouterr().out.splitlines()[:6] == [
+        INSTALLING,
+        f"Adapter: laid, {stand.adapter}",
+        LEFT_ALONE,
+        "Hermes's profile: laid, sakshi-heads",
+        f"Head's line: laid, {stand.settings}",
+        f"Service: laid, {stand.file}"]
+    assert stand.profile == dict.fromkeys(KEYS, "false")
+
+
+def test_a_key_that_a_new_profile_has_off_is_not_set(stand, capsys) -> None:
+    stand.lay_hermes_command()
+    first, second, third = KEYS
+    stand.own_values[second] = "false"
+
+    set_up(stand.machine())
+
+    assert hermes_calls(stand) == [
+        ask(first), make(), ask(first), switch_off(first),
+        ask(second),
+        ask(third), switch_off(third)]
+    assert "Hermes's profile: laid, sakshi-heads" in (
+        capsys.readouterr().out.splitlines())
+
+
+@pytest.mark.parametrize("wrong", KEYS)
+def test_a_key_that_is_not_off_is_set_alone(stand, capsys, wrong) -> None:
+    stand.lay_hermes_command()
+    stand.profile = dict.fromkeys(KEYS, "false")
+    stand.profile[wrong] = "true"
+
+    set_up(stand.machine())
+
+    expected = []
+    for key in KEYS:
+        expected.append(ask(key))
+        if key == wrong:
+            expected.append(switch_off(key))
+    assert hermes_calls(stand) == expected
+    assert "Hermes's profile: corrected, sakshi-heads" in (
+        capsys.readouterr().out.splitlines())
+    assert stand.profile == dict.fromkeys(KEYS, "false")
+
+
+@pytest.mark.parametrize("from_before", ["a profile", "a set-up that laid it"])
+def test_a_profile_as_it_should_be_is_only_asked(
+        stand, capsys, from_before) -> None:
+    stand.lay_hermes_command()
+    if from_before == "a profile":
+        stand.profile = dict.fromkeys(KEYS, "false")
+    else:
+        set_up(stand.machine())
+        stand.events.clear()
+        capsys.readouterr()
+
+    set_up(stand.machine())
+
+    assert hermes_calls(stand) == [ask(key) for key in KEYS]
+    assert "Hermes's profile: stood, sakshi-heads" in (
+        capsys.readouterr().out.splitlines())
+
+
+def test_the_profile_is_left_alone_where_there_is_no_hermes(
+        stand, capsys) -> None:
+    set_up(stand.machine())
+
+    assert HERMES_LEFT_ALONE in capsys.readouterr().out.splitlines()
+    assert hermes_calls(stand) == []
+    assert stand.profile is None
+
+
+@pytest.mark.parametrize(
+    "call", [make(), switch_off(KEYS[1])], ids=["making", "setting"])
+def test_a_hermes_that_fails_is_told_and_nothing_more_is_laid(
+        stand, capsys, call) -> None:
+    stand.lay_hermes_command()
+    stand.hermes_answers[tuple(call)] = (2, "Error: the disk is full")
+
+    with pytest.raises(SystemExit) as failed:
+        set_up(stand.machine())
+
+    assert "hermes ended with 2" in str(failed.value)
+    assert "Error: the disk is full" in str(failed.value)
+    assert stand.events[-1] == call
+    out = capsys.readouterr().out
+    assert "Hermes's profile:" not in out
+    assert "Head's line" not in out
+    assert not stand.settings.exists()
+    assert not stand.file.exists()
+    assert not stand.loaded
+
+
+@pytest.mark.parametrize("has_hermes", [True, False], ids=["hermes", "none"])
+def test_the_way_back_leaves_the_profile(stand, capsys, has_hermes) -> None:
+    if has_hermes:
+        stand.lay_hermes_command()
+    stand.profile = dict.fromkeys(KEYS, "false")
+    set_up(stand.machine())
+    stand.events.clear()
+    capsys.readouterr()
+
+    take_away(stand.machine())
+
+    lines = capsys.readouterr().out.splitlines()
+    if has_hermes:
+        assert lines[-1] == PROFILE_LEFT
+    else:
+        assert not any(line.startswith("Hermes") for line in lines)
+    assert hermes_calls(stand) == []
+    assert stand.profile == dict.fromkeys(KEYS, "false")
+
+
+@pytest.mark.parametrize("act", [start_anew, take_away])
+def test_an_act_that_ends_the_service_is_refused_in_a_hermes_head(
+        stand, act) -> None:
+    set_up(stand.machine())
+    standing = stand.file.read_bytes()
+    settings = stand.settings.read_bytes()
+    stand.events.clear()
+    stand.environment["HERMES_HOME"] = str(
+        stand.home / ".hermes/profiles/sakshi-heads")
+
+    with pytest.raises(SystemExit) as refused:
+        act(stand.machine())
+
+    assert "call it from a terminal" in str(refused.value)
+    assert stand.events == []
+    assert stand.file.read_bytes() == standing
+    assert stand.settings.read_bytes() == settings
+
+
+@pytest.mark.parametrize("act", [start_anew, take_away])
+def test_an_act_that_ends_the_service_goes_through_in_another_profile(
+        stand, act) -> None:
+    set_up(stand.machine())
+    stand.events.clear()
+    stand.environment["HERMES_HOME"] = str(
+        stand.home / ".hermes/profiles/another")
+
+    act(stand.machine())
+
+    assert bootout(USER) in stand.events
 
 
 def test_a_command_gives_its_status_and_both_its_outputs() -> None:

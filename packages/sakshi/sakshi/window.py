@@ -41,7 +41,8 @@ _REFUSED = -32603
 
 _NEW_CHAT = (
     "Sakshi begins no chat of its own. Put a head on its list with: "
-    "sakshi hold <folder> --model <model> --effort <effort>. "
+    "sakshi hold <folder> --runtime <runtime> --model <model> "
+    "--effort <effort>. "
     "Then import Sakshi's threads again.")
 _NOT_LISTED = "This head is not on Sakshi's list."
 _NOT_HELD = "This head is not held. Load it again with: sakshi hold {folder}"

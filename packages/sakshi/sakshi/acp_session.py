@@ -10,6 +10,8 @@ which only queues a message, is made on the loop's thread.
 What the library hears of a session comes on its reader thread and hops to the
 loop.  There each update is handed on as it came, the replayed history's
 included, and, once the opening has its answer, read for the events it makes.
+The end of a turn the session was given may make events too, which are told
+only where the turn ended with an answer and was not cancelled.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from pathlib import Path
 import sakshi_acp
 
 from .agent_session import (
+    CANCELLED,
     AgentFailure,
     HeldBounds,
     HoldReason,
@@ -34,7 +37,7 @@ from .agent_session import (
     TurnFailed,
     TurnLost,
 )
-from .session_reader import SessionReader
+from .held_runtime import HeldRuntimeProtocol, StreamReaderProtocol
 from .waiting import wait_out
 
 
@@ -109,8 +112,9 @@ async def _end(agent: sakshi_acp.Agent) -> None:
 
 def _not_told(error: Exception) -> None:
     """One line for an update that could not be handed on or read, a history's
-    end or an event that could not be told.  It names the type alone: a message
-    may carry what the session said."""
+    end, a turn's end that could not be read or an event that could not be
+    told.  It names the type alone: a message may carry what the session
+    said."""
     print(f"A held session's update was not told ({type(error).__name__})",
           file=sys.stderr, flush=True)
 
@@ -121,6 +125,7 @@ class _Telling:
 
     Each update hops by ``call_soon_threadsafe``, as a blocking call's result
     does, so what a prompt's updates make is told before its answer arrives.
+    The end of a turn is told after them, by the turn itself, on the loop.
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop,
@@ -129,7 +134,7 @@ class _Telling:
         self._loop = loop
         self._tell = tell
         self._updates = updates
-        self._reader: SessionReader | None = None
+        self._reader: StreamReaderProtocol | None = None
 
     def hear(self, update: dict) -> None:
         """The library's handler of updates, called on its reader thread."""
@@ -141,10 +146,24 @@ class _Telling:
         if self._updates is not None:
             self._hop(self._end_history)
 
-    def begin(self) -> None:
-        """Read for the events from here on, with no message held.  What came
-        before was handed on and is not read for them."""
-        self._reader = SessionReader()
+    def begin(self, reader: StreamReaderProtocol) -> None:
+        """Read for the events from here on by the given reader, a new one, so
+        with no message held.  What came before was handed on and is not read
+        for them."""
+        self._reader = reader
+
+    def turn_ended(self, *, tell: bool) -> None:
+        """Have the reader end the turn, on the loop's thread, and tell what
+        the end makes, or drop it where ``tell`` is false."""
+        if self._tell is None or self._reader is None:
+            return
+        try:
+            events = self._reader.turn_ended()
+        except Exception as error:
+            _not_told(error)
+            return
+        if tell:
+            self._tell_each(events)
 
     def _hop(self, call: Callable[..., None], *args: object) -> None:
         try:
@@ -174,6 +193,9 @@ class _Telling:
         except Exception as error:
             _not_told(error)
             return
+        self._tell_each(events)
+
+    def _tell_each(self, events: list[SessionEvent]) -> None:
         for event in events:
             try:
                 self._tell(event)
@@ -182,8 +204,8 @@ class _Telling:
 
 
 class AcpOpener:
-    """Opens a Claude session in an agent process of its own.  Satisfies
-    ``AgentOpenerProtocol``."""
+    """Opens a session of the runtime it is given in an agent process of its
+    own.  Satisfies ``AgentOpenerProtocol``."""
 
     def __init__(self, bounds: HeldBounds) -> None:
         self._bounds = bounds
@@ -191,6 +213,7 @@ class AcpOpener:
     async def open(
             self, *, cwd: Path, model: str, effort: str,
             session_id: str | None, environment: Mapping[str, str],
+            runtime: HeldRuntimeProtocol,
             tell: Callable[[SessionEvent], None] | None = None,
             updates: SessionUpdatesProtocol | None = None,
     ) -> _AcpSession:
@@ -198,7 +221,7 @@ class AcpOpener:
         telling = (None if tell is None and updates is None
                    else _Telling(loop, tell, updates))
         deadline = loop.time() + self._bounds.opening
-        agent = await self._start(dict(environment), deadline)
+        agent = await self._start(runtime, dict(environment), deadline)
         session = await self._session(
             agent, deadline, cwd=cwd, model=model, effort=effort,
             session_id=session_id, telling=telling)
@@ -207,15 +230,21 @@ class AcpOpener:
         # before this point were handed on and not read for the events, so the
         # first live turn starts with no message held.
         if telling is not None:
-            telling.begin()
-        return _AcpSession(agent, session)
+            telling.begin(runtime.reader())
+        return _AcpSession(
+            agent, session, self._bounds.cancelled_turn, telling)
 
-    async def _start(self, environment: dict[str, str],
+    async def _start(self, runtime: HeldRuntimeProtocol,
+                     environment: dict[str, str],
                      deadline: float) -> sakshi_acp.Agent:
         def start() -> sakshi_acp.Agent:
             try:
+                command = runtime.command()
+                # The library takes a command only in place of the agent's own.
+                given = {} if command is None else {"command": command}
                 return sakshi_acp.start(
-                    "claude", agent_env=environment, timeout=self._bounds.start)
+                    runtime.name, agent_env=environment,
+                    timeout=self._bounds.start, **given)
             except OSError as error:
                 raise AgentFailure(
                     HoldReason.ADAPTER_MISSING, str(error)) from error
@@ -307,16 +336,46 @@ class _AcpSession:
     ``AgentSessionProtocol``."""
 
     def __init__(self, agent: sakshi_acp.Agent,
-                 session: sakshi_acp.Session) -> None:
+                 session: sakshi_acp.Session,
+                 cancelled_turn: float,
+                 telling: _Telling | None) -> None:
         self._agent = agent
         self._session = session
+        self._cancelled_turn = cancelled_turn
+        self._telling = telling
         self._closed = False
+        #: The answer of the last turn handed over, and the answer of the turn
+        #: a close has cancelled.
+        self._last_answer: asyncio.Future | None = None
+        self._cancelled_answer: asyncio.Future | None = None
         self.session_id: str = session.id
 
     async def turn(self, prompt: str | list[dict]) -> TurnEnd:
+        answer = _in_thread(functools.partial(self._session.prompt, prompt))
+        self._last_answer = answer
+        # Not awaited by itself: a cancelled caller would mark it done while
+        # the prompt still runs, and a close would then cancel nothing.
+        await asyncio.wait({answer})
+        # Here every update of the turn has been read, and a turn that did not
+        # end with an answer must leave nothing for a later one.
         try:
-            result = await _in_thread(
-                functools.partial(self._session.prompt, prompt))
+            end = self._end_of(answer)
+        except BaseException:
+            self._turn_ended(tell=False)
+            raise
+        self._turn_ended(tell=end.stop_reason != CANCELLED)
+        return end
+
+    def _turn_ended(self, *, tell: bool) -> None:
+        if self._telling is not None:
+            self._telling.turn_ended(tell=tell)
+
+    def _end_of(self, answer: asyncio.Future) -> TurnEnd:
+        """The turn's outcome, from its answer."""
+        if answer is self._cancelled_answer:
+            raise TurnLost("a close cancelled the turn") from answer.exception()
+        try:
+            result = answer.result()
         except sakshi_acp.Fault as fault:
             if self.ended():
                 raise TurnLost("the agent's connection closed") from fault
@@ -345,6 +404,15 @@ class _AcpSession:
     async def close(self) -> None:
         if self._closed:
             return
+        answer = self._last_answer
+        if answer is not None and not answer.done() and not self.ended():
+            # A turn may live outside the agent's process and outlast it, so
+            # it is cancelled while the agent can still be asked.
+            if answer is not self._cancelled_answer:
+                # Marked first, so the turn cannot end as any other.
+                self._cancelled_answer = answer
+                self.cancel()
+            await asyncio.wait({answer}, timeout=self._cancelled_turn)
         await _close(self._agent.close)
         self._closed = True
 

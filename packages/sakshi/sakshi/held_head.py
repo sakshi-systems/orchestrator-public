@@ -57,14 +57,13 @@ from enum import StrEnum
 from functools import partial
 from typing import NamedTuple, NoReturn, Protocol
 
-from foundation.claude_facts import COMPACTION_SWITCH
 from foundation.locator import identity_of_folder, session_name
 
+from .agent_opener import AgentOpenerProtocol
 from .agent_session import (
     CANCELLED,
     NOT_HELD_CLAUSES,
     AgentFailure,
-    AgentOpenerProtocol,
     AgentSessionProtocol,
     CompactionCompleted,
     ContextFill,
@@ -77,15 +76,13 @@ from .agent_session import (
     TurnLost,
 )
 from .held_list import HeldEntry, HeldList
+from .held_runtime import HeldRuntimeProtocol
 from .sakshi_settings import PARENT_SESSION_NAMES
 from .session_record import RecordReader, SessionRecord
+from .team_record import head_sentence
 
-#: The command that names a session, sent before the role's start.
-_RENAME = "/rename"
 #: The command that compacts a session's context, sent bare.
 _COMPACT = "/compact"
-#: The role's start, one value for every head.
-_ROLE_START = "/agent-architect"
 #: The line that opens what Sakshi itself says to a head. It stands alone on
 #: its line because what follows it there is a sender's address.
 _FIXED_LINE = "[sakshi]"
@@ -95,10 +92,45 @@ class HeldWish(NamedTuple):
     """What a command was given and nothing else: ``None`` where it gave no
     value, and ``new`` true where a new session is asked for."""
 
+    runtime: str | None
     model: str | None
     effort: str | None
     session: str | None
     new: bool
+
+
+class WishLacks(StrEnum):
+    """What a wish can lack to be laid over the head's entry, or over none."""
+
+    RUNTIME_MODEL_AND_EFFORT = "runtime-model-and-effort"
+    SESSION = "session"
+
+
+class WishRefused(Exception):
+    """A wish that lacks something for the entry its load found."""
+
+    def __init__(self, lacks: WishLacks) -> None:
+        self.lacks = lacks
+        super().__init__(f"the wish lacks: {lacks}")
+
+
+def lacking(wish: HeldWish, entry: HeldEntry | None) -> WishLacks | None:
+    """The first thing the wish lacks for this entry, or none.
+
+    With no entry the wish has to give the runtime, the model and the effort.
+    Another runtime than the entry's wants a model and an effort of its own, and
+    then a session or a new one, since a session belongs to its runtime."""
+    if entry is None:
+        if None in (wish.runtime, wish.model, wish.effort):
+            return WishLacks.RUNTIME_MODEL_AND_EFFORT
+        return None
+    if wish.runtime is None or wish.runtime == entry.runtime:
+        return None
+    if wish.model is None or wish.effort is None:
+        return WishLacks.RUNTIME_MODEL_AND_EFFORT
+    if wish.session is None and not wish.new:
+        return WishLacks.SESSION
+    return None
 
 
 class HeadListenerProtocol(Protocol):
@@ -140,19 +172,18 @@ class _AfterClose(StrEnum):
     NOTHING = "nothing"
 
 
-def agent_environment(parent: Mapping[str, str],
-                      address: str) -> dict[str, str]:
+def agent_environment(parent: Mapping[str, str], address: str,
+                      runtime: HeldRuntimeProtocol) -> dict[str, str]:
     """The environment a head's agent starts under: the parent's less the
     parent session's messaging and identity and less any name the client
-    library refuses to pass, with the head's address and Claude's compaction
-    switch set over whatever the parent held."""
+    library refuses to pass, with the head's address set over whatever the
+    parent held.  What the runtime adds and drops is laid over the rest."""
     environment = {
         name: value for name, value in parent.items()
         if name not in PARENT_SESSION_NAMES and _passable(name)
     }
     environment["SAKSHI_HEAD"] = address
-    environment[COMPACTION_SWITCH] = "1"
-    return environment
+    return runtime.environment(environment)
 
 
 def _passable(name: str) -> bool:
@@ -165,6 +196,7 @@ class _Under(NamedTuple):
     """What an agent is opened under; a ``session`` of ``None`` is one not yet
     begun."""
 
+    runtime: str
     model: str
     effort: str
     session: str | None
@@ -173,10 +205,13 @@ class _Under(NamedTuple):
 def _laid_over(wish: HeldWish | None, entry: HeldEntry | None) -> _Under:
     """A wish laid over an entry, or over none: a value not given stands as the
     entry has it."""
-    model = effort = session = None
+    runtime = model = effort = session = None
     if entry is not None:
-        model, effort, session = entry.model, entry.effort, entry.session
+        runtime, model = entry.runtime, entry.model
+        effort, session = entry.effort, entry.session
     if wish is not None:
+        if wish.runtime is not None:
+            runtime = wish.runtime
         if wish.model is not None:
             model = wish.model
         if wish.effort is not None:
@@ -185,14 +220,18 @@ def _laid_over(wish: HeldWish | None, entry: HeldEntry | None) -> _Under:
             session = None
         elif wish.session is not None:
             session = wish.session
-    return _Under(model, effort, session)
+    return _Under(runtime, model, effort, session)
 
 
 def _changes(wish: HeldWish | None, entry: HeldEntry | None) -> bool:
-    """Whether the wish differs in anything from the entry."""
+    """Whether the wish differs in anything from the entry.  One that lacks
+    something for this entry changes nothing, since its load is refused."""
     if entry is None:
         return True
-    return _laid_over(wish, entry) != (entry.model, entry.effort, entry.session)
+    if wish is not None and lacking(wish, entry) is not None:
+        return False
+    return _laid_over(wish, entry) != (
+        entry.runtime, entry.model, entry.effort, entry.session)
 
 
 @dataclass(eq=False)
@@ -208,9 +247,13 @@ class _Act:
     own: bool = False
     wish: HeldWish | None = None
     opened: asyncio.Future | None = None
-    #: What a load that finds the agent standing with nothing to change tells
-    #: it.
+    #: What a load tells the head: an agent it finds standing with nothing to
+    #: change, where ``say_standing``, and one it opens, where no start is
+    #: owed.
     say: str | None = None
+    #: Whether an agent that stands and stays is told ``say`` too; ``False``
+    #: means that only a load which opens an agent tells it.
+    say_standing: bool = True
     #: The agent a sight saw ended, and the clock at that sight.
     ended: AgentSessionProtocol | None = None
     seen: float | None = None
@@ -251,6 +294,7 @@ class HeldHead:
     """One head's life over the port, its gate found by the head's folder."""
 
     def __init__(self, folder: str, *, opener: AgentOpenerProtocol,
+                 runtimes: Mapping[str, HeldRuntimeProtocol],
                  entries: HeldList, bounds: HeldBounds,
                  report: Callable[[str, HoldReason], None],
                  report_not_compacted: Callable[[str], None],
@@ -261,6 +305,7 @@ class HeldHead:
         self._folder = folder
         self._identity = identity_of_folder(folder)
         self._opener = opener
+        self._runtimes = runtimes
         self._entries = entries
         self._bounds = bounds
         self._report = report
@@ -288,6 +333,8 @@ class HeldHead:
         self._turning: _Turn | None = None
 
         self._agent: AgentSessionProtocol | None = None
+        # The runtime of the agent that stands, or stood last.
+        self._runtime: HeldRuntimeProtocol | None = None
         # The token of the opening whose agent stands or is about to; only
         # that agent's events are heard.
         self._opening: object | None = None
@@ -338,10 +385,13 @@ class HeldHead:
     async def load(self, wish: HeldWish | None = None,
                    opened: asyncio.Future | None = None, *,
                    say: str | None = None,
+                   say_standing: bool = True,
                    ended: AgentSessionProtocol | None = None,
                    seen: float | None = None) -> None:
         """Lay the wish over the head's entry and have an agent stand under
-        what results, then send the start the entry owes.
+        what results, then send the start the entry owes.  A wish that lacks
+        something for the entry the load finds fails it with ``WishRefused``,
+        the standing agent and the entry left as they are.
 
         ``opened`` is answered with the session's id once the agent stands and
         the entry is written, and a failure up to then is set on it.  With no
@@ -349,14 +399,18 @@ class HeldHead:
         the closed gate is one line on standard error either way, a failed
         close only once, and ``GateClosed`` is the only failure raised.
 
-        ``say`` is a text given to the head as one turn where the load finds its
-        agent standing with nothing to change.  A load that opens an agent says
-        nothing of it, since the session's start tells the head.
+        ``say`` is a text given to the head as one turn, once ``opened`` is
+        answered.  A load that finds its agent standing with nothing to change
+        gives it where ``say_standing``.  A load that opens an agent gives it
+        where the entry owes no start, whatever ``say_standing`` says; where
+        one is owed, the start alone goes.
 
         Only the head's own sights of an end pass ``ended``, the agent seen
         ended, and ``seen``, the clock at the sight.
         """
-        act = self._admit_load(wish, opened, say=say, ended=ended, seen=seen)
+        act = self._admit_load(wish, opened, say=say,
+                               say_standing=say_standing, ended=ended,
+                               seen=seen)
         if act is not None:
             await self._awaited(act)
 
@@ -588,6 +642,7 @@ class HeldHead:
     def _admit_load(self, wish: HeldWish | None,
                     opened: asyncio.Future | None, *,
                     say: str | None = None,
+                    say_standing: bool = True,
                     ended: AgentSessionProtocol | None = None,
                     seen: float | None = None,
                     after_end: bool = False,
@@ -596,7 +651,8 @@ class HeldHead:
         head's ``own``, one no caller asked for.  Return ``None`` for one
         answered refused, or for a stale one."""
         act = self._act(self._load_body, loads=True, own=own, wish=wish,
-                        opened=opened, say=say, ended=ended, seen=seen,
+                        opened=opened, say=say, say_standing=say_standing,
+                        ended=ended, seen=seen,
                         after_end=after_end or ended is not None)
         # Ahead of the refusal, so a late sight tells no failure that another
         # load will tell.
@@ -873,12 +929,19 @@ class HeldHead:
         entry = self._entries.get(self._folder)
         if wish is None and entry is None:
             return
+        # Asked of the entry as it stands now, which an earlier load may have
+        # changed since the wish was admitted.
+        if wish is not None:
+            lacks = lacking(wish, entry)
+            if lacks is not None:
+                raise WishRefused(lacks)
         if self._gives_up(act):
             await self._give_up()
         under = _laid_over(wish, entry)
         if self.held and not _changes(wish, entry):
             self._answer(act.opened)
-            await self._say(act.say)
+            if act.say_standing:
+                await self._say(act.say)
             await self._send_owed_start()
             return
 
@@ -906,6 +969,11 @@ class HeldHead:
             await self._write_entry(under, agent.session_id)
         self._answer(act.opened)
         self._reloaded_at = self._clock() if act.after_end else None
+        # Read afresh: the entry's write above, or a compaction heard during
+        # the load, may have just made a start owed.
+        entry = self._entries.get(self._folder)
+        if entry is not None and not entry.start_owed:
+            await self._say(act.say)
         await self._send_owed_start()
 
     def _gives_up(self, act: _Act) -> bool:
@@ -939,12 +1007,14 @@ class HeldHead:
         self._fill = None
         # Of this opening alone: one that fails leaves the record before it.
         record = SessionRecord()
+        runtime = self._runtimes[under.runtime]
         try:
             agent = await self._cuttable(self._opener.open(
                 cwd=self._identity.repository, model=under.model,
                 effort=under.effort, session_id=under.session,
                 environment=agent_environment(
-                    self._parent_environment, self._folder),
+                    self._parent_environment, self._folder, runtime),
+                runtime=runtime,
                 tell=partial(self._hear, opening), updates=record))
         except BaseException as error:
             reason = error.reason if isinstance(error, AgentFailure) else None
@@ -961,6 +1031,7 @@ class HeldHead:
             raise
         # It stands before the gate is looked at, so a closing gate ends it.
         self._agent = agent
+        self._runtime = runtime
         if self._record is not None:
             self._record.follow_with(record)
         self._record = record
@@ -971,7 +1042,8 @@ class HeldHead:
 
     async def _write_entry(self, under: _Under, session: str) -> None:
         previous = self._entries.get(self._folder)
-        if previous is not None and previous.session == session:
+        if (previous is not None and previous.session == session
+                and previous.runtime == under.runtime):
             since, share = previous.since, previous.share
             start_owed = previous.start_owed
         else:
@@ -980,8 +1052,8 @@ class HeldHead:
             start_owed = True
         try:
             self._entries.put(HeldEntry(
-                self._folder, session, under.model, under.effort, start_owed,
-                since, share))
+                self._folder, under.runtime, session, under.model,
+                under.effort, start_owed, since, share))
         except OSError:
             await self._end_agent()
             raise
@@ -1142,21 +1214,24 @@ class HeldHead:
         await self._say(text, "the notice")
 
     async def _send_owed_start(self) -> None:
-        """Name the session and hand it the role's start, where the entry owes
-        one.  Nothing here fails the act."""
+        """Hand the session the role's start, where the entry owes one, naming
+        the session first where the runtime has a command for that.  Nothing
+        here fails the act."""
         entry = self._entries.get(self._folder)
         if entry is None or not entry.start_owed or not self._may_start():
             return
-        rename = _Turn(self._agent)
-        try:
-            await self._hand(
-                rename, f"{_RENAME} {session_name(self._identity)}")
-        except (TurnLost, TurnFailed) as error:
-            self._tell_turn("the rename", rename, error)
-            return
+        name_command = self._runtime.name_command
+        if name_command is not None:
+            rename = _Turn(self._agent)
+            try:
+                await self._hand(
+                    rename, f"{name_command} {session_name(self._identity)}")
+            except (TurnLost, TurnFailed) as error:
+                self._tell_turn("the rename", rename, error)
+                return
 
-        if not self._may_start():
-            return
+            if not self._may_start():
+                return
         # Written false before the start is handed over, so a start an agent
         # dies of is never sent again.
         if not self._write_over(start_owed=False):
@@ -1164,16 +1239,17 @@ class HeldHead:
         # Asked here and not at the return of ``/compact``, which can come
         # before the compaction has run.
         self._end_compaction()
+        # Made here, so that it says the team's record as it stands when sent.
+        text = self._runtime.role_start(head_sentence(self._folder))
         start = _Turn(self._agent)
         try:
-            await self._hand(start, _ROLE_START)
+            await self._hand(start, text)
         except (TurnLost, TurnFailed) as error:
             self._tell_turn("the role's start", start, error)
-            did_not_run = (isinstance(error, TurnFailed)
-                           and error.kind == "quota")
+            failed = isinstance(error, TurnFailed)
             cut = isinstance(error, TurnLost) and start.cut
             # A release has taken the entry off: nothing puts it back.
-            if (did_not_run or cut) and self._releases == 0:
+            if (failed or cut) and self._releases == 0:
                 self._write_over(start_owed=True)
 
     def _write_over(self, **changes: object) -> bool:

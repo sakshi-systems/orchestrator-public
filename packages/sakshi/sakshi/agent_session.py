@@ -10,10 +10,9 @@ client library an adapter speaks through.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import NamedTuple, Protocol
 
 
@@ -106,8 +105,9 @@ SessionEvent = ContextFill | HeadSaid | CompactionCompleted
 
 
 class TurnLost(Exception):
-    """The turn's outcome is lost with the connection closed.  The turn may
-    have run and is never sent again."""
+    """The turn's outcome is lost, with the connection closed or because a
+    close of the session cancelled the turn.  The turn may have run and is
+    never sent again."""
 
 
 class TurnFailed(Exception):
@@ -148,8 +148,9 @@ class AgentSessionProtocol(Protocol):
         or TurnFailed when it does not.
 
         A list holds the protocol's content blocks and is given to the session
-        as it came.  A cancelled turn returns, with the stop reason
-        ``cancelled``, and does not raise."""
+        as it came.  A turn cancelled through ``cancel`` returns, with the stop
+        reason ``cancelled``, and does not raise.  A turn that ``close``
+        cancels raises TurnLost, whatever it answers."""
         ...
 
     def cancel(self) -> None:
@@ -174,40 +175,16 @@ class AgentSessionProtocol(Protocol):
     async def close(self) -> None:
         """End the agent, raising AgentFailure with ``agent-not-ended`` where
         it cannot be ended.  A later call tries again, and after a success
-        does nothing."""
+        does nothing.
+
+        A turn this session was given that still runs is cancelled first and
+        its end waited for within a bound, and then the agent is ended,
+        whether or not the turn has ended.  With no such turn the agent is
+        ended at once."""
         ...
 
     def ended(self) -> bool:
         """Whether the agent's connection has closed."""
-        ...
-
-
-class AgentOpenerProtocol(Protocol):
-    """What opens a session in an agent of its own."""
-
-    async def open(
-            self, *, cwd: Path, model: str, effort: str,
-            session_id: str | None, environment: Mapping[str, str],
-            tell: Callable[[SessionEvent], None] | None = None,
-            updates: SessionUpdatesProtocol | None = None,
-    ) -> AgentSessionProtocol:
-        """Start an agent under the environment and open its session in cwd,
-        raising AgentFailure when it cannot.  A ``session_id`` of ``None``
-        begins a new session.
-
-        Cancelling the call cuts the opening: it ends only once no agent of
-        it is left, and where that agent could not be ended it raises
-        ``agent-not-ended`` in place of the cancellation.
-
-        ``tell`` is called with each event of the session on the loop's
-        thread, in the order the session gave them.  Nothing is told before
-        the opening has returned, so nothing of a replayed history is.
-
-        ``updates`` is given every update of the session as it came, the
-        replayed history's included, and is told where the history ends before
-        the opening returns.  An opening that fails may have given it some of
-        the history, and told it the end as well where it was cut as the
-        answer came, so a told end does not say that the opening succeeded."""
         ...
 
 
@@ -222,6 +199,8 @@ class HeldBounds(NamedTuple):
     opening: float
     #: The interval of the look at an idle agent.
     idle_look: float
+    #: The wait for a cancelled turn's end before its agent is closed.
+    cancelled_turn: float
     #: The interval of the retry of a close that failed.
     close_retry: float
     #: An agent that ends again within this of its load is given up.
@@ -231,4 +210,4 @@ class HeldBounds(NamedTuple):
 
 
 #: The values docs/sakshi/reference.md states under "Holding heads".
-PAGE_BOUNDS = HeldBounds(10, 30, 120, 5, 5, 60, 30)
+PAGE_BOUNDS = HeldBounds(10, 30, 120, 5, 5, 5, 60, 30)

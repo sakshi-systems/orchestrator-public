@@ -20,6 +20,7 @@ import signal
 import stat
 import sys
 import time
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Protocol
@@ -35,11 +36,15 @@ from .alerts import (
     report_start_refused,
 )
 from .claude_head import ClaudeHeadRuntime
+from .claude_runtime import ClaudeRuntime
+from .codex_runtime import CodexRuntime
 from .held_heads import HeldHeads
 from .held_list import LIST_NAME, HeldList
+from .held_runtime import HeldRuntimeProtocol
 from .heads_door import HeadsDoorUnavailable, ask_heads, serve_heads
+from .hermes_runtime import HermesRuntime
 from .machine_setup import Machine, run_command, set_up, start_anew, take_away
-from .moments import read_process, session_start_line
+from .moments import read_process, session_start_line, session_start_text
 from .review_door import ReviewDoorUnavailable, ask, serve
 from .review_intake import AcceptedReview, ReviewIntake
 from .review_run import ReviewRun
@@ -54,6 +59,14 @@ from .window_pipe import WindowUnavailable, join_window
 
 LOCK_NAME = "sakshi.lock"
 LOG_NAME = "sakshi.log"
+
+#: The runtimes a held head can have, each name with what makes its
+#: implementation from the state directory.
+_HELD_RUNTIMES: Mapping[str, Callable[[Path], HeldRuntimeProtocol]] = {
+    ClaudeRuntime.name: lambda _directory: ClaudeRuntime(),
+    CodexRuntime.name: CodexRuntime,
+    HermesRuntime.name: lambda _directory: HermesRuntime(),
+}
 
 
 def _state_dir(given: str | None) -> Path:
@@ -179,7 +192,7 @@ async def _stay(directory: Path) -> None:
     """
     settings = load_sakshi_settings(directory / SETTINGS_NAME)
     await lay_seeds(settings)
-    entries = HeldList.read(directory / LIST_NAME)
+    entries = HeldList.read(directory / LIST_NAME, _HELD_RUNTIMES.keys())
     reviews: set[asyncio.Task] = set()
     runs: list[ReviewRun] = []
 
@@ -206,6 +219,8 @@ async def _stay(directory: Path) -> None:
             report_failure=partial(report_review_failure, settings)))
     held = HeldHeads(
         opener=AcpOpener(PAGE_BOUNDS),
+        runtimes={name: make(directory)
+                  for name, make in _HELD_RUNTIMES.items()},
         entries=entries,
         bounds=PAGE_BOUNDS,
         report=partial(report_head_not_held, settings),
@@ -216,7 +231,7 @@ async def _stay(directory: Path) -> None:
         parent_environment=os.environ)
     doors: list[tuple[str, DoorProtocol]] = [
         ("review", serve(directory, intake)),
-        ("heads'", serve_heads(directory, held)),
+        ("heads'", serve_heads(directory, held, _HELD_RUNTIMES.keys())),
         ("window's", serve_window(directory, held)),
     ]
     stopped = asyncio.Event()
@@ -387,7 +402,7 @@ def _hold(args: argparse.Namespace) -> int:
     # link it would be another address than the head's.
     fields: dict[str, object] = {
         "command": "hold", "folder": os.path.abspath(args.folder)}
-    for name in ("model", "effort", "session", "roles"):
+    for name in ("runtime", "model", "effort", "session", "roles"):
         value = getattr(args, name)
         if value is not None:
             fields[name] = value
@@ -453,7 +468,9 @@ def _team(args: argparse.Namespace) -> int:
 def _hook(args: argparse.Namespace) -> int:
     """Print the moment's line, where there is one, for the provider's hook."""
     try:
-        line = session_start_line(os.environ, os.getppid(), read_process)
+        line = (session_start_text(os.environ) if args.held
+                else session_start_line(
+                    os.environ, os.getppid(), read_process))
         if line is not None:
             # Written straight to the descriptor: a folder's surrogate escapes,
             # which a strict standard output refuses, come out as the bytes they
@@ -488,6 +505,7 @@ def _setup(args: argparse.Namespace) -> int:
         state=directory,
         log=directory / LOG_NAME,
         living=partial(_is_living, directory),
+        runtimes=_HELD_RUNTIMES.keys(),
         run=run_command,
         sleep=time.sleep)
     if args.remove:
@@ -517,6 +535,8 @@ def cli() -> None:
     hold = commands.add_parser(
         "hold", help="put a head on the running Sakshi's list, or change it")
     hold.add_argument("folder", help="the head's folder")
+    hold.add_argument("--runtime", choices=list(_HELD_RUNTIMES),
+                      help="the runtime the head's session belongs to")
     hold.add_argument("--model", help="the model the head's session runs under")
     hold.add_argument("--effort", help="the effort the head's session runs under")
     hold.add_argument("--role", action="append", dest="roles", metavar="ROLE",
@@ -540,11 +560,15 @@ def cli() -> None:
     hook = commands.add_parser(
         "hook", help="print a moment's line for the provider's hook")
     hook.add_argument("moment", choices=["session-start"], help="the moment")
+    hook.add_argument("--held", action="store_true",
+                      help="the caller knows the session to be held, so no "
+                           "process is asked about")
     setup = commands.add_parser(
         "setup", help="lay what Sakshi needs of this Mac, and start her with it")
     act = setup.add_mutually_exclusive_group()
     act.add_argument("--remove", action="store_true",
-                     help="take away what setup laid, which ends Sakshi")
+                     help="take away what setup laid, which ends Sakshi; "
+                          "the heads' Hermes profile stays")
     act.add_argument("--restart", action="store_true",
                      help="start Sakshi anew by her service")
     args = parser.parse_args()

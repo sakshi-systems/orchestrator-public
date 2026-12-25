@@ -13,7 +13,7 @@ reaches the wire, standard error or a log.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple, Protocol
@@ -30,11 +30,12 @@ from .reviews import is_slug
 HEADS_SOCKET_NAME = "heads.sock"
 
 _FIELDS = (
-    "command", "folder", "model", "effort", "session", "new", "roles")
+    "command", "folder", "runtime", "model", "effort", "session", "new",
+    "roles")
 _REQUIRED = ("command", "folder")
 _COMMANDS = ("hold", "release")
 _TEXT_FIELDS = ("model", "effort", "session")
-_HOLD_ONLY = ("model", "effort", "session", "new", "roles")
+_HOLD_ONLY = ("runtime", "model", "effort", "session", "new", "roles")
 
 
 class HeadsRefusal(StrEnum):
@@ -54,8 +55,13 @@ class HeadsRefusal(StrEnum):
     INVALID_FOLDER = "invalid-folder"
     #: The head is not on the list, or was released while the request waited.
     HEAD_NOT_LISTED = "head-not-listed"
-    #: A head not on the list was given without a model or without an effort.
-    MODEL_AND_EFFORT_REQUIRED = "model-and-effort-required"
+    #: A head not on the list was given without a runtime, a model or an
+    #: effort, or a listed head was given another runtime without a model or an
+    #: effort.
+    RUNTIME_MODEL_AND_EFFORT_REQUIRED = "runtime-model-and-effort-required"
+    #: A listed head was given another runtime with neither a session nor a new
+    #: one.
+    ANOTHER_RUNTIME_NEEDS_A_SESSION = "another-runtime-needs-a-session"
     #: The session is another head's.
     SESSION_ALREADY_LISTED = "session-already-listed"
     #: The team's record is faulty or cannot be written.
@@ -98,6 +104,7 @@ class HeadsRequest(NamedTuple):
 
     command: str
     folder: str
+    runtime: str | None
     model: str | None
     effort: str | None
     session: str | None
@@ -130,9 +137,10 @@ def _invalid(detail: str) -> HeadsRefused:
     return HeadsRefused(HeadsRefusal.INVALID_REQUEST, detail)
 
 
-def parse_heads_request(fields: object) -> HeadsRequest:
+def parse_heads_request(fields: object,
+                        runtimes: Collection[str]) -> HeadsRequest:
     """Read one request, refusing an invalid one by meaning with the key in the
-    detail.
+    detail.  ``runtimes`` are the names a given runtime may have.
 
     No value is converted. A folder is only asked to be a string here: whether
     it is a head's folder is for what answers the door.
@@ -151,6 +159,11 @@ def parse_heads_request(fields: object) -> HeadsRequest:
     folder = fields["folder"]
     if not isinstance(folder, str):
         raise _invalid("invalid field: folder")
+    # The type first: a list or an object cannot be looked up in every
+    # collection.
+    if "runtime" in fields and (not isinstance(fields["runtime"], str)
+                                or fields["runtime"] not in runtimes):
+        raise _invalid("invalid field: runtime")
     for key in _TEXT_FIELDS:
         if key in fields and (not isinstance(fields[key], str)
                               or not fields[key]):
@@ -173,6 +186,7 @@ def parse_heads_request(fields: object) -> HeadsRequest:
     return HeadsRequest(
         command=command,
         folder=folder,
+        runtime=fields.get("runtime"),
         model=fields.get("model"),
         effort=fields.get("effort"),
         session=fields.get("session"),
@@ -192,14 +206,15 @@ def _reply_line(command: str | None, answer: HeadsAnswer) -> bytes:
     return json.dumps(payload).encode("utf-8")
 
 
-def _decision(handler: HeadsHandlerProtocol,
+def _decision(handler: HeadsHandlerProtocol, runtimes: Collection[str],
               ) -> Callable[[bytes], Awaitable[bytes | None]]:
     """The heads' decision: one request line to its answer's line, or to none
     where the act was left unanswered."""
 
     async def decide(line: bytes) -> bytes | None:
         try:
-            request = parse_heads_request(json.loads(line.decode("utf-8")))
+            request = parse_heads_request(
+                json.loads(line.decode("utf-8")), runtimes)
         except (UnicodeDecodeError, ValueError, RecursionError, HeadsRefused):
             return _reply_line(
                 None, HeadsAnswer(HeadsRefusal.INVALID_REQUEST, None))
@@ -213,11 +228,13 @@ def _decision(handler: HeadsHandlerProtocol,
     return decide
 
 
-def serve_heads(directory: Path, handler: HeadsHandlerProtocol) -> LineDoor:
+def serve_heads(directory: Path, handler: HeadsHandlerProtocol,
+                runtimes: Collection[str]) -> LineDoor:
     """Bind the heads' socket in the state directory and return its door, under
-    the line door's rules for a name already taken."""
+    the line door's rules for a name already taken.  ``runtimes`` are the names
+    a request's runtime may have."""
     return bind_line_door(directory, HEADS_SOCKET_NAME, "heads",
-                          _decision(handler))
+                          _decision(handler, runtimes))
 
 
 def ask_heads(directory: Path,

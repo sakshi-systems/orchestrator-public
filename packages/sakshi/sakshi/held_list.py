@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import NoReturn
@@ -20,21 +20,26 @@ from foundation.whole_file import write_whole
 
 LIST_NAME = "heads.json"
 
-_ENTRY_KEYS = ("folder", "session", "model", "effort", "start_owed",
-               "since", "share")
+_ENTRY_KEYS = ("folder", "runtime", "session", "model", "effort",
+               "start_owed", "since", "share")
 _TEXT_KEYS = ("session", "model", "effort")
+#: The runtime of an entry with no ``runtime``: such an entry was written
+#: before the field was, and all of those are Claude's.
+_BEFORE_THE_FIELD = "claude"
 
 
 @dataclass(frozen=True)
 class HeldEntry:
-    """One listed head: its folder as written, the session Sakshi loads with
-    its model and effort, and whether a start is owed.
+    """One listed head: its folder as written, the runtime its session belongs
+    to, the session Sakshi loads with its model and effort, and whether a start
+    is owed.
 
     ``since`` is the time a snapshot has to be newer than, in seconds since
     1970.  ``share`` is the tenth of the window at the last notice, or
     ``None`` where the next notice is the first."""
 
     folder: str
+    runtime: str
     session: str
     model: str
     effort: str
@@ -77,9 +82,12 @@ def _finite_number(value: object) -> bool:
         return False
 
 
-def _entry(key: str, value: object, path: Path) -> HeldEntry:
+def _entry(key: str, value: object, path: Path,
+           runtimes: Collection[str]) -> HeldEntry:
     if not isinstance(value, dict):
         _fail(key, "must be an object", path)
+    # Under the value, so a ``runtime`` that is written is never replaced.
+    value = {"runtime": _BEFORE_THE_FIELD, **value}
     for name in value:
         if name not in _ENTRY_KEYS:
             _fail(f"{key}.{name}", "unknown key", path)
@@ -93,6 +101,11 @@ def _entry(key: str, value: object, path: Path) -> HeldEntry:
         identity_of_folder(folder)
     except FolderFormFault as e:
         _fail(f"{key}.folder", str(e), path)
+    runtime = value["runtime"]
+    # The type first: a list or an object cannot be looked up in every
+    # collection.
+    if not isinstance(runtime, str) or runtime not in runtimes:
+        _fail(f"{key}.runtime", f"must be one of: {', '.join(runtimes)}", path)
     for name in _TEXT_KEYS:
         if not isinstance(value[name], str) or not value[name]:
             _fail(f"{key}.{name}", "must be a non-empty string", path)
@@ -106,7 +119,8 @@ def _entry(key: str, value: object, path: Path) -> HeldEntry:
     return HeldEntry(**value)
 
 
-def _entries_of(data: object, path: Path) -> list[HeldEntry]:
+def _entries_of(data: object, path: Path,
+                runtimes: Collection[str]) -> list[HeldEntry]:
     """The entries of a parsed list, each in its form and no two with one
     folder or one session."""
     if not isinstance(data, dict):
@@ -124,7 +138,7 @@ def _entries_of(data: object, path: Path) -> list[HeldEntry]:
     sessions: dict[str, str] = {}
     for index, value in enumerate(heads):
         key = f"heads[{index}]"
-        entry = _entry(key, value, path)
+        entry = _entry(key, value, path, runtimes)
         if entry.folder in folders:
             _fail(f"{key}.folder",
                   f"names the same folder as '{folders[entry.folder]}'", path)
@@ -149,10 +163,11 @@ class HeldList:
         self._entries = {entry.folder: entry for entry in entries}
 
     @classmethod
-    def read(cls, path: Path) -> HeldList:
-        """Read the list from its file. A path where nothing exists is an empty
-        list and nothing is written; whatever stands there and cannot be read
-        as the list stops with a message naming the file."""
+    def read(cls, path: Path, runtimes: Collection[str]) -> HeldList:
+        """Read the list from its file, ``runtimes`` being the names an entry's
+        runtime may have. A path where nothing exists is an empty list and
+        nothing is written; whatever stands there and cannot be read as the
+        list stops with a message naming the file."""
         try:
             os.lstat(path)
         except FileNotFoundError:
@@ -169,7 +184,7 @@ class HeldList:
             raise SystemExit(f"The list of heads is not valid JSON: {path}\n{e}")
         except (ValueError, RecursionError) as e:
             raise SystemExit(f"Cannot read the list of heads {path}: {e}")
-        return cls(path, _entries_of(data, path))
+        return cls(path, _entries_of(data, path, runtimes))
 
     def entries(self) -> tuple[HeldEntry, ...]:
         """The entries in their order, as they stand at this call."""

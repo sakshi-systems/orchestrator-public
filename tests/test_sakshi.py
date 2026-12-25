@@ -2,7 +2,10 @@
 runs the reviews it accepts and stops, its commands `hold` and `release`
 reach the running process and `window` looks for it in the state directory
 given, `team` prints a repository's heads without it, and a malformed call
-of `hook` is refused with nothing on standard output. For a service a
+of `hook` is refused with nothing on standard output. With `--held`, `hook`
+prints the head's line without asking any process whether the session is held,
+and nothing where `SAKSHI_HEAD` names no head's folder. The root holds a head
+on `claude`, on `codex` and on `hermes`. For a service a
 refused start ends with 0 and is reported. `setup` refuses another system
 and root, and hands the machine in to the acts, which no test here calls.
 
@@ -33,6 +36,7 @@ import pytest
 from foundation import alert_send
 from foundation.locator import HeadIdentity, LocatorFault, read_address
 from sakshi import sakshi as sakshi_module
+from sakshi.adapter import CODEX
 from sakshi.agent_session import PAGE_BOUNDS
 from sakshi.heads_door import (
     HeadsAnswer,
@@ -49,6 +53,7 @@ from sakshi.sakshi import DoorFault, _run_for_a_service, _stay
 from sakshi.seeds import SeedFault
 
 from tests.held_fakes import ENTRY, FOLDER, FakeClock, FakeOpener
+from tests.test_adapter import lay
 from tests.test_review_run import FakeRuntime
 
 REPO = Path(__file__).resolve().parent.parent
@@ -726,7 +731,7 @@ class _RecordingHeads:
 
 @contextlib.asynccontextmanager
 async def _heads_door(directory: Path, handler: _RecordingHeads):
-    door = serve_heads(directory, handler)
+    door = serve_heads(directory, handler, ("claude", "codex", "hermes"))
     task = asyncio.ensure_future(door.serve())
     try:
         yield
@@ -801,22 +806,47 @@ def test_a_relative_folder_arrives_absolute_with_its_link_unresolved(
     assert [request.folder for request in requests] == [str(folder)]
 
 
-@pytest.mark.parametrize("flags, model, effort, session, new, roles", [
-    ([], None, None, None, False, None),
-    (["--model", "opus", "--effort", "high", "--session", "session-1"],
-     "opus", "high", "session-1", False, None),
-    (["--new"], None, None, None, True, None),
-    (["--role", "razor", "--role", "navigator"],
-     None, None, None, False, ("razor", "navigator")),
-])
+@pytest.mark.parametrize(
+    "flags, runtime, model, effort, session, new, roles", [
+        ([], None, None, None, None, False, None),
+        (["--runtime", "claude"],
+         "claude", None, None, None, False, None),
+        (["--runtime", "codex"],
+         "codex", None, None, None, False, None),
+        (["--runtime", "hermes"],
+         "hermes", None, None, None, False, None),
+        (["--model", "opus", "--effort", "high", "--session", "session-1"],
+         None, "opus", "high", "session-1", False, None),
+        (["--new"], None, None, None, None, True, None),
+        (["--role", "razor", "--role", "navigator"],
+         None, None, None, None, False, ("razor", "navigator")),
+    ])
 def test_a_hold_carries_the_flags_given_and_no_others(
-        flags, model, effort, session, new, roles) -> None:
+        flags, runtime, model, effort, session, new, roles) -> None:
     ended, requests = _asked(HeadsAnswer(None, "session-1"),
                              "hold", HEAD_FOLDER, *flags)
 
     assert ended.returncode == 0
     assert requests == [HeadsRequest(
-        "hold", HEAD_FOLDER, model, effort, session, new, roles)]
+        "hold", HEAD_FOLDER, runtime, model, effort, session, new, roles)]
+
+
+def test_the_root_holds_a_head_on_every_runtime(tmp_path) -> None:
+    folder = tmp_path / "codex-adapter"
+    folder.mkdir()
+    lay(folder, dict(CODEX.packages))
+
+    assert set(sakshi_module._HELD_RUNTIMES) == {"claude", "codex", "hermes"}
+    assert sakshi_module._HELD_RUNTIMES["hermes"](tmp_path).name == "hermes"
+    [command] = sakshi_module._HELD_RUNTIMES["codex"](tmp_path).command()
+    assert Path(command).is_relative_to(tmp_path)
+
+
+def test_an_unknown_runtime_is_a_usage_error() -> None:
+    ended = _command("hold", HEAD_FOLDER, "--runtime", "unknown",
+                     "--state-dir", str(_short("state")))
+
+    assert ended.returncode == 2
 
 
 def test_a_session_beside_new_is_a_usage_error() -> None:
@@ -860,7 +890,7 @@ def test_a_heads_door_that_fails_stops_sakshi_and_runs_the_stop(
 
     runtime = RecordingRuntime({})
     monkeypatch.setattr(sakshi_module, "serve_heads",
-                        lambda directory, handler: BoomDoor())
+                        lambda directory, handler, runtimes: BoomDoor())
     monkeypatch.setattr(sakshi_module, "ClaudeHeadRuntime",
                         lambda **kwargs: runtime)
     staying: dict = {}
@@ -899,7 +929,7 @@ def test_a_hold_in_flight_at_the_stop_is_answered_stopping(
             while not (state / "heads.sock").exists():
                 await asyncio.sleep(0.05)
         asking = asyncio.ensure_future(asyncio.to_thread(ask_heads, state, {
-            "command": "hold", "folder": folder,
+            "command": "hold", "folder": folder, "runtime": "claude",
             "model": "opus", "effort": "high"}))
         async with asyncio.timeout(TIMEOUT):
             while not opener.openings:
@@ -1169,6 +1199,47 @@ def test_a_malformed_hook_call_is_a_usage_error(args) -> None:
 
     assert ended.returncode == 2
     assert ended.stdout == b""
+
+
+HEAD_LINE = f"Your folder: {HEAD_FOLDER}. Your roles: none recorded.\n"
+
+
+@pytest.mark.parametrize("held, head, out, asks", [
+    (True, HEAD_FOLDER, HEAD_LINE, False),
+    (True, None, "", False),
+    (True, "/work/repo", "", False),
+    (False, HEAD_FOLDER, "", True),
+], ids=["held", "held-without-a-head", "held-in-no-head-s-folder",
+        "not-held"])
+def test_the_hook_asks_about_no_process_of_a_session_said_to_be_held(
+        monkeypatch, capfd, held, head, out, asks) -> None:
+    asked: list[int] = []
+
+    def read_process(pid, columns) -> None:
+        asked.append(pid)
+
+    monkeypatch.setattr(sakshi_module, "read_process", read_process)
+    if head is None:
+        monkeypatch.delenv("SAKSHI_HEAD", raising=False)
+    else:
+        monkeypatch.setenv("SAKSHI_HEAD", head)
+
+    status = sakshi_module._hook(
+        argparse.Namespace(moment="session-start", held=held))
+
+    assert status == 0
+    assert capfd.readouterr().out == out
+    assert bool(asked) is asks
+
+
+def test_the_held_flag_of_the_hook_command_prints_the_head_s_line(
+        monkeypatch) -> None:
+    monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
+
+    ended = _command("hook", "session-start", "--held")
+
+    assert ended.returncode == 0
+    assert ended.stdout.decode() == HEAD_LINE
 
 
 def test_whether_a_sakshi_lives_is_asked_of_her_lock() -> None:

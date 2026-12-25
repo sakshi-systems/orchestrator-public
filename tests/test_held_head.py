@@ -26,6 +26,7 @@ from sakshi.agent_session import (
     TurnFailed,
     TurnLost,
 )
+from sakshi.claude_runtime import ClaudeRuntime
 from sakshi.context_cycle import ContextCycle
 from sakshi.held_head import (
     ClosedBy,
@@ -68,7 +69,7 @@ from tests.held_fakes import (
 OTHER_FOLDER = "/work/repo/.ai-factory/architects/someone/02"
 IDLE_LOOK = PAGE_BOUNDS.idle_look
 
-NEW = HeldWish(None, None, None, True)
+NEW = HeldWish(None, None, None, None, True)
 
 
 def lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -136,7 +137,7 @@ def test_no_load_stands_beside_a_living_agent_after_a_release(tmp_path):
         await soon(head.release())
         assert first.closed
         opened = future()
-        wish = HeldWish("opus", "high", "session-1", False)
+        wish = HeldWish("claude", "opus", "high", "session-1", False)
         load = asyncio.create_task(head.load(wish, opened))
         await stand.clock.advance(LOAD_WAIT)
         await soon(load)
@@ -264,7 +265,7 @@ def test_the_wait_counts_from_the_call_where_the_wish_names_a_session(tmp_path):
         stand = Stand(tmp_path, ENTRY)
         head = stand.head()
         await stand.clock.advance(100)
-        wish = HeldWish(None, None, "session-2", False)
+        wish = HeldWish(None, None, None, "session-2", False)
         load = asyncio.create_task(head.load(wish))
         await stand.clock.advance(LOAD_WAIT - 1)
         assert stand.opener.openings == []
@@ -288,8 +289,8 @@ def test_a_new_session_waits_for_nothing(tmp_path):
 
 def test_heads_loaded_together_wait_side_by_side(tmp_path):
     async def main():
-        other = HeldEntry(OTHER_FOLDER, "session-2", "opus", "high", False,
-                          PUT, None)
+        other = HeldEntry(OTHER_FOLDER, "claude", "session-2", "opus", "high",
+                          False, PUT, None)
         stand = Stand(tmp_path, ENTRY, other)
         heads = [stand.head(FOLDER), stand.head(OTHER_FOLDER)]
         loads = [asyncio.create_task(head.load()) for head in heads]
@@ -313,7 +314,8 @@ def test_the_opening_carries_the_repository_and_what_the_entry_holds(tmp_path):
         assert opening.cwd == Path("/work/repo")
         assert (opening.model, opening.effort) == ("opus", "high")
         assert opening.session_id == "session-1"
-        assert opening.environment == agent_environment(PARENT, FOLDER)
+        assert opening.environment == agent_environment(
+            PARENT, FOLDER, ClaudeRuntime())
 
     asyncio.run(main())
 
@@ -543,7 +545,7 @@ def test_a_wish_that_differs_in_nothing_sends_only_the_start_still_owed(tmp_path
         assert stand.entry == OWING
         session.answers.clear()
         opened = future()
-        await soon(head.load(HeldWish("opus", "high", None, False), opened))
+        await soon(head.load(HeldWish(None, "opus", "high", None, False), opened))
         assert opened.result() == "session-1"
         assert len(stand.opener.openings) == 1
         assert not session.closed
@@ -564,7 +566,7 @@ def test_queued_wishes_are_each_laid_over_what_the_one_before_left(tmp_path):
         last = stand.opener.openings[-1]
         assert (last.session_id, last.model) == ("new-1", "sonnet")
         assert stand.entry == HeldEntry(
-            FOLDER, "new-1", "sonnet", "high", False, WALL, None)
+            FOLDER, "claude", "new-1", "sonnet", "high", False, WALL, None)
         assert stand.opener.violations == []
 
     asyncio.run(main())
@@ -577,7 +579,7 @@ def test_another_session_owes_a_start_and_a_changed_model_does_not(tmp_path):
         await stand.loaded(head)
         for wish, texts in (
             (SONNET, []),
-            (HeldWish(None, None, "session-2", False), [RENAME, START]),
+            (HeldWish(None, None, None, "session-2", False), [RENAME, START]),
             (NEW, [RENAME, START]),
         ):
             load = asyncio.create_task(head.load(wish))
@@ -694,7 +696,7 @@ def test_the_entry_is_written_once_after_the_opening(tmp_path):
         stand.opener.gate = asyncio.Event()
         stand.opener.prepare = lambda session: session.blocked.add(RENAME)
         opened = future()
-        wish = HeldWish("opus", "high", None, True)
+        wish = HeldWish("claude", "opus", "high", None, True)
         load = asyncio.create_task(head.load(wish, opened))
         await settle()
         assert stand.entry is None
@@ -703,7 +705,7 @@ def test_the_entry_is_written_once_after_the_opening(tmp_path):
         assert await soon(opened) == "new-1"
         assert stand.entries.writes == 1
         assert stand.entry == HeldEntry(
-            FOLDER, "new-1", "opus", "high", True, WALL, None)
+            FOLDER, "claude", "new-1", "opus", "high", True, WALL, None)
         stand.opener.sessions[0].release_turn()
         await soon(load)
 
@@ -715,7 +717,7 @@ def test_a_newly_listed_head_takes_its_since_at_the_write(tmp_path):
         stand = Stand(tmp_path)
         head = stand.head()
         stand.opener.gate = asyncio.Event()
-        wish = HeldWish("opus", "high", None, True)
+        wish = HeldWish("claude", "opus", "high", None, True)
         load = asyncio.create_task(head.load(wish))
         await settle()
         stand.wall.now = WALL + 60.0
@@ -728,7 +730,7 @@ def test_a_newly_listed_head_takes_its_since_at_the_write(tmp_path):
 
 
 @pytest.mark.parametrize("wish", [
-    HeldWish(None, None, "session-2", False),
+    HeldWish(None, None, None, "session-2", False),
     NEW,
 ])
 def test_another_session_begins_since_and_share_anew(tmp_path, wish):
@@ -746,7 +748,7 @@ def test_another_session_begins_since_and_share_anew(tmp_path, wish):
 
 @pytest.mark.parametrize("wish, model, effort", [
     (SONNET, "sonnet", "high"),
-    (HeldWish(None, "medium", None, False), "opus", "medium"),
+    (HeldWish(None, None, "medium", None, False), "opus", "medium"),
 ])
 def test_a_changed_model_or_effort_keeps_since_and_share(
         tmp_path, wish, model, effort):
@@ -926,6 +928,41 @@ def test_the_start_is_no_longer_owed_when_it_is_handed_over(tmp_path):
     asyncio.run(main())
 
 
+#: The head's line of a folder with no record on disk.
+UNRECORDED = f"Your folder: {FOLDER}. Your roles: none recorded."
+
+
+def test_a_runtime_that_names_no_session_is_handed_the_start_alone(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, replace(OWING, runtime="other"))
+        await stand.loaded(stand.head())
+        [start] = stand.opener.sessions[0].texts
+        assert start.endswith(UNRECORDED)
+        assert stand.entry == replace(ENTRY, runtime="other")
+
+    asyncio.run(main())
+
+
+def test_such_a_runtime_is_handed_the_start_alone_after_a_compaction(
+        tmp_path, capsys):
+    async def main():
+        stand = Stand(tmp_path, replace(ENTRY, runtime="other"))
+        head = stand.head()
+        session = await stand.loaded(head)
+        compacts_on(session, COMPACT)
+        assert head.compact()
+        await settle()
+        compaction, start = session.texts
+        assert compaction == COMPACT
+        assert start.endswith(UNRECORDED)
+        assert stand.entry.start_owed is False
+        await soon(head.stop())
+        assert stand.not_compacted == []
+
+    asyncio.run(main())
+    assert lines(capsys) == []
+
+
 def test_a_start_lost_with_an_agent_that_died_is_not_sent_again(
         tmp_path, capsys):
     async def main():
@@ -948,18 +985,34 @@ def test_a_start_lost_with_an_agent_that_died_is_not_sent_again(
     assert FOLDER in line
 
 
-def test_a_start_refused_for_the_quota_is_owed_again(tmp_path, capsys):
+@pytest.mark.parametrize("kind", ["quota", "transient", "other"])
+def test_a_start_that_failed_is_owed_and_goes_with_the_next_load(
+        tmp_path, capsys, kind):
     async def main():
         stand = Stand(tmp_path, OWING)
+        head = stand.head()
         stand.opener.prepare = lambda session: session.answers.update(
-            {START: TurnFailed("quota", "the provider's words")})
-        await stand.loaded(stand.head())
+            {START: TurnFailed(kind, "the provider's words")})
+        await stand.loaded(head)
+        session = stand.opener.sessions[0]
+        assert session.texts == [RENAME, START]
         assert stand.entry.start_owed is True
+
+        await stand.clock.advance(IDLE_LOOK)
+        assert session.texts == [RENAME, START]
+
+        stand.opener.prepare = None
+        change = asyncio.create_task(head.load(SONNET))
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(change)
+        assert stand.opener.sessions[1].texts == [RENAME, START]
+        assert stand.entry.start_owed is False
+        assert stand.opener.violations == []
 
     asyncio.run(main())
     [line] = lines(capsys)
     assert FOLDER in line
-    assert "quota" in line
+    assert kind in line
     assert "the provider's words" not in line
 
 
@@ -1084,7 +1137,8 @@ def test_a_standing_head_is_told_once_after_the_answer_and_before_the_start(
 
 @pytest.mark.parametrize("held, wish", [(True, SONNET), (False, NOTHING)],
                          ids=["a-changed-model", "a-head-not-held"])
-def test_a_load_that_opens_an_agent_says_nothing_of_it(tmp_path, held, wish):
+def test_a_load_that_opens_an_agent_tells_the_word_once_with_no_start_owed(
+        tmp_path, held, wish):
     async def main():
         stand = Stand(tmp_path, ENTRY)
         head = stand.head()
@@ -1094,7 +1148,7 @@ def test_a_load_that_opens_an_agent_says_nothing_of_it(tmp_path, held, wish):
         await stand.clock.advance(LOAD_WAIT)
         await soon(load)
         assert [session.texts for session in stand.opener.sessions] == (
-            [[], []] if held else [[]])
+            [[], [TOLD]] if held else [[TOLD]])
         assert stand.opener.violations == []
 
     asyncio.run(main())
@@ -2375,6 +2429,9 @@ def test_the_agent_s_environment_is_the_parent_s_made_the_head_s():
         "CLAUDE_CODE_MESSAGING_SOCKET": "socket",
         "CLAUDE_CODE_MESSAGING_TOKEN": "token",
         "CLAUDE_CODE_SESSION_ID": "parent-session",
+        "CODEX_THREAD_ID": "parent-thread",
+        "CODEX_SESSION_ID": "parent-session",
+        "CODEX_TOOL_CALL_ID": "parent-call",
         "SAKSHI_HEAD": "another-head",
         "DISABLE_AUTO_COMPACT": "0",
         "": "empty",
@@ -2384,7 +2441,7 @@ def test_the_agent_s_environment_is_the_parent_s_made_the_head_s():
         "A\nB": "newline",
         "-flag": "hyphen",
     }
-    assert agent_environment(parent, FOLDER) == {
+    assert agent_environment(parent, FOLDER, ClaudeRuntime()) == {
         "PATH": "/usr/bin",
         "HOME": "/home/someone",
         "SAKSHI_HEAD": FOLDER,

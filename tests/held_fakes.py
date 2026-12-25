@@ -23,8 +23,11 @@ from sakshi.agent_session import (
     TurnEnd,
     TurnLost,
 )
+from sakshi.claude_runtime import ClaudeRuntime
 from sakshi.held_head import ClosedBy, HeldHead, HeldWish
 from sakshi.held_list import HeldEntry, HeldList
+from sakshi.held_runtime import HeldRuntimeProtocol
+from sakshi.session_reader import SessionReader
 from sakshi.session_record import RecordEntry
 
 #: The bound of every wait, so a fault fails a test and never hangs it.
@@ -223,6 +226,31 @@ async def shown(head: HeldHead) -> list[RecordEntry]:
     return [await soon(reader.next()) for _ in range(reader.held)]
 
 
+class OtherRuntime:
+    """A second runtime of a held head, one that is not Claude's: it names no
+    session, and its start carries the head's line.  Satisfies
+    ``HeldRuntimeProtocol``."""
+
+    name = "other"
+    name_command = None
+
+    def role_start(self, line: str) -> str:
+        return f"$other-architect {line}"
+
+    def command(self) -> None:
+        return None
+
+    def environment(self, base: Mapping[str, str]) -> dict[str, str]:
+        return {**base, "OTHER_RUNTIME": "1"}
+
+    def reader(self) -> SessionReader:
+        return SessionReader()
+
+
+RUNTIMES = {
+    runtime.name: runtime for runtime in (ClaudeRuntime(), OtherRuntime())}
+
+
 class Opening(NamedTuple):
     cwd: Path
     model: str
@@ -230,6 +258,8 @@ class Opening(NamedTuple):
     session_id: str | None
     environment: dict[str, str]
     at: float
+    #: The name of the runtime it was opened with.
+    runtime: str
 
 
 class FakeOpener:
@@ -261,13 +291,14 @@ class FakeOpener:
     async def open(
             self, *, cwd: Path, model: str, effort: str,
             session_id: str | None, environment: Mapping[str, str],
+            runtime: HeldRuntimeProtocol,
             tell: Callable[[SessionEvent], None] | None = None,
             updates: SessionUpdatesProtocol | None = None,
     ) -> FakeSession:
         head = environment["SAKSHI_HEAD"]
         self.openings.append(Opening(
             cwd, model, effort, session_id, dict(environment),
-            self._clock.now))
+            self._clock.now, runtime.name))
         for alive in self.sessions:
             if not alive.closed and (alive.session_id == session_id
                                      or alive.head == head):
@@ -355,11 +386,13 @@ START = "/agent-architect"
 PUT = 1_700_000_000.0
 WALL = 1_800_000_000.0
 
-ENTRY = HeldEntry(FOLDER, "session-1", "opus", "high", False, PUT, None)
-OWING = HeldEntry(FOLDER, "session-1", "opus", "high", True, PUT, None)
+ENTRY = HeldEntry(
+    FOLDER, "claude", "session-1", "opus", "high", False, PUT, None)
+OWING = HeldEntry(
+    FOLDER, "claude", "session-1", "opus", "high", True, PUT, None)
 
-NOTHING = HeldWish(None, None, None, False)
-SONNET = HeldWish("sonnet", None, None, False)
+NOTHING = HeldWish(None, None, None, None, False)
+SONNET = HeldWish(None, "sonnet", None, None, False)
 
 LOAD_WAIT = PAGE_BOUNDS.load_wait
 TURN = PAGE_BOUNDS.turn
@@ -383,7 +416,8 @@ class Stand:
 
     def head(self, folder: str = FOLDER) -> HeldHead:
         return HeldHead(
-            folder, opener=self.opener, entries=self.entries,
+            folder, opener=self.opener, runtimes=RUNTIMES,
+            entries=self.entries,
             bounds=PAGE_BOUNDS, report=self.report,
             report_not_compacted=self.not_compacted.append, clock=self.clock,
             wall_clock=self.wall, sleep=self.clock.sleep,

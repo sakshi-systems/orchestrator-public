@@ -1,8 +1,8 @@
 # Sakshi
 
-> The always-running process that holds your long-lived Claude sessions and shows them in Zed.
+> The always-running process that holds your long-lived Claude, Codex and Hermes sessions and shows them in Zed.
 
-Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived Claude session with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. She is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
+Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived session of Claude Code, Codex or Hermes Agent with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. She is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
 
 ## What she needs
 
@@ -10,6 +10,8 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 - Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and git
 - Node 22 or newer, with npm
 - Claude Code, installed and logged in for the same user
+- Codex, installed and logged in for the same user, where you want heads on it
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in for the same user, where you want heads on it; `hermes acp --check` says whether the extra is there, and `hermes pm install --extra acp` adds it
 - [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer, since the older ones do not take the folder and the roles a head is told at its start
 - Zed, for the window
 
@@ -33,11 +35,12 @@ Open a new terminal and call this once, as yourself and without `sudo`, which it
 sakshi setup
 ```
 
-It lays three things, in this order, and says of each whether it `stood`, was `laid` or was `corrected`. A second call puts right what differs.
+It lays these things, in this order, and says of each whether it `stood`, was `laid` or was `corrected`. A second call puts right what differs.
 
-1. **The adapter,** `claude-agent-acp`, through which she starts Claude, at the version this release names. npm installs it into `~/.local/state/sakshi/adapter/`, and the first install can take some minutes.
-2. **The head's line,** one `SessionStart` hook in `~/.claude/settings.json`. It tells a head its folder and its roles, and says nothing in any other session. Your other settings in that file stay as they are, and a file that cannot be read as settings is refused and left.
-3. **The service,** `~/Library/LaunchAgents/sakshi-systems.sakshi.plist`, which starts her when you log in and again after a fault.
+1. **The adapters,** at the versions this release names: `claude-agent-acp`, through which she starts Claude, in `~/.local/state/sakshi/adapter/`, and where `codex` is on your `PATH`, `codex-acp`, through which she starts Codex, in `~/.local/state/sakshi/codex-adapter/`. npm installs them, each with a harness of its own of some 400 MB, and the first install can take some minutes. If you install Codex later, call the set-up again.
+2. **The heads' Hermes profile,** `sakshi-heads`, where `hermes` is on your `PATH`: a copy of your own profile with Hermes's own compaction and memory switched off in it, since Sakshi compacts a head herself, after its snapshot. Your own profile stays as it is. A key, a model or a skill you add to yours later, the family's skills among them, you add to this one too, by `hermes -p sakshi-heads`. After any change in it call `sakshi setup` again: Hermes's own `hermes setup` can switch the compaction back on. If you install Hermes later, call the set-up again.
+3. **The head's line,** one `SessionStart` hook in `~/.claude/settings.json`. It tells a Claude head its folder and its roles, and says nothing in any other session. A Codex head hears them without a line in your settings: nothing is written into `~/.codex`. A Hermes head hears them from Sakshi. Your other settings in that file stay as they are, and a file that cannot be read as settings is refused and left.
+4. **The service,** `~/Library/LaunchAgents/sakshi-systems.sakshi.plist`, which starts her when you log in and again after a fault.
 
 Where no Sakshi runs, the set-up starts her. Node and npm are never installed for you: where one is missing, the set-up names it and lays nothing.
 
@@ -46,22 +49,25 @@ Where no Sakshi runs, the set-up starts her. Node and npm are never installed fo
 ## A first head
 
 ```bash
-sakshi hold <repository>/.ai-factory/architects/<owner>/<NN> --model <model> --effort <effort> --role <role>
+sakshi hold <repository>/.ai-factory/architects/<owner>/<NN> --runtime <runtime> --model <model> --effort <effort> --role <role>
 ```
 
 - `<repository>` is the directory of the repository the head works in. It has to exist.
 - `<owner>` is your own name in the family's form, the one your named roadmap and your run settings go by.
 - `<NN>` is the head's number, in digits alone, `01` for the first. It is taken as you write it: `7` and `07` are two heads.
-- `<model>` and `<effort>` are as Claude Code takes them, the effort one of `low`, `medium`, `high`, `xhigh` and `max`. Both are required for a new head.
+- `<runtime>` is `claude`, `codex` or `hermes`. It is required for a new head.
+- `<model>` and `<effort>` are as that runtime takes them, Claude's effort one of `low`, `medium`, `high`, `xhigh` and `max`, and Hermes's model written `<provider>:<model>`. Both are required for a new head.
 - `<role>` is the part the head plays, `builder`, `razor`, `navigator` or `architect`; repeat `--role` for a head with two. A head held without it is told that none is recorded and works with no role, also where its own memory names one.
 
 `<owner>` is made from the part of `git config user.email`, as that repository has it, before the `@`: in lower case, with every run of characters other than the letters a to z and digits made one hyphen, and none left at either end. So `Jane.Doe` gives `jane-doe`. Where that yields nothing, it is made from `git config user.name` in the same way. `sakshi hold` takes any name here and does not check it, so under another name the head lies apart from your roadmap and your run settings.
 
 The folder is the head's memory, and the head founds it where it is not there. The command answers when the session is open and prints the session's id. Sakshi then names the session and starts the head.
 
-**A held head asks no permission.** Every session Sakshi holds runs in Claude's `bypassPermissions` mode, also one that lived under another mode before. Hold only a head you would let work that way.
+**A held head asks no permission.** Every session Sakshi holds runs in the mode that asks nothing, Claude's `bypassPermissions`, Codex's full access, and Hermes with every request of its granted, also one that lived under another mode before. Hold only a head you would let work that way.
 
-**A session that lives already** is taken in with its history by adding `--session <id>`, where it is a session of that repository. The id is the name of its `.jsonl` file under `~/.claude/projects/`. First close a chat of that session that is open anywhere else, in Zed or in a terminal: two processes on one session would write one transcript. Close it and do not delete it, since that may delete the transcript.
+**A session that lives already** is taken in with its history by adding `--session <id>`, where it is a session of that repository. The id of a Claude session is the name of its `.jsonl` file under `~/.claude/projects/`; Codex shows a session's id by `/status`, and a Hermes session has to lie in the profile `sakshi-heads`, whose sessions `hermes -p sakshi-heads sessions list` shows. First close a chat of that session that is open anywhere else, in Zed or in a terminal: two processes on one session would write one transcript. Close it and do not delete it, since that may delete the transcript.
+
+**Another runtime for a head you have** is another session: add `--runtime`, `--model` and `--effort`, and `--new`, or `--session <id>` for a session of that runtime. The head finds its memory in its folder.
 
 ## The window
 
@@ -92,7 +98,7 @@ Then import Sakshi's threads from Zed's history, once. Each head is a row there,
    uv tool install --force "git+https://github.com/sakshi-systems/orchestrator-public@sakshi-vX.Y.Z#subdirectory=packages/sakshi"
    ```
 
-2. Call `sakshi setup`, which brings the adapter to the version of the new release.
+2. Call `sakshi setup`, which brings the adapters to the versions of the new release.
 3. Call `sakshi setup --restart`, since a living Sakshi runs the old code until then.
 
 Call it in a terminal, since in a head she holds it is refused. A turn still running after 30 seconds is cut, so pick the moment. The heads come back by themselves with their history. A chat that was open in Zed meanwhile says that Sakshi has closed the window, and its "Retry" opens the head again once she runs. Where the restart was broken off, call it again.
@@ -127,11 +133,11 @@ sakshi setup --remove
 uv tool uninstall sakshi
 ```
 
-Keep this order, since the second command takes away the one that does the first. Type the first in a terminal: in a head she holds it is refused. It takes away the service, which ends her, then the head's line and the adapter. Where a Sakshi started by hand is still running, it says so and leaves the last two: end her where she was started, and call it again.
+Keep this order, since the second command takes away the one that does the first. Type the first in a terminal: in a head she holds it is refused. It takes away the service, which ends her, then the head's line and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest: end her where she was started, and call it again.
 
 What stays:
 
 - the list of the heads, the settings, the records and the log, in `~/.local/state/sakshi/`
 - each head's folder, in its repository
-- the sessions, in `~/.claude/projects/`
+- the sessions, in `~/.claude/projects/`, `~/.codex/sessions/` and the Hermes profile `sakshi-heads`
 - the entry in Zed's settings, which is yours to take out

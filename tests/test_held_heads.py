@@ -6,9 +6,9 @@ heads side by side.
 A ``hold`` and a ``release`` are answered by their outcome: the first refusal
 that applies, the session a ``hold`` was given held for its folder until its
 load has ended, what a command gives laid over the head's entry, the roles a
-``hold`` was given recorded before its load begins and told to a standing head
-where they differ, and a failure that is no refusal told once and left
-unanswered.
+``hold`` was given recorded before its load begins and told by a turn, to a
+standing head where they differ and to a loaded one where no start is owed, and
+a failure that is no refusal told once and left unanswered.
 
 A head's word that it is ready to compact reaches its cycle: the head is
 compacted and started again, or told what is missing in one turn.  A head whose
@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 
 import pytest
+from foundation.locator import identity_of_folder
 
 from sakshi.agent_session import (
     PAGE_BOUNDS,
@@ -44,8 +45,13 @@ from sakshi.heads_door import (
 )
 from sakshi.held_head import ClosedBy, GateClosed
 from sakshi.held_heads import HeldHeads
-from sakshi.held_list import HeldEntry
-from sakshi.team_record import RECORD_NAME, TeamRecordFault, read_roles
+from sakshi.held_list import HeldEntry, HeldList
+from sakshi.team_record import (
+    RECORD_NAME,
+    TeamRecordFault,
+    read_roles,
+    write_roles,
+)
 from sakshi.window import HeadRefusal, HeadRefused
 from tests.held_fakes import (
     COMPACT,
@@ -56,6 +62,7 @@ from tests.held_fakes import (
     PUT,
     RENAME,
     RETRY,
+    RUNTIMES,
     START,
     TURN,
     WALL,
@@ -71,15 +78,16 @@ SECOND_FOLDER = "/work/repo/.ai-factory/architects/someone/02"
 THIRD_FOLDER = "/work/repo/.ai-factory/architects/someone/03"
 UNLISTED_FOLDER = "/work/repo/.ai-factory/architects/someone/09"
 
-SECOND = HeldEntry(SECOND_FOLDER, "session-2", "opus", "high", False, PUT,
-                   None)
-THIRD = HeldEntry(THIRD_FOLDER, "session-3", "sonnet", "medium", False, PUT,
-                  None)
+SECOND = HeldEntry(SECOND_FOLDER, "claude", "session-2", "opus", "high",
+                   False, PUT, None)
+THIRD = HeldEntry(THIRD_FOLDER, "claude", "session-3", "sonnet", "medium",
+                  False, PUT, None)
 
 
 def heads_of(stand: Stand) -> HeldHeads:
     return HeldHeads(
-        opener=stand.opener, entries=stand.entries, bounds=PAGE_BOUNDS,
+        opener=stand.opener, runtimes=RUNTIMES, entries=stand.entries,
+        bounds=PAGE_BOUNDS,
         report=stand.report, report_not_compacted=stand.not_compacted.append,
         clock=stand.clock, wall_clock=stand.wall, sleep=stand.clock.sleep,
         parent_environment=PARENT)
@@ -268,18 +276,21 @@ def folder_in(tmp_path: Path, number: str = "01") -> str:
 
 def hold_of(folder: str, model: str | None = None, effort: str | None = None,
             session: str | None = None, new: bool = False,
-            roles: tuple[str, ...] | None = None) -> HeadsRequest:
-    return HeadsRequest("hold", folder, model, effort, session, new, roles)
+            roles: tuple[str, ...] | None = None, *,
+            runtime: str | None = None) -> HeadsRequest:
+    return HeadsRequest(
+        "hold", folder, runtime, model, effort, session, new, roles)
 
 
 def release_of(folder: str) -> HeadsRequest:
-    return HeadsRequest("release", folder, None, None, None, False)
+    return HeadsRequest("release", folder, None, None, None, None, False)
 
 
 def entry_of(folder: str, session: str = "session-1", model: str = "opus",
              effort: str = "high", owed: bool = False,
-             since: float = PUT) -> HeldEntry:
-    return HeldEntry(folder, session, model, effort, owed, since, None)
+             since: float = PUT, runtime: str = "claude") -> HeldEntry:
+    return HeldEntry(
+        folder, runtime, session, model, effort, owed, since, None)
 
 
 def accepted(session: str | None = None) -> HeadsAnswer:
@@ -326,12 +337,16 @@ def test_the_first_refusal_that_applies_answers(tmp_path: Path):
                 HeadsRefusal.HEAD_NOT_LISTED)
         for request in (
                 hold_of(folder, session="session-2"),
-                hold_of(folder, "opus", session="session-2"),
-                hold_of(folder, effort="high", session="session-2")):
+                hold_of(folder, "opus", "high", "session-2"),
+                hold_of(folder, effort="high", session="session-2",
+                        runtime="claude"),
+                hold_of(folder, "opus", session="session-2",
+                        runtime="claude")):
             assert await soon(heads.hold(request)) == refused(
-                HeadsRefusal.MODEL_AND_EFFORT_REQUIRED)
-        assert await soon(heads.hold(
-            hold_of(folder, "opus", "high", "session-2"))) == refused(
+                HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED)
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", "session-2",
+            runtime="claude"))) == refused(
                 HeadsRefusal.SESSION_ALREADY_LISTED)
 
         heads.close_to_new()
@@ -359,7 +374,7 @@ def test_a_new_head_is_answered_before_its_name_and_start(tmp_path: Path):
         stand.opener.prepare = lambda session: session.blocked.add(RENAME)
 
         command = asyncio.create_task(
-            heads.hold(hold_of(folder, "opus", "high")))
+            heads.hold(hold_of(folder, "opus", "high", runtime="claude")))
         await settle()
         assert [o.session_id for o in stand.opener.openings] == [None]
         assert stand.entries.writes == 0
@@ -390,8 +405,9 @@ def test_two_holds_of_one_new_head_run_one_after_the_other(tmp_path: Path):
         gate = asyncio.Event()
         stand.opener.gate = gate
 
-        commands = [asyncio.create_task(
-            heads.hold(hold_of(folder, "opus", "high"))) for _ in range(2)]
+        request = hold_of(folder, "opus", "high", runtime="claude")
+        commands = [asyncio.create_task(heads.hold(request))
+                    for _ in range(2)]
         await settle()
         assert len(stand.opener.openings) == 1
 
@@ -416,10 +432,11 @@ def test_a_session_under_way_is_its_folders(tmp_path: Path, cancelled: bool):
         gate = asyncio.Event()
         stand.opener.gate = gate
         stand.opener.failures = [HoldReason.LOAD_REFUSED]
-        given = hold_of(other, "opus", "high", "session-1")
+        given = hold_of(
+            other, "opus", "high", "session-1", runtime="claude")
 
-        first = asyncio.create_task(
-            heads.hold(hold_of(folder, "opus", "high", "session-1")))
+        first = asyncio.create_task(heads.hold(hold_of(
+            folder, "opus", "high", "session-1", runtime="claude")))
         await settle()
         if cancelled:
             first.cancel()
@@ -455,7 +472,8 @@ def test_a_released_heads_session_is_taken_until_its_agent_ends(
         heads = heads_of(stand)
         session = await first_loaded(stand, heads)
         session.close_failures = 1
-        given = hold_of(other, "opus", "high", "session-1")
+        given = hold_of(
+            other, "opus", "high", "session-1", runtime="claude")
 
         released = asyncio.create_task(heads.release(release_of(folder)))
         await settle()
@@ -504,9 +522,11 @@ def test_a_given_value_is_laid_over_the_entry(
 
 @pytest.mark.parametrize("given", [
     {},
+    {"runtime": "claude"},
     {"session": "session-1"},
     {"model": "opus", "effort": "high", "session": "session-1"},
-], ids=["nothing", "its-own-session", "every-value-as-listed"])
+], ids=["nothing", "its-own-runtime", "its-own-session",
+        "every-value-as-listed"])
 def test_a_held_head_given_nothing_that_differs_opens_nothing(
         tmp_path: Path, given: dict[str, str]):
     async def main():
@@ -600,6 +620,108 @@ def test_a_changed_model_cuts_a_turn_past_the_bound_and_loads_once(
         await stand.clock.advance(PAGE_BOUNDS.idle_look + LOAD_WAIT)
         assert len(stand.opener.openings) == 2
         assert stand.opener.violations == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("given, refusal", [
+    ({}, HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED),
+    ({"effort": "high", "new": True},
+     HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED),
+    ({"model": "opus", "session": "session-7"},
+     HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED),
+    ({"model": "opus", "effort": "high"},
+     HeadsRefusal.ANOTHER_RUNTIME_NEEDS_A_SESSION),
+], ids=["nothing", "no-model", "no-effort", "no-session"])
+def test_another_runtime_without_what_it_wants_changes_nothing(
+        tmp_path: Path, given: dict[str, object], refusal: HeadsRefusal):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+
+        assert await soon(heads.hold(
+            hold_of(folder, runtime="other", **given))) == refused(refusal)
+
+        assert len(stand.opener.openings) == 1
+        assert stand.entries.writes == 0
+        assert session.closes == 0
+        assert heads.head(folder).held
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_takes_another_runtime_and_keeps_it_over_a_restart(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand)
+        old = await first_loaded(stand, heads)
+        closed_at_opening: list[bool] = []
+        stand.opener.prepare = lambda session: closed_at_opening.append(
+            old.closed)
+
+        command = asyncio.create_task(heads.hold(hold_of(
+            folder, "opus", "high", new=True, runtime="other")))
+        await stand.clock.advance(LOAD_WAIT)
+
+        assert await soon(command) == accepted("new-1")
+        await settle()
+        assert closed_at_opening == [True]
+        opening = stand.opener.openings[-1]
+        assert (opening.runtime, opening.session_id) == ("other", None)
+        assert stand.opener.sessions[-1].texts == [
+            f"$other-architect Your folder: {folder}. "
+            "Your roles: none recorded."]
+        kept = entry_of(folder, "new-1", since=WALL, runtime="other")
+        assert stand.entries.get(folder) == kept
+        await soon(heads.stop())
+
+        stand.entries = HeldList.read(tmp_path / "heads.json", RUNTIMES.keys())
+        restarted = heads_of(stand)
+        await first_loaded(stand, restarted)
+
+        opening = stand.opener.openings[-1]
+        assert (opening.runtime, opening.session_id) == ("other", "new-1")
+        assert stand.entries.get(folder) == kept
+        assert stand.opener.violations == []
+        await soon(restarted.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hold_is_judged_again_where_the_runtime_changed_while_it_waited(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand)
+        await first_loaded(stand, heads)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+
+        first = asyncio.create_task(heads.hold(hold_of(
+            folder, "opus", "high", new=True, runtime="other")))
+        await settle()
+        # Admitted while the entry still names the runtime it gives.
+        second = asyncio.create_task(
+            heads.hold(hold_of(folder, runtime="claude")))
+        await settle()
+        assert not second.done()
+
+        gate.set()
+        assert await soon(first) == accepted("new-1")
+        assert await soon(second) == refused(
+            HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED)
+
+        assert stand.entries.get(folder).runtime == "other"
+        assert heads.head(folder).held
+        assert stand.opener.sessions[-1].closes == 0
+        assert len(stand.opener.openings) == 2
         await soon(heads.stop())
 
     asyncio.run(main())
@@ -720,7 +842,7 @@ def test_a_failed_write_is_told_once_and_not_answered(
         stand.opener.gate = gate
 
         command = asyncio.create_task(
-            heads.hold(hold_of(folder, "opus", "high")))
+            heads.hold(hold_of(folder, "opus", "high", runtime="claude")))
         await settle()
         if cancelled:
             command.cancel()
@@ -748,7 +870,7 @@ def test_a_hold_cut_by_a_stop_answers_stopping(tmp_path: Path):
         heads = heads_of(stand)
         stand.opener.gate = asyncio.Event()
         command = asyncio.create_task(
-            heads.hold(hold_of(folder, "opus", "high")))
+            heads.hold(hold_of(folder, "opus", "high", runtime="claude")))
         await settle()
 
         await soon(heads.stop())
@@ -831,7 +953,7 @@ def test_an_agent_that_cannot_be_ended_refuses_release_and_hold(
         assert stand.entries.get(folder) is None
 
         assert await soon(heads.hold(
-            hold_of(folder, "opus", "high"))) == refused(
+            hold_of(folder, "opus", "high", runtime="claude"))) == refused(
                 HeadsRefusal.AGENT_NOT_ENDED)
         assert len(stand.opener.openings) == 1
         await stopped(stand, heads, TURN)
@@ -882,7 +1004,7 @@ def test_a_hold_that_waits_while_its_head_is_released_is_refused(
         assert await soon(command) == refused(HeadsRefusal.HEAD_NOT_LISTED)
         # One called while the release is still ending is refused alike.
         assert await soon(heads.hold(
-            hold_of(folder, "opus", "high"))) == refused(
+            hold_of(folder, "opus", "high", runtime="claude"))) == refused(
                 HeadsRefusal.HEAD_NOT_LISTED)
 
         session.release_turn()
@@ -904,8 +1026,8 @@ def test_a_hold_after_a_release_is_opened_by_the_same_head(tmp_path: Path):
         head = heads.head(folder)
         assert await soon(heads.release(release_of(folder))) == accepted()
 
-        command = asyncio.create_task(
-            heads.hold(hold_of(folder, "opus", "high", "session-1")))
+        command = asyncio.create_task(heads.hold(hold_of(
+            folder, "opus", "high", "session-1", runtime="claude")))
         await stand.clock.advance(LOAD_WAIT)
 
         assert await soon(command) == accepted("session-1")
@@ -939,8 +1061,9 @@ def test_the_roles_stand_when_the_opening_begins(tmp_path: Path):
         stand.opener.open = reading
         assert not owner.exists()
 
-        assert await soon(heads.hold(
-            hold_of(folder, "opus", "high", roles=ROLES))) == accepted("new-1")
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", roles=ROLES,
+            runtime="claude"))) == accepted("new-1")
 
         assert read_at_opening == [{"01": ROLES}]
         await soon(heads.stop())
@@ -955,9 +1078,9 @@ def test_a_failed_load_leaves_the_roles_recorded(tmp_path: Path):
         stand.opener.failures = [HoldReason.LOAD_REFUSED]
         heads = heads_of(stand)
 
-        assert await soon(heads.hold(
-            hold_of(folder, "opus", "high", roles=ROLES))) == refused(
-                HeadsRefusal.LOAD_REFUSED)
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", roles=ROLES,
+            runtime="claude"))) == refused(HeadsRefusal.LOAD_REFUSED)
 
         assert stand.entries.get(folder) is None
         assert read_roles(Path(folder).parent) == {"01": ROLES}
@@ -990,6 +1113,99 @@ def test_a_standing_head_is_told_other_roles_and_not_the_same_ones(
     asyncio.run(main())
 
 
+@pytest.mark.parametrize("runtime", ["claude", "other"])
+def test_a_load_that_owes_no_start_tells_the_new_roles_once(
+        tmp_path: Path, runtime: str):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder, runtime=runtime))
+        heads = heads_of(stand)
+        await first_loaded(stand, heads)
+
+        command = asyncio.create_task(heads.hold(
+            hold_of(folder, "sonnet", roles=ROLES)))
+        await stand.clock.advance(LOAD_WAIT)
+
+        assert await soon(command) == accepted("session-1")
+        await settle()
+        assert len(stand.opener.openings) == 2
+        assert stand.opener.sessions[-1].texts == [
+            f"[sakshi]\nYour folder: {folder}. Your roles: razor, navigator."]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_new_sessions_start_brings_the_roles_and_nothing_beside_it(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder, runtime="other"))
+        heads = heads_of(stand)
+        await first_loaded(stand, heads)
+
+        assert await soon(heads.hold(hold_of(
+            folder, new=True, roles=ROLES))) == accepted("new-1")
+        await settle()
+
+        [start] = stand.opener.sessions[-1].texts
+        assert start.endswith(
+            f"Your folder: {folder}. Your roles: razor, navigator.")
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_roles_recorded_by_a_refused_hold_are_told_by_the_same_one_again(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder, runtime="other"))
+        heads = heads_of(stand)
+        await first_loaded(stand, heads)
+        stand.opener.failures = [HoldReason.LOAD_REFUSED]
+        request = hold_of(folder, "sonnet", roles=ROLES)
+
+        first = asyncio.create_task(heads.hold(request))
+        await stand.clock.advance(LOAD_WAIT)
+        assert await soon(first) == refused(HeadsRefusal.LOAD_REFUSED)
+
+        second = asyncio.create_task(heads.hold(request))
+        await stand.clock.advance(LOAD_WAIT)
+        assert await soon(second) == accepted("session-1")
+        await settle()
+
+        assert stand.opener.sessions[-1].texts == [
+            f"[sakshi]\nYour folder: {folder}. Your roles: razor, navigator."]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_the_start_says_the_record_as_it_stands_when_it_is_sent(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder, owed=True, runtime="other"))
+        heads = heads_of(stand)
+        write_roles(identity_of_folder(folder), ("razor",))
+        stand.opener.gate = asyncio.Event()
+        heads.start()
+        await stand.clock.advance(LOAD_WAIT)
+        assert len(stand.opener.openings) == 1
+
+        write_roles(identity_of_folder(folder), ROLES)
+        stand.opener.gate.set()
+        await settle()
+
+        [start] = stand.opener.sessions[-1].texts
+        assert start.endswith(
+            f"Your folder: {folder}. Your roles: razor, navigator.")
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
 def test_a_request_refused_for_another_reason_records_no_role(tmp_path: Path):
     async def main():
         folder = folder_in(tmp_path)
@@ -999,17 +1215,19 @@ def test_a_request_refused_for_another_reason_records_no_role(tmp_path: Path):
         heads = heads_of(stand)
 
         for request, refusal in (
-                (hold_of(nowhere, "opus", "high", roles=ROLES),
+                (hold_of(nowhere, "opus", "high", roles=ROLES,
+                         runtime="claude"),
                  HeadsRefusal.INVALID_FOLDER),
                 (hold_of(folder, roles=ROLES),
-                 HeadsRefusal.MODEL_AND_EFFORT_REQUIRED),
-                (hold_of(folder, "opus", "high", "session-2", roles=ROLES),
+                 HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED),
+                (hold_of(folder, "opus", "high", "session-2", roles=ROLES,
+                         runtime="claude"),
                  HeadsRefusal.SESSION_ALREADY_LISTED)):
             assert await soon(heads.hold(request)) == refused(refusal)
         heads.close_to_new()
-        assert await soon(heads.hold(
-            hold_of(folder, "opus", "high", roles=ROLES))) == refused(
-                HeadsRefusal.STOPPING)
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", roles=ROLES,
+            runtime="claude"))) == refused(HeadsRefusal.STOPPING)
 
         assert not (Path(folder).parent / RECORD_NAME).exists()
         assert not (tmp_path / "gone").exists()

@@ -65,8 +65,8 @@ def folder_of(tmp_path: Path) -> Path:
 def cycle_of(tmp_path: Path, folder: Path, head: Head,
              share: float | None = None) -> ContextCycle:
     """The cycle of a listed head of the folder."""
-    entry = HeldEntry(str(folder), "session-1", "opus", "high", False, PUT,
-                      share)
+    entry = HeldEntry(str(folder), "claude", "session-1", "opus", "high", False,
+                      PUT, share)
     entries = HeldList(tmp_path / "heads.json", [entry])
     head.entries, head.folder = entries, str(folder)
     return ContextCycle(str(folder), head=head, entries=entries)

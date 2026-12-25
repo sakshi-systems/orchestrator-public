@@ -287,3 +287,22 @@ def test_no_refusal_names_a_value_the_file_holds(tmp_path, build,
     for needle in needles:
         assert needle in message
     assert SENTINEL not in message
+
+
+@pytest.mark.parametrize("name", [
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_TOOL_CALL_ID",
+])
+def test_the_parent_session_s_names_are_refused_in_the_environment(
+        tmp_path, name) -> None:
+    data = _settings()
+    data["environment"] = [name]
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(_settings_file(tmp_path, data))
+    message = str(raised.value)
+    assert "'environment'" in message
+    assert "parent session's messaging or identity" in message

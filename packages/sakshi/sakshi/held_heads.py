@@ -11,8 +11,10 @@ A request is refused or admitted with no await between the two, so what one
 admission takes the next one sees: a session a ``hold`` was given is its
 folder's from the admission until that ``hold``'s load has ended, whether or
 not its command still waits. The roles a ``hold`` was given are written to the
-team's record within that same stretch, before its load begins, and where they
-differ from what was recorded the load is handed the head's sentence to say.
+team's record within that same stretch, before its load begins, and the load is
+handed the head's sentence: an agent that stays is told it only where the roles
+differ from what was recorded, and a session the load opens is told it where no
+start is owed.
 
 Nothing of the client library, of Sakshi's root, of the alerts or of an engine
 is imported.
@@ -27,9 +29,9 @@ from collections.abc import Awaitable, Callable, Mapping
 
 from foundation.locator import FolderFormFault, identity_of_folder
 
+from .agent_opener import AgentOpenerProtocol
 from .agent_session import (
     AgentFailure,
-    AgentOpenerProtocol,
     HeldBounds,
     HoldReason,
     TurnEnd,
@@ -43,8 +45,18 @@ from .heads_door import (
     HeadsRequest,
     HeadsUnanswered,
 )
-from .held_head import ClosedBy, GateClosed, HeldHead, HeldWish, NotHeld
+from .held_head import (
+    ClosedBy,
+    GateClosed,
+    HeldHead,
+    HeldWish,
+    NotHeld,
+    WishLacks,
+    WishRefused,
+    lacking,
+)
 from .held_list import HeldList
+from .held_runtime import HeldRuntimeProtocol
 from .session_record import RecordReader
 from .team_record import (
     TeamRecordFault,
@@ -53,6 +65,20 @@ from .team_record import (
     write_roles,
 )
 from .window import HeadRefusal, HeadRefused, WindowHead
+
+
+#: The refusal of each thing a wish can lack.
+_LACKING = {
+    WishLacks.RUNTIME_MODEL_AND_EFFORT:
+        HeadsRefusal.RUNTIME_MODEL_AND_EFFORT_REQUIRED,
+    WishLacks.SESSION: HeadsRefusal.ANOTHER_RUNTIME_NEEDS_A_SESSION,
+}
+
+
+def _wish_of(request: HeadsRequest) -> HeldWish:
+    """What a ``hold`` gave and nothing of the entry."""
+    return HeldWish(request.runtime, request.model, request.effort,
+                    request.session, request.new)
 
 
 def _tell_failure(folder: str, error: BaseException) -> None:
@@ -90,7 +116,9 @@ class HeldHeads:
     record, a prompt to one, answered by its turn's end, and that prompt's
     cancel."""
 
-    def __init__(self, *, opener: AgentOpenerProtocol, entries: HeldList,
+    def __init__(self, *, opener: AgentOpenerProtocol,
+                 runtimes: Mapping[str, HeldRuntimeProtocol],
+                 entries: HeldList,
                  bounds: HeldBounds,
                  report: Callable[[str, HoldReason], None],
                  report_not_compacted: Callable[[str], None],
@@ -99,6 +127,7 @@ class HeldHeads:
                  sleep: Callable[[float], Awaitable[None]],
                  parent_environment: Mapping[str, str]) -> None:
         self._opener = opener
+        self._runtimes = runtimes
         self._entries = entries
         self._bounds = bounds
         self._report = report
@@ -124,7 +153,8 @@ class HeldHeads:
         head = self._heads.get(folder)
         if head is None:
             head = HeldHead(
-                folder, opener=self._opener, entries=self._entries,
+                folder, opener=self._opener, runtimes=self._runtimes,
+                entries=self._entries,
                 bounds=self._bounds, report=self._report,
                 report_not_compacted=self._report_not_compacted,
                 clock=self._clock, wall_clock=self._wall_clock,
@@ -153,9 +183,12 @@ class HeldHeads:
 
         Given roles are recorded before the load begins and stay recorded
         whatever the load gives; a record that is faulty or cannot be written
-        refuses the request, with nothing loaded and no agent ended.  Roles
-        that differ from the record's are told to a head whose agent stands and
-        stays, after the answer, and otherwise by its session's start.
+        refuses the request, with nothing loaded and no agent ended.  The roles
+        are told after the answer: to a head whose agent stays only where they
+        differ from the record's, and by a load that opens a session, where no
+        start is owed, whether or not they differ, since an earlier ``hold``
+        refused at its load has recorded them and told nobody.  Where a start
+        is owed, the start alone goes.
 
         The load runs in a task of its own, so a command that is cancelled
         cuts only its own wait.  Raises ``HeadsUnanswered`` for a failure that
@@ -167,22 +200,22 @@ class HeldHeads:
         # No await from the refusal to the load's task: the session's start
         # hook reads the record while that load begins the session.
         say: str | None = None
+        differ = False
         if request.roles is not None:
             try:
-                if write_roles(identity_of_folder(request.folder),
-                               request.roles):
-                    say = head_sentence(request.folder)
+                differ = write_roles(identity_of_folder(request.folder),
+                                     request.roles)
             except TeamRecordFault as fault:
                 _tell_unrecorded(request.folder, fault)
                 return HeadsAnswer(HeadsRefusal.TEAM_RECORD_FAILED, None)
+            say = head_sentence(request.folder)
         head = self.head(request.folder)
         loop = asyncio.get_running_loop()
         opened = loop.create_future()
-        # What the command gave and nothing of the entry: the load lays it over
-        # the entry it finds when it runs.
-        wish = HeldWish(
-            request.model, request.effort, request.session, request.new)
-        task = loop.create_task(self._hold(head, wish, opened, say))
+        # The load lays it over the entry it finds when it runs.
+        wish = _wish_of(request)
+        task = loop.create_task(
+            self._hold(head, wish, opened, say, differ))
         self._holds[task] = (request.folder, request.session)
         task.add_done_callback(self._holds.pop)
         try:
@@ -193,6 +226,8 @@ class HeldHeads:
             return HeadsAnswer(
                 HeadsRefusal.STOPPING if closed.by is ClosedBy.STOP
                 else HeadsRefusal.HEAD_NOT_LISTED, None)
+        except WishRefused as refused:
+            return HeadsAnswer(_LACKING[refused.lacks], None)
         except Exception as error:
             raise HeadsUnanswered from error
         return HeadsAnswer(None, session)
@@ -335,10 +370,11 @@ class HeldHeads:
             pass  # the stop cut it
 
     async def _hold(self, head: HeldHead, wish: HeldWish,
-                    opened: asyncio.Future, say: str | None) -> None:
+                    opened: asyncio.Future, say: str | None,
+                    say_standing: bool) -> None:
         """Run the load of one ``hold``.  The head tells its failure."""
         try:
-            await head.load(wish, opened, say=say)
+            await head.load(wish, opened, say=say, say_standing=say_standing)
         except GateClosed:
             pass  # the stop or a release cut it
         finally:
@@ -361,8 +397,9 @@ class HeldHeads:
         entry = self._entries.get(request.folder)
         if request.command == "release":
             return HeadsRefusal.HEAD_NOT_LISTED if entry is None else None
-        if entry is None and (request.model is None or request.effort is None):
-            return HeadsRefusal.MODEL_AND_EFFORT_REQUIRED
+        lacks = lacking(_wish_of(request), entry)
+        if lacks is not None:
+            return _LACKING[lacks]
         if (request.session is not None
                 and self._is_anothers(request.session, request.folder)):
             return HeadsRefusal.SESSION_ALREADY_LISTED

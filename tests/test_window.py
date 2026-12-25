@@ -56,8 +56,8 @@ UNLISTED = "/work/repo/.ai-factory/architects/someone/09"
 
 NEW_CHAT = (
     "Sakshi begins no chat of its own. Put a head on its list with: sakshi "
-    "hold <folder> --model <model> --effort <effort>. Then import Sakshi's "
-    "threads again.")
+    "hold <folder> --runtime <runtime> --model <model> --effort <effort>. "
+    "Then import Sakshi's threads again.")
 NOT_LISTED = "This head is not on Sakshi's list."
 NOT_HELD = (
     f"This head is not held. Load it again with: sakshi hold {FOLDER}")
@@ -826,8 +826,8 @@ def test_the_list_gives_each_heads_folder_repository_and_title(
 
     async def main() -> None:
         stand = Stand(tmp_path, *(
-            HeldEntry(folder, f"session-{owner}", "opus", "high", False, PUT,
-                      None)
+            HeldEntry(folder, "claude", f"session-{owner}", "opus", "high",
+                      False, PUT, None)
             for owner, folder in folders.items()))
         async with (_serving(short_dir, heads_of(stand)),
                     _connected(short_dir) as client):

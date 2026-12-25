@@ -1,7 +1,8 @@
-"""The set-up of a person's machine: the acts that lay the adapter in Sakshi's
-state directory, the head's line in the person's Claude settings and the service
-that starts Sakshi, the act that starts her anew by that service, and the act
-that takes the three away, and their order.
+"""The set-up of a person's machine: the acts that lay the adapters in Sakshi's
+state directory, the held heads' Hermes profile where the person has Hermes, the
+head's line in the person's Claude settings and the service that starts Sakshi,
+the act that starts her anew by that service, and the act that takes away what
+was laid, the profile excepted, and their order.
 
 What these acts know of the machine is a field of `Machine`, handed in: nothing
 here reads the process's own environment, home, user or platform, and every
@@ -15,7 +16,13 @@ import os
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,15 +30,27 @@ from pathlib import Path
 from foundation.whole_file import write_whole
 
 from .adapter import (
-    VERSION,
+    CLAUDE,
+    CODEX,
+    Adapter,
     adapter_folder,
     check,
     install,
     installed,
+    named,
     service_path,
 )
 from .head_line import SettingsRefused, with_line, without_line
 from .held_list import LIST_NAME, HeldList
+from .hermes_profile import (
+    KEYS,
+    PROFILE,
+    ask,
+    is_home_of_heads,
+    is_off,
+    make,
+    switch_off,
+)
 from .login_service import (
     IN_PROGRESS,
     NOT_THERE,
@@ -48,9 +67,9 @@ class Machine:
     """The machine as the set-up knows it: the person's home, the number of the
     user, the environment of the call, Sakshi's state directory and her log.
 
-    ``living`` says whether a Sakshi lives, ``run`` takes an argument list and
-    gives the exit status and the output, and ``sleep`` waits so many
-    seconds."""
+    ``living`` says whether a Sakshi lives, ``runtimes`` are the names a listed
+    head's runtime may have, ``run`` takes an argument list and gives the exit
+    status and the output, and ``sleep`` waits so many seconds."""
 
     home: Path
     user: int
@@ -58,6 +77,7 @@ class Machine:
     state: Path
     log: Path
     living: Callable[[], bool]
+    runtimes: Collection[str]
     run: Callable[[Sequence[str]], tuple[int, str]]
     sleep: Callable[[float], None]
 
@@ -106,8 +126,12 @@ def _unload(machine: Machine) -> tuple[int, str]:
 
 
 def _refuse_in_a_head(machine: Machine) -> None:
-    """Refuse an act that ends the service where a held head calls it."""
-    if "SAKSHI_HEAD" in machine.environment:
+    """Refuse an act that ends the service where a held head calls it.
+
+    There are two signs of one: a Hermes head is given no `SAKSHI_HEAD`, and
+    its shell has the profile's folder as `HERMES_HOME`."""
+    home = machine.environment.get("HERMES_HOME", "")
+    if "SAKSHI_HEAD" in machine.environment or is_home_of_heads(home):
         raise SystemExit("This would end the head it was called in; call it "
                          "from a terminal")
 
@@ -116,7 +140,7 @@ def _ask_state(machine: Machine) -> None:
     """Read Sakshi's settings and her list for their refusals alone: a file that
     would refuse her start refuses the act."""
     load_sakshi_settings(machine.state / SETTINGS_NAME)
-    HeldList.read(machine.state / LIST_NAME)
+    HeldList.read(machine.state / LIST_NAME, machine.runtimes)
 
 
 def _end_service(machine: Machine, file: Path) -> None:
@@ -203,38 +227,73 @@ def _lay_line(file: Path) -> str:
     return "laid" if without_line(standing) == standing else "corrected"
 
 
-def _lay_adapter(machine: Machine, folder: Path) -> str:
-    """Install the adapter where it does not stand as it should, and say what
-    was done.
+def _lay_adapter(machine: Machine, adapter: Adapter, folder: Path) -> str:
+    """Install an adapter where it does not stand as it should, and say what was
+    done.
 
-    The version alone is not taken for a whole install: the Claude that the
-    adapter carries is an optional package, and npm writes the version and calls
-    the install a success although that Claude did not come. So the adapter is
-    asked too, before it is said to stand and after every install."""
+    The versions alone are not taken for a whole install: the harness that an
+    adapter carries comes as an optional package, and npm writes the versions
+    and calls the install a success although that harness did not come. So the
+    adapter is asked too, before it is said to stand and after every install."""
     with _told("read", folder):
-        before = installed(folder)
-    if before == VERSION:
-        status, _output = machine.run(check(folder))
+        stands = installed(adapter, folder)
+        # Asked before npm is called, which writes the file anew.
+        was_named = named(adapter, folder)
+    if stands:
+        status, _output = machine.run(check(adapter, folder))
         if status == 0:
             return "stood"
     print("Installing the adapter, which can take some minutes")
-    status, output = machine.run(install(folder))
+    status, output = machine.run(install(adapter, folder))
     if status != 0:
         raise SystemExit(_failed(
-            "Cannot install the adapter", "npm", status, output))
-    status, output = machine.run(check(folder))
+            f"Cannot install the adapter in {folder}", "npm", status, output))
+    status, output = machine.run(check(adapter, folder))
     if status != 0:
         raise SystemExit(_failed(
-            "The adapter does not answer, and the same call of sakshi setup "
-            "installs it again", "claude-agent-acp", status, output))
-    return "laid" if before is None else "corrected"
+            f"The adapter in {folder} does not answer, and the same call of "
+            "sakshi setup installs it again", adapter.question[0], status,
+            output))
+    return "corrected" if was_named else "laid"
+
+
+def _lay_profile(machine: Machine) -> str:
+    """Make the held heads' Hermes profile where there is none, switch off in it
+    each key that is not off, and say what was done."""
+    first = machine.run(ask(KEYS[0]))
+    made = first[0] != 0
+    if made:
+        status, output = machine.run(make())
+        if status != 0:
+            raise SystemExit(_failed(
+                f"Cannot make Hermes's profile {PROFILE}", "hermes", status,
+                output))
+        # Asked anew: the copy carries the person's own value.
+        first = machine.run(ask(KEYS[0]))
+    done = "laid" if made else "stood"
+    for key in KEYS:
+        answer = first if key == KEYS[0] else machine.run(ask(key))
+        if is_off(*answer):
+            continue
+        status, output = machine.run(switch_off(key))
+        if status != 0:
+            raise SystemExit(_failed(
+                f"Cannot set {key} in Hermes's profile {PROFILE}", "hermes",
+                status, output))
+        if not made:
+            done = "corrected"
+    return done
 
 
 def set_up(machine: Machine) -> None:
-    """Lay the adapter, then the head's line and then the service, which starts
-    the heads that need the first two, and load the service where no Sakshi
-    lives. A living one is never stopped by it: `start_anew` does that, where
-    the person asks for it.
+    """Lay the adapters, then the held heads' Hermes profile, then the head's
+    line and then the service, which starts the heads that need what is laid
+    before it, and load the service where no Sakshi lives. A living one is never
+    stopped by it: `start_anew` does that, where the person asks for it.
+
+    Claude's adapter is laid always, Codex's where `codex` is on the caller's
+    `PATH` or its folder is there already, and the profile where `hermes` is on
+    that `PATH`.
 
     Everything that is refused is asked before the first act."""
     # An empty text finds nothing; None would search the process's own PATH.
@@ -255,13 +314,27 @@ def set_up(machine: Machine) -> None:
     _ask_state(machine)
     settings = _settings_file(machine.home)
     _changed(settings, with_line)
-    adapter = adapter_folder(machine.state)
+    claude = adapter_folder(CLAUDE, machine.state)
     # Made before the first act: a PATH that the file cannot carry ends the call
-    # here, with nothing laid.
-    text = service_text(command, service_path(path, adapter), machine.log)
+    # here, with nothing laid. Claude's commands alone go in front: a head's
+    # shell is to find the person's own `codex`.
+    text = service_text(command, service_path(path, claude), machine.log)
 
-    done = _lay_adapter(machine, adapter)
-    print(f"Adapter: {done}, {adapter}")
+    done = _lay_adapter(machine, CLAUDE, claude)
+    print(f"{CLAUDE.name}: {done}, {claude}")
+
+    codex = adapter_folder(CODEX, machine.state)
+    if shutil.which("codex", path=path) or os.path.lexists(codex):
+        done = _lay_adapter(machine, CODEX, codex)
+        print(f"{CODEX.name}: {done}, {codex}")
+    else:
+        print(f"{CODEX.name}: left alone, codex is not on the PATH")
+
+    if shutil.which("hermes", path=path):
+        done = _lay_profile(machine)
+        print(f"Hermes's profile: {done}, {PROFILE}")
+    else:
+        print("Hermes's profile: left alone, hermes is not on the PATH")
 
     done = _lay_line(settings)
     print(f"Head's line: {done}, {settings}")
@@ -285,7 +358,8 @@ def set_up(machine: Machine) -> None:
     print("This entry goes into Zed's settings:")
     print('"agent_servers": ' + json.dumps(entry, indent=2))
     print("A first head is held by:")
-    print("sakshi hold <folder> --model <model> --effort <effort>")
+    print("sakshi hold <folder> --runtime <runtime> --model <model> "
+          "--effort <effort>")
 
 
 def start_anew(machine: Machine) -> None:
@@ -313,12 +387,14 @@ def start_anew(machine: Machine) -> None:
 
 def take_away(machine: Machine) -> None:
     """Unload the service, which ends the Sakshi it started, and remove its
-    file, then take out the head's line and remove the adapter's folder. The
+    file, then take out the head's line and remove the adapters' folders. The
     file stays where the service may still be loaded.
 
-    The line and the adapter go after her end, so that neither goes from under a
-    living head: where a Sakshi lives that the service did not start, both
-    stay."""
+    The line and the adapters go after her end, so that none of them goes from
+    under a living head: where a Sakshi lives that the service did not start,
+    they all stay.
+
+    The held heads' Hermes profile stays, since their sessions lie in it."""
     _refuse_in_a_head(machine)
     settings = _settings_file(machine.home)
     # Read for its refusals, before the service is touched.
@@ -336,7 +412,7 @@ def take_away(machine: Machine) -> None:
 
     if machine.living():
         raise SystemExit("A Sakshi is still running which the service did not "
-                         "start, so the head's line and the adapter stay. End "
+                         "start, so the head's line and the adapters stay. End "
                          "her where she was started, then call sakshi setup "
                          "--remove again: it takes away the rest")
     # Read again: the wait for her end can take a minute, in which Claude may
@@ -348,12 +424,17 @@ def take_away(machine: Machine) -> None:
         done = "taken away"
     print(f"Head's line: {done}, {settings}")
 
-    adapter = adapter_folder(machine.state)
-    done = "not there"
-    # Looked for first: a removal can also end by a file that is not there where
-    # the folder is only half removed.
-    if os.path.lexists(adapter):
-        with _told("remove", adapter):
-            shutil.rmtree(adapter)
-        done = "taken away"
-    print(f"Adapter: {done}, {adapter}")
+    for adapter in (CLAUDE, CODEX):
+        folder = adapter_folder(adapter, machine.state)
+        done = "not there"
+        # Looked for first: a removal can also end by a file that is not there
+        # where the folder is only half removed.
+        if os.path.lexists(folder):
+            with _told("remove", folder):
+                shutil.rmtree(folder)
+            done = "taken away"
+        print(f"{adapter.name}: {done}, {folder}")
+
+    # An empty text finds nothing; None would search the process's own PATH.
+    if shutil.which("hermes", path=machine.environment.get("PATH", "")):
+        print("Hermes's profile: left, it holds the heads' sessions")

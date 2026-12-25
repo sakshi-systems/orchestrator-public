@@ -31,7 +31,10 @@ _ENVIRONMENT_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 # inherits even when the settings list them
 PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
                         "CLAUDE_CODE_MESSAGING_TOKEN",
-                        "CLAUDE_CODE_SESSION_ID")
+                        "CLAUDE_CODE_SESSION_ID",
+                        "CODEX_THREAD_ID",
+                        "CODEX_SESSION_ID",
+                        "CODEX_TOOL_CALL_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
               "telegram_chat_id", "telegram_alerts", "repositories")
 _REPOSITORY_KEYS = ("checkout", "team")

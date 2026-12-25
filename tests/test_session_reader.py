@@ -1,5 +1,6 @@
 """The reader of a session's updates: what the head said at a turn's end, the
-completed compaction and the fill, and what raises or is passed over."""
+completed compaction and the fill, what raises or is passed over, and that the
+end of a turn the session was given tells nothing."""
 
 from __future__ import annotations
 
@@ -119,6 +120,14 @@ def test_a_fill_without_a_cost_keeps_the_message_for_the_end() -> None:
     reader = SessionReader()
 
     assert _read(reader, _part("said"), _usage(cost=False)) == [FILL]
+    assert reader.read(_usage()) == [FILL, HeadSaid("said")]
+
+
+def test_the_end_of_a_given_turn_tells_nothing_and_keeps_the_message() -> None:
+    reader = SessionReader()
+    reader.read(_part("said"))
+
+    assert reader.turn_ended() == []
     assert reader.read(_usage()) == [FILL, HeadSaid("said")]
 
 

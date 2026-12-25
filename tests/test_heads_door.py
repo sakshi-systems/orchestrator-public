@@ -31,6 +31,7 @@ WAIT = 5.0
 FOLDER = "/work/repo/.ai-factory/architects/someone/01"
 HOLD: dict[str, object] = {"command": "hold", "folder": FOLDER}
 RELEASE: dict[str, object] = {"command": "release", "folder": FOLDER}
+RUNTIMES = ("claude", "other")
 INVALID_LINE = b'{"accepted": false, "refusal": "invalid-request"}\n'
 
 
@@ -66,7 +67,7 @@ class _Handler:
 
 @contextlib.asynccontextmanager
 async def _serving(directory: Path, handler: _Handler):
-    door = serve_heads(directory, handler)
+    door = serve_heads(directory, handler, RUNTIMES)
     task = asyncio.create_task(door.serve())
     try:
         yield
@@ -130,27 +131,29 @@ def _line(fields: object) -> bytes:
 
 
 @pytest.mark.parametrize("fields, request_read", [
-    (HOLD, HeadsRequest("hold", FOLDER, None, None, None, False)),
+    (HOLD, HeadsRequest("hold", FOLDER, None, None, None, None, False)),
     ({**HOLD, "model": "opus", "effort": "high", "session": "session-1"},
-     HeadsRequest("hold", FOLDER, "opus", "high", "session-1", False)),
+     HeadsRequest("hold", FOLDER, None, "opus", "high", "session-1", False)),
+    ({**HOLD, "runtime": "claude"},
+     HeadsRequest("hold", FOLDER, "claude", None, None, None, False)),
     ({**HOLD, "model": "opus"},
-     HeadsRequest("hold", FOLDER, "opus", None, None, False)),
+     HeadsRequest("hold", FOLDER, None, "opus", None, None, False)),
     ({**HOLD, "new": True},
-     HeadsRequest("hold", FOLDER, None, None, None, True)),
+     HeadsRequest("hold", FOLDER, None, None, None, None, True)),
     ({**HOLD, "roles": ["architect"]},
-     HeadsRequest("hold", FOLDER, None, None, None, False,
+     HeadsRequest("hold", FOLDER, None, None, None, None, False,
                   roles=("architect",))),
     ({**HOLD, "roles": ["razor", "navigator"]},
-     HeadsRequest("hold", FOLDER, None, None, None, False,
+     HeadsRequest("hold", FOLDER, None, None, None, None, False,
                   roles=("razor", "navigator"))),
-    (RELEASE, HeadsRequest("release", FOLDER, None, None, None, False)),
+    (RELEASE, HeadsRequest("release", FOLDER, None, None, None, None, False)),
     # Whether a string is a head's folder is not the form's to say.
     ({"command": "hold", "folder": "relative"},
-     HeadsRequest("hold", "relative", None, None, None, False)),
+     HeadsRequest("hold", "relative", None, None, None, None, False)),
 ])
 def test_a_request_of_the_form_is_read(
         fields: dict[str, object], request_read: HeadsRequest) -> None:
-    assert parse_heads_request(fields) == request_read
+    assert parse_heads_request(fields, RUNTIMES) == request_read
 
 
 @pytest.mark.parametrize("fields", [
@@ -165,6 +168,11 @@ def test_a_request_of_the_form_is_read(
     {**HOLD, "folder": 1},
     {**HOLD, "folder": None},
     {**HOLD, "folder": [FOLDER]},
+    {**HOLD, "runtime": "unknown"},
+    {**HOLD, "runtime": ""},
+    {**HOLD, "runtime": None},
+    {**HOLD, "runtime": 1},
+    {**HOLD, "runtime": ["claude"]},
     {**HOLD, "model": ""},
     {**HOLD, "model": None},
     {**HOLD, "model": 1},
@@ -187,6 +195,7 @@ def test_a_request_of_the_form_is_read(
     {**HOLD, "roles": "architect"},
     {**HOLD, "roles": None},
     {**RELEASE, "roles": ["architect"]},
+    {**RELEASE, "runtime": "claude"},
     {**RELEASE, "model": "opus"},
     {**RELEASE, "effort": "high"},
     {**RELEASE, "session": "session-1"},
@@ -199,7 +208,7 @@ def test_a_request_of_the_form_is_read(
 ])
 def test_a_request_outside_the_form_is_refused(fields: object) -> None:
     with pytest.raises(HeadsRefused) as refused:
-        parse_heads_request(fields)
+        parse_heads_request(fields, RUNTIMES)
     assert refused.value.refusal is HeadsRefusal.INVALID_REQUEST
 
 
@@ -220,7 +229,8 @@ def test_the_door_writes_each_answer(
             assert await _sent(short_dir, _line(fields)) == line
 
     asyncio.run(main())
-    assert handler.calls == [(method, parse_heads_request(fields))]
+    assert handler.calls == [
+        (method, parse_heads_request(fields, RUNTIMES))]
 
 
 @pytest.mark.parametrize("payload", [
@@ -244,7 +254,7 @@ def test_a_line_that_is_no_request_is_answered_invalid(
 
 
 def test_the_socket_is_the_heads(short_dir: Path) -> None:
-    door = serve_heads(short_dir, _Handler())
+    door = serve_heads(short_dir, _Handler(), RUNTIMES)
     try:
         assert HEADS_SOCKET_NAME == "heads.sock"
         assert (short_dir / "heads.sock").is_socket()

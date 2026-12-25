@@ -1,14 +1,16 @@
 """The agent session over sakshi-acp: what the library is given, the reason each
 failure is told by, the agent closed after a failed or cut opening, a thread
-for each blocking call, a turn's outcomes, its cancel, the retry of a close,
-what the session says, told on the loop, its updates handed on as they came
-with the end of the history between them, and the updates by which a prompt is
-shown."""
+for each blocking call, a turn's outcomes, its cancel, the cancel of a running
+turn before a close, the retry of a close, what the session says, told on the
+loop, its updates handed on as they came with the end of the history between
+them, the end of a turn told where the turn ended with an answer and dropped
+where it did not, and the updates by which a prompt is shown."""
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -29,6 +31,8 @@ from sakshi.agent_session import (
     TurnFailed,
     TurnLost,
 )
+from sakshi.claude_runtime import ClaudeRuntime
+from sakshi.hermes_runtime import HermesRuntime
 
 #: The bound of every wait, so a fault fails a test and never hangs it.
 WAIT = 5.0
@@ -86,15 +90,24 @@ class FakeSession:
 
     def prompt(self, text: str | list[dict]) -> sakshi_acp.TurnResult:
         self.agent.record("prompt", text)
+        if self.agent.prompt_blocks:
+            self.agent.prompting.set()
+            assert self.agent.released.wait(WAIT)
+            if self.agent.connection.closed:
+                raise sakshi_acp.Fault("other", {"message": "closed"})
+        # Delivered first, so that a turn that fails can have said something.
+        self.agent.deliver(
+            self.agent.live if self.agent.on_prompt is None
+            else self.agent.on_prompt(text))
         if self.agent.fault is not None:
             raise self.agent.fault
-        self.agent.deliver(self.agent.live)
         return sakshi_acp.TurnResult(
-            text="answer", stop_reason="end_turn", usage=None, quota=None,
-            tool_calls=[])
+            text="answer", stop_reason=self.agent.stop_reason, usage=None,
+            quota=None, tool_calls=[])
 
     def cancel(self) -> None:
         self.agent.record("cancel")
+        self.agent.cancelling.set()
         if self.agent.cancel_error is not None:
             raise self.agent.cancel_error
 
@@ -109,13 +122,20 @@ class FakeAgent:
         self.ended = False
         self.session_error: Exception | None = None
         self.session_blocks = False
+        #: A prompt stays open until ``released`` is set.
+        self.prompt_blocks = False
+        self.prompting = threading.Event()
+        self.cancelling = threading.Event()
         self.fault: sakshi_acp.Fault | None = None
+        self.stop_reason = "end_turn"
         self.cancel_error: Exception | None = None
         #: The handler of updates the session was asked with, and what it is
         #: handed while the session is opened and during a prompt.
         self.on_update = None
         self.history: list[dict] = []
         self.live: list[dict] = []
+        #: What a prompt is answered by, where set, in place of ``live``.
+        self.on_prompt: Callable[[str | list[dict]], list[dict]] | None = None
         self.close_failures = 0
         self.closes = 0  # closes that have returned or raised
         self.requesting = threading.Event()
@@ -214,11 +234,13 @@ def library(monkeypatch: pytest.MonkeyPatch) -> FakeLibrary:
 
 
 def _open(library: FakeLibrary, session_id: str | None = None,
-          *, tell=None, updates=None, **bounds: float):
+          *, tell=None, updates=None, runtime=ClaudeRuntime(),
+          **bounds: float):
     opener = AcpOpener(PAGE_BOUNDS._replace(**bounds))
     return opener.open(
         cwd=CWD, model="opus", effort="high", session_id=session_id,
-        environment=ENVIRONMENT, tell=tell, updates=updates)
+        environment=ENVIRONMENT, runtime=runtime, tell=tell,
+        updates=updates)
 
 
 async def _bounded(awaitable):
@@ -595,6 +617,111 @@ def test_close_tries_again_after_a_failure_and_rests_after_a_success(
     asyncio.run(scenario())
 
 
+# -- a close under a running turn ---------------------------------------------
+
+
+async def _running_turn(library: FakeLibrary, **opening):
+    """A session with a turn whose prompt stays open, and that turn's task."""
+    library.agent.prompt_blocks = True
+    session = await _bounded(_open(library, **opening))
+    turn = asyncio.ensure_future(session.turn("hello"))
+    await _until(library.agent.prompting)
+    return session, turn
+
+
+def _after_the_opening(agent: FakeAgent) -> list[str]:
+    return [call.name for call in agent.calls[1:]]
+
+
+@pytest.mark.parametrize("fault", [
+    None,
+    sakshi_acp.Fault("other", {"message": "cancelled"}),
+], ids=["answer", "fault"])
+def test_a_close_waits_for_the_cancelled_turns_end(library, fault) -> None:
+    agent = library.agent
+    agent.fault = fault
+
+    async def scenario() -> None:
+        session, turn = await _running_turn(library)
+        closing = asyncio.ensure_future(session.close())
+        await _until(agent.cancelling)
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+        assert agent.called("close") == []
+        assert not closing.done()
+        assert not turn.done()
+
+        agent.released.set()
+        await _bounded(closing)
+
+        assert _after_the_opening(agent) == ["prompt", "cancel", "close"]
+        with pytest.raises(TurnLost):
+            await _bounded(turn)
+
+    asyncio.run(scenario())
+
+
+def test_a_turn_that_does_not_end_is_closed_over_at_the_bound(library) -> None:
+    async def scenario() -> None:
+        session, turn = await _running_turn(library, cancelled_turn=0.05)
+
+        await _bounded(session.close())
+
+        assert _after_the_opening(library.agent) == [
+            "prompt", "cancel", "close"]
+        with pytest.raises(TurnLost):
+            await _bounded(turn)
+
+    asyncio.run(scenario())
+
+
+def test_a_retry_and_a_second_close_cancel_nothing_anew(library) -> None:
+    library.agent.close_failures = 1
+
+    async def scenario() -> None:
+        session, turn = await _running_turn(library, cancelled_turn=0.05)
+
+        failure = await _failure(session.close())
+        assert failure.reason is HoldReason.AGENT_NOT_ENDED
+        await _bounded(failure.retry())
+        await _bounded(session.close())
+
+        assert len(library.agent.called("cancel")) == 1
+        with pytest.raises(TurnLost):
+            await _bounded(turn)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("turns", [0, 1], ids=["no-turn", "ended-turn"])
+def test_an_idle_session_is_closed_with_no_cancel(library, turns) -> None:
+    async def scenario() -> None:
+        session = await _bounded(_open(library))
+        for _ in range(turns):
+            await _bounded(session.turn("hello"))
+
+        await _bounded(session.close())
+
+        assert len(library.agent.called("close")) == 1
+        assert library.agent.called("cancel") == []
+
+    asyncio.run(scenario())
+
+
+def test_an_agent_that_has_ended_is_sent_no_cancel(library) -> None:
+    async def scenario() -> None:
+        session, turn = await _running_turn(library)
+        library.agent.connection.closed = True
+
+        await _bounded(session.close())
+
+        assert library.agent.called("cancel") == []
+        with pytest.raises(TurnLost):
+            await _bounded(turn)
+
+    asyncio.run(scenario())
+
+
 # -- what the session says ----------------------------------------------------
 
 
@@ -699,6 +826,116 @@ def test_an_opening_with_nobody_to_tell_goes_on(library) -> None:
         assert library.agent.on_update is None
         assert await _bounded(session.turn("hello")) == TurnEnd(
             "answer", "end_turn")
+
+    asyncio.run(scenario())
+
+
+# -- the end of a turn --------------------------------------------------------
+
+
+def test_an_answered_turns_last_words_are_told_before_it_returns(
+        library) -> None:
+    told: list[object] = []
+    library.agent.live = [USAGE, SAID]
+
+    async def scenario() -> None:
+        session = await _bounded(
+            _open(library, tell=told.append, runtime=HermesRuntime()))
+        await _bounded(session.turn("hello"))
+
+        assert told == [FILL, HeadSaid("said")]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("fault", "stop_reason"), [
+    (sakshi_acp.Fault("other", {"message": "limit"}), "end_turn"),
+    (None, "cancelled"),
+], ids=["failed", "cancelled"])
+def test_a_turn_with_no_answer_leaves_nothing_to_be_told(
+        library, fault, stop_reason) -> None:
+    told: list[object] = []
+    agent = library.agent
+    agent.live = [USAGE, SAID]
+    agent.fault = fault
+    agent.stop_reason = stop_reason
+
+    async def scenario() -> None:
+        session = await _bounded(
+            _open(library, tell=told.append, runtime=HermesRuntime()))
+        if fault is None:
+            await _bounded(session.turn("one"))
+        else:
+            with pytest.raises(TurnFailed):
+                await _bounded(session.turn("one"))
+        assert told == [FILL]
+
+        agent.live = [USAGE]
+        agent.fault = None
+        agent.stop_reason = "end_turn"
+        await _bounded(session.turn("two"))
+
+        assert told == [FILL, FILL]
+
+    asyncio.run(scenario())
+
+
+def test_a_turn_a_close_cancelled_tells_no_words_though_it_answered(
+        library) -> None:
+    told: list[object] = []
+    agent = library.agent
+    agent.live = [USAGE, SAID]
+
+    async def scenario() -> None:
+        session, turn = await _running_turn(
+            library, tell=told.append, runtime=HermesRuntime())
+        closing = asyncio.ensure_future(session.close())
+        await _until(agent.cancelling)
+        # Released by hand, so the prompt answers with the connection open.
+        agent.released.set()
+        await _bounded(closing)
+
+        with pytest.raises(TurnLost):
+            await _bounded(turn)
+        assert told == [FILL]
+
+    asyncio.run(scenario())
+
+
+def test_words_at_a_turns_end_that_cannot_be_told_are_one_line(
+        library, capsys) -> None:
+    library.agent.live = [USAGE, SAID]
+
+    def tell(event: object) -> None:
+        if isinstance(event, HeadSaid):
+            raise ValueError("what was said")
+
+    async def scenario() -> None:
+        session = await _bounded(
+            _open(library, tell=tell, runtime=HermesRuntime()))
+
+        assert await _bounded(session.turn("hello")) == TurnEnd(
+            "answer", "end_turn")
+        assert capsys.readouterr().err == (
+            "A held session's update was not told (ValueError)\n")
+
+    asyncio.run(scenario())
+
+
+def test_a_claude_turns_end_tells_nothing_and_keeps_the_message(
+        library) -> None:
+    told: list[object] = []
+    library.agent.live = [SAID]
+
+    async def scenario() -> None:
+        session = await _bounded(_open(library, tell=told.append))
+        await _bounded(session.turn("one"))
+        assert told == []
+
+        library.agent.live = [END]
+        await _bounded(session.turn("two"))
+
+        assert told == [FILL, HeadSaid("said")]
 
     asyncio.run(scenario())
 

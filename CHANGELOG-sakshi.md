@@ -2,6 +2,33 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.2.0 — 2026-12-25
+
+Sakshi holds heads on Codex and on Hermes Agent, beside Claude. A head's life in her is the same on each: she names its folder and its roles to it, asks it when its context fills, compacts it only after its snapshot, starts it again and shows it in Zed.
+
+**How far this was tried.** Claude heads have lived in her since the first release. Codex and Hermes heads were tried with a stand-in for the model alone, on `codex-acp` 2.16.1 with Codex 0.178.0 and on Hermes 1.1.1. No such head has worked on a real model yet, so begin with one you can afford to lose.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, call `sakshi setup`, and then `sakshi setup --restart` in a terminal. Until the restart the old Sakshi goes on and knows nothing of `--runtime`. The set-up now looks for two more programs on your `PATH`. Where it finds `codex`, it installs an adapter for it that takes some 400 MB, and where it finds `hermes`, it makes a Hermes profile, `sakshi-heads`. Both happen whether or not you mean to hold such a head.
+- **machine** — If a script of yours puts new heads on her list, add `--runtime claude` to its `sakshi hold`. A head that is not on the list yet is refused without a runtime. For a head already on the list nothing changes.
+- **machine** — If a script reads the refusals of `sakshi hold`, `model-and-effort-required` is now `runtime-model-and-effort-required`, and `another-runtime-needs-a-session` is new.
+- **machine** — If your `sakshi.json` names `CODEX_THREAD_ID`, `CODEX_SESSION_ID` or `CODEX_TOOL_CALL_ID` under `environment`, take the name out. She refuses to start with it, as she does with Claude's own three.
+
+Your list of heads needs nothing: she reads it as it is and takes every head on it for a Claude head. If you ever go back to `sakshi-v0.1.0`, let every Codex and Hermes head go with `sakshi release` first, and take the key `runtime` out of each head in `~/.local/state/sakshi/heads.json` once she is stopped, since the older one refuses a list that has it.
+
+**What changed**
+
+- **A head has a runtime.** `sakshi hold <folder> --runtime claude|codex|hermes --model <model> --effort <effort>` says which. To move a head you have to another runtime, give the new runtime with its model and effort, and `--new`, or `--session <id>` for a session of that runtime. The conversation does not move, since a session belongs to its runtime. The head finds its memory in its folder.
+- **Codex heads.** You need Codex, installed and logged in, with [our skills](https://github.com/sakshi-systems/skills-public) laid where Codex looks for them. She writes nothing into `~/.codex`. Codex's own automatic compaction is stopped for the held head alone, so one that ignores every notice stands at the end of its context until you send `/compact` from Zed. A Codex head is opened only with the adapter of this release: after an update without `sakshi setup` it is refused as `adapter-missing`.
+- **Hermes heads.** You need [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in, with our skills among Hermes's. All held Hermes heads share the profile `sakshi-heads`, a copy of your own in which Hermes's automatic compaction and its memory are off. Yours stays as it is. From then on the two are apart: a key, a model or a skill you add to yours, you add to this one too. After any change in it call `sakshi setup` again, since Hermes's own set-up can switch the compaction back on. `sakshi setup --remove` leaves the profile, because the heads' sessions lie in it.
+- **A Hermes turn can outlast her.** It runs in Hermes's own process. One begun by another program, or left behind when she died, goes on without her, and until it ends the head cannot be loaded. She reports it as `load-refused`. Do not begin a new session for it: the same `sakshi hold` loads it once the turn is over.
+- **A cut turn is asked to stop first,** on every runtime. When a stop, a release or a change of model reaches a turn that does not end in 30 seconds, she cancels it, gives it 5 seconds more and only then closes the head's agent.
+- **A start that failed is not lost,** on every runtime. When the provider was overloaded, a head could be left named and never started. The start now stays owed. It goes when the head is next loaded, and `sakshi hold <folder>` sends it at once.
+- **New roles always reach the head.** Roles given together with a new model, or in a `hold` that was refused and then repeated, are now told to it in a message of their own.
+
+What she does not do yet: give a Hermes head an address, so other heads and the orchestrator's runs cannot reach it, though you can talk to it from Zed; set herself up on Linux; or begin a head from Zed.
+
 ## sakshi-v0.1.0 — 2026-12-24
 
 The first release of Sakshi as a product of her own. She is one process on your Mac that keeps your long-lived Claude sessions, the heads, alive and shows them in Zed. You talk to a head there, close the window, and it works on. When its context fills, she has it write down what it must remember before the context is compacted.

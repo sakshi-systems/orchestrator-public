@@ -1,0 +1,36 @@
+"""What a held head is where it is a Hermes head."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+from .hermes_profile import PROFILE
+from .hermes_reader import HermesReader
+
+
+class HermesRuntime:
+    """Hermes as the runtime of a held head.  Satisfies
+    ``HeldRuntimeProtocol``."""
+
+    name = "hermes"
+    # Hermes refuses a name that another session has, so a session gets none.
+    name_command = None
+
+    def role_start(self, line: str) -> str:
+        # No hook of Sakshi's runs in a Hermes head, so the start carries the
+        # line.
+        return f"/agent-architect {line}"
+
+    def command(self) -> Sequence[str]:
+        return ["hermes", "-p", PROFILE, "acp"]
+
+    def environment(self, base: Mapping[str, str]) -> dict[str, str]:
+        # Hermes's gateway keeps the environment of whoever started it, for
+        # every session it serves, so another head would read this head's
+        # address as its own.
+        return {
+            name: value for name, value in base.items() if name != "SAKSHI_HEAD"
+        }
+
+    def reader(self) -> HermesReader:
+        return HermesReader()
