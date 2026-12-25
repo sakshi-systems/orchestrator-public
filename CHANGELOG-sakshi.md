@@ -2,6 +2,47 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.4.0 — 2026-12-26
+
+Sakshi can work on GitHub as a GitHub App of your own, so he no longer needs an account made and invited for him. You make the App, choose which repositories it may reach, and mention it in an issue as you would mention a person.
+
+If you name no App, he goes on by the account `gh` is signed in with.
+
+**How far this was tried.** Live on a Linux server, under an App installed on an organization, with a team on GLM: he signed in, took a mention, the team asked its question in the issue, and the work went on after the answer. An App installed on a person's own account is untried.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, call `sakshi setup`, and then `sakshi setup --restart` in a terminal. Where you started him by hand, end him and start him again. If you want no App, that is all.
+
+To have him go by an App, make these steps too, in this order. Do it only for a user of the machine who is there for Sakshi and his teams alone: everything that user does on GitHub then goes by the App. On your own user leave it out.
+
+- **machine** — Update the orchestrator to v1.2.1 or newer first. The heads of an older one cannot name the App in their questions.
+- **machine** — Make a GitHub App, with the right to read and write contents, issues and pull requests, and workflows too if his work may change files in `.github/workflows`. It needs no webhook. Install it on the repositories he serves and on no others: his heads run as the same user and could use its key for every repository it is installed on. All of them have to belong to one owner.
+- **machine** — Make a private key on the App's page and lay it in that user's home, readable by him alone.
+- **machine** — See that the user's `gh` holds no other sign-in: `gh auth logout` takes one out. If `gh` has left anything but `{}` in its `hosts.yml`, move that file away. Sakshi writes over nobody's sign-in, and waits until the file is gone. Set neither `GH_TOKEN` nor `GITHUB_TOKEN` there, since `gh` would take them before his.
+- **machine** — Call `gh auth setup-git --hostname github.com --force` once as that user, and make the clones over https, the project's and its memory's. A clone over ssh pushes by its own key and not by the App.
+- **machine** — Name the App in `~/.local/state/sakshi/sakshi.json`, beside `tickets`, and start him anew:
+
+  ```json
+  "github_app": {"id": 123456, "key": "/home/sakshi/app.pem", "owner": "your-organization"}
+  ```
+
+  `id` is the App's id, `key` the absolute path of its key, and `owner` the organization or account it is installed on.
+
+If you ever go back to `sakshi-v0.3.0`, take the key `github_app` out of `sakshi.json` first, since the older one refuses to start with it.
+
+**What changed**
+
+- **He keeps the App signed in.** GitHub gives an App a token for one hour. He asks for a new one every half hour and lays it where that user's `gh` finds it, so the runs, the heads and git go on without a pause. If he is down for longer than half an hour, what still runs can lose GitHub until he is back.
+- **A mention of the App starts the work.** Its name is the one in its address on GitHub: for `github.com/apps/my-sakshi` write `@my-sakshi`. GitHub does not offer it while you type.
+- **Issues are now found by his name in their text,** for an account too, since GitHub's own filter of mentions knows no App. A new comment is found some ten seconds after you wrote it, and he still looks once a minute.
+- **The pull requests, the comments and the pushes are the App's.** The author of the commits, and the person whose scenario settings a run reads, are still what `git config` says in the clone.
+- **One App serves several machines,** each with a key of its own. List a project on one of them alone.
+- **He tells you when the token cannot be renewed,** by the same Telegram bot, after three failures running: `GitHub token not renewed: <App's id>`. His log says why.
+- **Two more libraries come with him,** `httpx` and `pyjwt` with `cryptography`. The orchestrator does not get them.
+
+What he does not do yet: set himself up on Linux, take work from repositories of two owners under one user, read mentions in pull requests, or begin a head from Zed.
+
 ## sakshi-v0.3.0 — 2026-12-26
 
 Mention Sakshi in a GitHub issue, and a pull request comes out of it. He gives your team one issue at a time, asks the orchestrator how its run stands, and gives the next one when it is finished. Where a choice is yours, the question comes into the issue; answer there, mention him again, and the work goes on.

@@ -11,17 +11,16 @@ the person and the sleep between two looks are handed in.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import re
-import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple, TypeVar
 
 from foundation.outside_call import OutsideResult
 
+from .failures import FailureCount, say, tell, words_of
 from .sakshi_settings import PARENT_SESSION_NAMES
 from .ticket_mentions import Mention, TicketTexts, standing_mentions, texts_of
 from .ticket_state import (
@@ -42,8 +41,6 @@ from .ticket_state import (
 _BETWEEN_LOOKS = 60
 #: The bound of each outside call, in seconds.
 _CALL_BOUND = 30
-#: How many wrong looks running are told to the person.
-_TOLD_AFTER = 3
 #: The launcher's status for trees that a run holds.
 _TREES_HELD = 3
 
@@ -60,6 +57,10 @@ _STATE_QUERY = (
 _REACTION_MUTATION = (
     "mutation($subject:ID!){addReaction(input:{subjectId:$subject,"
     "content:EYES}){reaction{content}}}")
+#: His own name, asked in a way an account and a GitHub App answer alike.
+_NAME_QUERY = "{viewer{login}}"
+#: Takes off the ending GitHub gives an App's login.
+_NAME_FILTER = '.data.viewer.login | rtrimstr("[bot]")'
 
 _Answer = TypeVar("_Answer")
 
@@ -178,22 +179,10 @@ def _word_of(result: OutsideResult) -> StartWord:
     raise ValueError("the answer is no word on a start")
 
 
-def _words_of(error: Exception) -> str:
-    """What an error says, or its type's name where it says nothing."""
-    return str(error) or type(error).__name__
-
-
 def _with_written(words: str, written: bytes) -> str:
     """``words``, and after them what a command wrote, where it wrote any."""
     more = written.decode("utf-8", "replace").strip()
     return f"{words}: {more}" if more else words
-
-
-def _say(line: str) -> None:
-    """Print one line into the log.  A log that cannot be written ends
-    nothing."""
-    with contextlib.suppress(Exception):
-        print(line, file=sys.stderr, flush=True)
 
 
 class _Wrong(NamedTuple):
@@ -236,7 +225,8 @@ class TicketLook:
             if name not in PARENT_SESSION_NAMES
         }
         self._login: str | None = None
-        self._wrong_running = 0
+        self._failures = FailureCount()
+        self._unsent = f"Tickets: the report was not sent: {checkout}"
 
     async def run(self) -> None:
         """Look at once and then again after each sleep, until cancelled."""
@@ -251,7 +241,7 @@ class TicketLook:
         except Exception as error:
             # His login is asked anew after a look that failed.
             self._login = None
-            return _Wrong(_words_of(error))
+            return _Wrong(words_of(error))
 
     async def _move(self) -> _Wrong | None:
         """Make at most one move of the project: what was seen decides it,
@@ -265,12 +255,14 @@ class TicketLook:
         if act is Act.START:
             wrong = await self._start(moved)
         elif act is Act.TELL_FAILED:
-            await self._tell(self._report_stopped, moved.ticket)
+            await tell(
+                partial(self._report_stopped, self._checkout, moved.ticket),
+                self._unsent)
         if moved != record:
             # A free project holds no ticket, so the one it had is named.
             held = record if moved.state is ProjectState.FREE else moved
-            _say(f"Project moved: {self._checkout} #{held.ticket}, "
-                 f"start {held.start}: {record.state} -> {moved.state}")
+            say(f"Project moved: {self._checkout} #{held.ticket}, "
+                f"start {held.start}: {record.state} -> {moved.state}")
         if act is Act.START:
             # A start made again has seen no mentions, so it sets none.
             await self._react(moved.ticket, mentions.get(moved.ticket, ()))
@@ -294,7 +286,7 @@ class TicketLook:
         login = await self._his_login()
         numbers = await self._gh(
             "gh issue list",
-            ["issue", "list", "--mention", login, "--state", "open",
+            ["issue", "list", "--search", f'"{login}"', "--state", "open",
              "--limit", "1000", "--json", "number"], _numbers_of)
         may_write: dict[str, bool] = {}
         tickets = []
@@ -331,7 +323,9 @@ class TicketLook:
     async def _his_login(self) -> str:
         if self._login is None:
             self._login = await self._gh(
-                "gh api user", ["api", "user", "--jq", ".login"], _login_of)
+                "his name",
+                ["api", "graphql", "-f", f"query={_NAME_QUERY}",
+                 "--jq", _NAME_FILTER], _login_of)
         return self._login
 
     async def _is_open(self, number: int) -> bool:
@@ -387,12 +381,12 @@ class TicketLook:
                 argv, cwd=self._checkout, environment=environment,
                 bound=_CALL_BOUND)
         except Exception as error:
-            raise _CallFailed(f"{name}: {_words_of(error)}") from error
+            raise _CallFailed(f"{name}: {words_of(error)}") from error
         try:
             return answer(result)
         except ValueError as error:
             raise _CallFailed(_with_written(
-                f"{name}: {_words_of(error)}", result.errors)) from error
+                f"{name}: {words_of(error)}", result.errors)) from error
 
     async def _start(self, record: ProjectRecord) -> _Wrong | None:
         """Make the start the record tells of.  A refused one is a look that
@@ -409,7 +403,7 @@ class TicketLook:
                 environment=dict(self._environment),
                 bound=_CALL_BOUND)
         except Exception as error:
-            return _Wrong(_words_of(error), record.ticket)
+            return _Wrong(words_of(error), record.ticket)
         if started.status == _TREES_HELD:
             # Not said: it can come every minute for as long as a run lives.
             return None
@@ -419,7 +413,7 @@ class TicketLook:
                 started.errors), record.ticket)
         line = (f"Ticket started: {self._checkout} #{record.ticket}, "
                 f"start {record.start}")
-        _say(_with_written(_with_written(line, started.output), started.errors))
+        say(_with_written(_with_written(line, started.output), started.errors))
         return None
 
     async def _react(self, number: int,
@@ -433,38 +427,21 @@ class TicketLook:
                     ["api", "graphql", "-f", f"subject={mention.id}",
                      "-f", f"query={_REACTION_MUTATION}"], _output_of)
             except Exception as error:
-                _say(f"Tickets: the reaction was not set: {self._checkout}: "
-                     f"{_words_of(error)}")
+                say(f"Tickets: the reaction was not set: {self._checkout}: "
+                    f"{words_of(error)}")
 
     async def _count(self, wrong: _Wrong | None) -> None:
-        """Count the wrong looks running.  The first of a row and the one that
-        is told are said in the log, and the person is told once, until a look
-        goes right again."""
+        """Choose the line and the report of a look; the count of failures
+        decides which are said and told."""
         if wrong is None:
-            self._wrong_running = 0
-            return
-        self._wrong_running += 1
-        if self._wrong_running not in (1, _TOLD_AFTER):
+            self._failures.went_right()
             return
         if wrong.number is None:
-            _say(f"Tickets not looked at: {self._checkout}: {wrong.words}")
+            line = f"Tickets not looked at: {self._checkout}: {wrong.words}"
+            report = partial(self._report_not_looked_at, self._checkout)
         else:
-            _say(f"Ticket not started: {self._checkout} #{wrong.number}: "
-                 f"{wrong.words}")
-        if self._wrong_running != _TOLD_AFTER:
-            return
-        if wrong.number is None:
-            await self._tell(self._report_not_looked_at)
-        else:
-            await self._tell(self._report_not_started, wrong.number)
-
-    async def _tell(self, report: Callable[..., None],
-                    *arguments: object) -> None:
-        """Send one report about the project.  One that cannot be sent is
-        logged alone."""
-        try:
-            # The send blocks, and the loop's thread is the whole process's.
-            await asyncio.to_thread(report, self._checkout, *arguments)
-        except Exception as error:
-            _say(f"Tickets: the report was not sent: {self._checkout}: "
-                 f"{_words_of(error)}")
+            line = (f"Ticket not started: {self._checkout} #{wrong.number}: "
+                    f"{wrong.words}")
+            report = partial(
+                self._report_not_started, self._checkout, wrong.number)
+        await self._failures.failed(line, report, self._unsent)

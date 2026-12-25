@@ -9,6 +9,7 @@ import pytest
 
 from sakshi.sakshi_settings import (
     SETTINGS_NAME,
+    GitHubAppSettings,
     RoleSettings,
     SakshiSettings,
     TicketProject,
@@ -266,6 +267,86 @@ def test_a_checkout_that_cannot_be_resolved_is_refused(
     assert "must be a path that can be resolved" in message
 
 
+def _github_app(**changes) -> dict:
+    return {"id": 4242, "key": "/nowhere/app.pem", "owner": "Some_Owner-1",
+            **changes}
+
+
+def _github_app_without(name: str) -> dict:
+    entry = _github_app()
+    del entry[name]
+    return entry
+
+
+def test_a_github_app_loads_as_written(tmp_path) -> None:
+    # no project and no repository, and the key's file is not there
+    settings = load_sakshi_settings(_settings_file(
+        tmp_path, {"github_app": _github_app()}))
+    assert settings.github_app == GitHubAppSettings(
+        id=4242, key=Path("/nowhere/app.pem"), owner="Some_Owner-1")
+    assert not settings.github_app.key.exists()
+    assert settings.tickets == []
+    assert settings.repositories == {}
+
+
+def test_no_github_app_key_is_no_app(tmp_path) -> None:
+    settings = load_sakshi_settings(_settings_file(tmp_path, _settings()))
+    assert settings.github_app is None
+
+
+_APP_ID_FORM = "must be a whole number above 0"
+_APP_KEY_FORM = "must be an absolute path"
+_APP_OWNER_FORM = "must be one or more letters, digits, '-' and '_'"
+
+
+@pytest.mark.parametrize(("entry", "needles"), [
+    pytest.param(_github_app_without("id"),
+                 ("Missing 'github_app.id'",), id="id-missing"),
+    pytest.param(_github_app_without("key"),
+                 ("Missing 'github_app.key'",), id="key-missing"),
+    pytest.param(_github_app_without("owner"),
+                 ("Missing 'github_app.owner'",), id="owner-missing"),
+    pytest.param(_github_app(id=0),
+                 ("'github_app.id'", _APP_ID_FORM), id="id-zero"),
+    pytest.param(_github_app(id=-1),
+                 ("'github_app.id'", _APP_ID_FORM), id="id-negative"),
+    pytest.param(_github_app(id=True),
+                 ("'github_app.id'", _APP_ID_FORM), id="id-true"),
+    pytest.param(_github_app(id=1.0),
+                 ("'github_app.id'", _APP_ID_FORM), id="id-float"),
+    pytest.param(_github_app(id="4242"),
+                 ("'github_app.id'", _APP_ID_FORM), id="id-string"),
+    pytest.param(_github_app(key="relative/app.pem"),
+                 ("'github_app.key'", _APP_KEY_FORM), id="key-relative"),
+    pytest.param(_github_app(key=7),
+                 ("'github_app.key'", _APP_KEY_FORM), id="key-number"),
+    pytest.param(_github_app(owner=""),
+                 ("'github_app.owner'", _APP_OWNER_FORM), id="owner-empty"),
+    pytest.param(_github_app(owner="some owner"),
+                 ("'github_app.owner'", _APP_OWNER_FORM), id="owner-space"),
+    pytest.param(_github_app(owner="some/owner"),
+                 ("'github_app.owner'", _APP_OWNER_FORM), id="owner-slash"),
+    pytest.param(_github_app(owner="some.owner"),
+                 ("'github_app.owner'", _APP_OWNER_FORM), id="owner-dot"),
+    pytest.param(_github_app(owner="s\u00f3meowner"),
+                 ("'github_app.owner'", _APP_OWNER_FORM),
+                 id="owner-not-ascii"),
+    pytest.param(_github_app(owner="someowner\n"),
+                 ("'github_app.owner'", _APP_OWNER_FORM),
+                 id="owner-trailing-newline"),
+    pytest.param(_github_app(owner=7),
+                 ("'github_app.owner'", _APP_OWNER_FORM), id="owner-number"),
+])
+def test_a_bad_github_app_is_refused(tmp_path, entry, needles) -> None:
+    path = _settings_file(tmp_path, {"github_app": entry})
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(path)
+    message = str(raised.value)
+    assert str(path) in message
+    for needle in needles:
+        assert needle in message
+
+
 # a value the file holds, planted at every site that once printed one
 SENTINEL = "5eCreT-token-9f1a"
 
@@ -383,6 +464,23 @@ def _sentinel_payloads():
             _project(), _project("/srv/checkouts/other", f"{SENTINEL}/x")]},
             ("'tickets[1].roadmap'", "must be one path component"),
             id="tickets-roadmap-separator"),
+        pytest.param(lambda: {"github_app": SENTINEL},
+                     ("'github_app'", "must be an object"),
+                     id="github-app-string"),
+        pytest.param(lambda: {"github_app": _github_app(extra=SENTINEL)},
+                     ("'github_app.extra'", "unknown key"),
+                     id="unknown-github-app-key"),
+        pytest.param(lambda: {"github_app": _github_app(id=SENTINEL)},
+                     ("'github_app.id'", _APP_ID_FORM),
+                     id="github-app-id-string"),
+        pytest.param(lambda: {"github_app": _github_app(
+            key=f"relative/{SENTINEL}")},
+            ("'github_app.key'", _APP_KEY_FORM),
+            id="github-app-relative-key"),
+        pytest.param(lambda: {"github_app": _github_app(
+            owner=f"{SENTINEL}/x")},
+            ("'github_app.owner'", _APP_OWNER_FORM),
+            id="github-app-owner-separator"),
     ]
 
 

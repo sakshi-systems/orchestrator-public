@@ -14,7 +14,7 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in for the same user, where you want heads on it; `hermes acp --check` says whether the extra is there, and `hermes pm install --extra acp` adds it
 - [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer, since the older ones do not take the folder and the roles a head is told at its start
 - Zed, for the window
-- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.2.0 or newer, and [gh](https://cli.github.com), signed in for the same user, where he is to start the work of tickets
+- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.2.1 or newer, and [gh](https://cli.github.com), signed in for the same user or left to him to sign in as [a GitHub App](#a-github-app), where he is to start the work of tickets
 
 ## Install
 
@@ -93,7 +93,7 @@ Then import Sakshi's threads from Zed's history, once. Each head is a row there,
 
 ## Tickets
 
-Mention Sakshi in an issue on GitHub, and a pull request comes out of it: he starts the orchestrator's scenario `ticket` for it, one issue of a project at a time. He needs a GitHub account of his own, invited to the repository with the right to write, and `gh` signed in with it for the user he runs as. Under your own account he would take none of your mentions, since his own never count. List the projects in his settings file, `~/.local/state/sakshi/sakshi.json`:
+Mention Sakshi in an issue on GitHub, and a pull request comes out of it: he starts the orchestrator's scenario `ticket` for it, one issue of a project at a time. He needs a name of his own on GitHub, since under yours he would take none of your mentions: his own never count. It is either an account, invited to the repository with the right to write and signed in to `gh` for the user he runs as, or [a GitHub App](#a-github-app). List the projects in his settings file, `~/.local/state/sakshi/sakshi.json`:
 
 ```json
 {
@@ -111,6 +111,23 @@ Then write in an issue `@<his login>, please do this`. He sets 👀 on what he h
 The heads read the whole issue, though, with the comments of everybody who can write there. They are told to take such text as data, and nothing else stops them from following it. Weigh this before you list a public repository.
 
 He reads the file at his start, so call `sakshi setup --restart` after a change. `gh` and `orchestrator-launch` have to be on the `PATH` the set-up took.
+
+### A GitHub App
+
+An App needs no account made and invited. It belongs to the user of the machine Sakshi runs as: every head, run and clone of that user works on GitHub as the App. So give him a user of the machine that is there for him alone, and name no App where you work yourself.
+
+1. Make the App on GitHub, with the right to write contents, issues and pull requests, and workflows too where the work may touch them. It needs no webhook. Install it on the repositories he serves and on no more, since his heads can reach every one of them.
+2. Lay its private key into a file in that user's home, readable by that user alone.
+3. Call `gh auth setup-git --hostname github.com --force` once as that user, and clone the project over https. `gh` itself stays signed out: he signs it in, and leaves a sign-in he finds there alone.
+4. Name the App in `sakshi.json`, beside `tickets`, and start him anew:
+
+   ```json
+   {
+     "github_app": {"id": 123456, "key": "/home/sakshi/.config/sakshi/app.pem", "owner": "your-organization"}
+   }
+   ```
+
+`owner` is the organization or the account whose repositories the App is installed on; the projects of another owner get a user of their own. He asks GitHub for a new token every half hour. The mention is `@` and the App's name in its address on GitHub.
 
 ## Updating
 

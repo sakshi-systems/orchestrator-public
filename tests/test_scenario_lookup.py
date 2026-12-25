@@ -77,8 +77,7 @@ def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
 
     for name, value in values.items():
         assert value in filled, name
-    assert "{" not in filled
-    assert "}" not in filled
+        assert "{" + name + "}" not in filled, name
     assert "`task-rescue`" in filled
     # A head's identity is prose, so it stands in the message unquoted.
     assert "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder" in filled

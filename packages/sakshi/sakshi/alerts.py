@@ -1,7 +1,7 @@
 """What Sakshi reports to the person, each in fixed lines: a failed review, a
 head that is not held, a head that is not compacted, a start that was
 refused, tickets not looked at, a ticket not started, a ticket whose run
-ended with ``FAIL``."""
+ended with ``FAIL``, the App's token that was not renewed."""
 
 from __future__ import annotations
 
@@ -107,5 +107,17 @@ def report_ticket_stopped(settings: NotificationSettingsProtocol,
         f"Ticket stopped: {checkout} #{number}",
         "Reason: its run ended with FAIL, and the log says where its account "
         f"lies: {log}. Mention me in the ticket once it is mended",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_token_not_renewed(settings: NotificationSettingsProtocol,
+                             log: Path, app_id: int) -> None:
+    """Compose and send the fixed two lines of an App's token that was not
+    renewed, one send, as a stop. The text carries nothing of the failure's
+    own words."""
+    text = "\n".join([
+        f"GitHub token not renewed: {app_id}",
+        f"Reason: the App gave no new token, and the log says why: {log}",
     ])
     notify(settings, text, "stop")

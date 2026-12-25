@@ -1,7 +1,8 @@
 """Sakshi, the always-running process: it starts, claims the machine
 once, holds the heads of its list, serves the review door, the heads' door
-and the window's door, runs the reviews it accepts and looks at the tickets
-of the projects its settings list.  Its commands send a
+and the window's door, runs the reviews it accepts, looks at the tickets
+of the projects its settings list and keeps the token of the GitHub App they
+name, where they name one.  Its commands send a
 review request, a hold and a release to the running process, and `window`
 joins its standard streams to it; `team` reads a repository's heads without
 it, and `hook` prints a moment's line for the provider's hook, without it
@@ -40,10 +41,12 @@ from .alerts import (
     report_ticket_not_started,
     report_ticket_stopped,
     report_tickets_not_looked_at,
+    report_token_not_renewed,
 )
 from .claude_head import ClaudeHeadRuntime
 from .claude_runtime import ClaudeRuntime
 from .codex_runtime import CodexRuntime
+from .gh_sign_in import GhSignIn, hosts_file
 from .held_heads import HeldHeads
 from .held_list import LIST_NAME, HeldList
 from .held_runtime import HeldRuntimeProtocol
@@ -60,6 +63,7 @@ from .seeds import SeedFault, lay_seeds
 from .team_heads import TeamHead, heads_of
 from .team_record import TeamRecordFault
 from .tickets import TicketLook
+from .token_renewal import TokenRenewal
 from .waiting import wait_out
 from .window import WINDOW_SOCKET_NAME, serve_window
 from .window_pipe import WindowUnavailable, join_window
@@ -169,8 +173,8 @@ class DoorProtocol(Protocol):
 
 async def _stay(directory: Path) -> None:
     """Load the settings, bind its doors, hold the listed heads, run
-    the reviews it accepts, look at the listed projects' tickets and
-    stop in order.
+    the reviews it accepts, keep the named GitHub App's token, look at
+    the listed projects' tickets and stop in order.
 
     The settings are loaded first, so a bad file stops the start with
     the loader's message and the lock released by _run, and the seeds
@@ -184,16 +188,25 @@ async def _stay(directory: Path) -> None:
     the name its message uses, under one rule. The startup line comes
     after the handlers are installed and every door is bound, and the
     first loads of the heads begin after it, so no head's wait or hang
-    delays it. The looks at tickets, one for each project listed, begin
-    beside the first loads and are not waited for, so a look that ends
-    ends nothing of Sakshi's. The stop runs in order on every way out —
-    a signal, a listener that ends, a cancellation — and a step's
-    failure does not skip the next: the looks cancelled, the intake and
+    delays it. With a GitHub App named, the renewal of its token begins
+    beside the first loads, also with no project listed, and the looks
+    at tickets, one for each project listed, begin when its first
+    asking has ended, well or not; the heads and the doors wait for
+    nothing. With none named nothing of the App is made, the looks
+    begin beside the first loads and the App's module is not imported,
+    since `sakshi hook`, which the provider calls at a session's start,
+    enters through this module and must not rest on the App's
+    libraries. Neither the looks nor the renewal is waited for while
+    Sakshi stays, so one that ends, by an error too, ends nothing of
+    Sakshi's. The stop runs in order on every way out — a signal, a
+    listener that ends, a cancellation — and a step's failure does not
+    skip the next: the looks and the renewal cancelled, the intake and
     the heads closed to new acts, the doors closed to new connections,
-    the reviews and the looks, the heads, the doors' open connections,
-    the runtime, the door tasks awaited last, so an idle connection
-    never holds a review's cancellation. The looks end first, so no run
-    is started from the stop on; a run already started lives on. A
+    the reviews, the looks and the renewal, the heads, the doors' open
+    connections, the runtime, the door tasks awaited last, so an idle
+    connection never holds a review's cancellation. The looks are
+    cancelled first, so no run is started from the stop on; a run
+    already started lives on. A
     cancellation of Sakshi during the stop waits for the stop to end
     and then surfaces. A review admitted before the refusal has begun
     when it is cut, its own run recording the failure and reporting it.
@@ -253,19 +266,21 @@ async def _stay(directory: Path) -> None:
     door_tasks = [asyncio.ensure_future(door.serve()) for _, door in doors]
     print(f"Sakshi is running. State directory: {directory}")
     signal_wait = asyncio.ensure_future(stopped.wait())
-    looks: list[asyncio.Task] = []
+    # the looks and the renewal, which the stop ends before all else
+    ended_first: list[asyncio.Task] = []
 
     async def run_every_step() -> Exception | None:
-        """The stop in order — the looks at tickets cancelled, the
-        intake and the heads closed to new acts, the doors closed to new
-        connections, the reviews and the looks waited for, the heads,
-        the doors' open connections, the runtime, the door tasks awaited
-        last — every step run whatever an earlier one raised, the first
-        Exception kept, to be raised after the last step when nothing
-        else is on its way out. A look's outside call under way has its
-        process group ended before the stop goes on. The heads' stop
-        ends a hold under way, whose answer its door writes before its
-        task ends."""
+        """The stop in order — the looks at tickets and the renewal of
+        the App's token cancelled, the intake and the heads closed to
+        new acts, the doors closed to new connections, the reviews, the
+        looks and the renewal waited for, the heads, the doors' open
+        connections, the runtime, the door tasks awaited last — every
+        step run whatever an earlier one raised, the first Exception
+        kept, to be raised after the last step when nothing else is on
+        its way out. A look's outside call under way has its process
+        group ended, and a request of the renewal under way ends, before
+        the stop goes on. The heads' stop ends a hold under way, whose
+        answer its door writes before its task ends."""
         error: Exception | None = None
 
         def keep(step: Exception) -> None:
@@ -274,8 +289,8 @@ async def _stay(directory: Path) -> None:
                 error = step
 
         signal_wait.cancel()
-        for look in looks:
-            look.cancel()
+        for task in ended_first:
+            task.cancel()
         intake.stop()
         held.close_to_new()
         # a review admitted before the refusal has begun by now: yield
@@ -290,8 +305,10 @@ async def _stay(directory: Path) -> None:
         for task in list(reviews):
             task.cancel()
         try:
-            # a look that ended by a fault gives its error up here
-            await asyncio.gather(*reviews, *looks, return_exceptions=True)
+            # a look or a renewal that ended by a fault gives its error
+            # up here
+            await asyncio.gather(*reviews, *ended_first,
+                                 return_exceptions=True)
         except Exception as step:
             keep(step)
         try:
@@ -322,10 +339,35 @@ async def _stay(directory: Path) -> None:
         await wait_out(stop_task)
         return stop_task.result()
 
+    async def look_after_the_first_asking(
+            look: TicketLook, renewal: TokenRenewal | None) -> None:
+        """Run a look, after the first asking for the App's token where
+        a renewal stands."""
+        if renewal is not None:
+            await renewal.first_asking_ended()
+        await look.run()
+
     try:
         held.start()
+        renewal: TokenRenewal | None = None
+        named = settings.github_app
+        if named is not None:
+            # imported here alone: without a named App nothing of
+            # Sakshi rests on the libraries this module brings
+            from .github_app import GitHubApp
+            renewal = TokenRenewal(
+                app=GitHubApp(app_id=named.id, key=named.key,
+                              owner=named.owner, now=time.time,
+                              transport=None),
+                sign_in=GhSignIn(hosts_file(os.environ, Path.home())),
+                app_id=named.id,
+                report=partial(report_token_not_renewed, settings,
+                               directory / LOG_NAME),
+                now=time.time,
+                sleep=asyncio.sleep)
+            ended_first.append(asyncio.ensure_future(renewal.run()))
         for project in settings.tickets:
-            looks.append(asyncio.ensure_future(TicketLook(
+            look = TicketLook(
                 checkout=project.checkout,
                 roadmap=project.roadmap,
                 records=directory / "tickets",
@@ -341,7 +383,9 @@ async def _stay(directory: Path) -> None:
                     report_ticket_stopped, settings,
                     directory / LOG_NAME),
                 sleep=asyncio.sleep,
-                parent_environment=os.environ).run()))
+                parent_environment=os.environ)
+            ended_first.append(asyncio.ensure_future(
+                look_after_the_first_asking(look, renewal)))
         await asyncio.wait({signal_wait, *door_tasks},
                            return_when=asyncio.FIRST_COMPLETED)
     except BaseException:

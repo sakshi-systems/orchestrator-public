@@ -19,6 +19,7 @@ from sakshi.alerts import (
     report_ticket_not_started,
     report_ticket_stopped,
     report_tickets_not_looked_at,
+    report_token_not_renewed,
 )
 from sakshi.reviews import ReviewFailureReason, ReviewRequest
 from tests.fakes import common_settings
@@ -209,6 +210,19 @@ def test_tickets_not_looked_at_are_reported_once_with_fixed_lines(sent):
                                  Path("/work/repo"))
     assert sent == ["\U0001f7e1 Tickets not looked at: /work/repo\n"
                     "Reason: the look failed, and the log says why: "
+                    "/state/sakshi.log"]
+
+
+# ---------------------------------------------------------------------------
+# The App's token not renewed: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_token_not_renewed_is_reported_once_with_fixed_lines(sent):
+    report_token_not_renewed(_config(["stop"]), Path("/state/sakshi.log"),
+                             4242)
+    assert sent == ["\U0001f7e1 GitHub token not renewed: 4242\n"
+                    "Reason: the App gave no new token, and the log says why: "
                     "/state/sakshi.log"]
 
 

@@ -40,6 +40,8 @@ STATE_QUERY = (
 REACTION_MUTATION = (
     "mutation($subject:ID!){addReaction(input:{subjectId:$subject,"
     "content:EYES}){reaction{content}}}")
+NAME_QUERY = "{viewer{login}}"
+NAME_FILTER = '.data.viewer.login | rtrimstr("[bot]")'
 
 #: What ``gh`` prints of a ticket that is open, of a number that does not
 #: exist and of a repository that does not exist.
@@ -103,11 +105,13 @@ class _Made(NamedTuple):
 
 def _kind(argv: list[str]) -> tuple[str, object]:
     match argv:
-        case ["gh", "api", "user", "--jq", ".login"]:
+        case ["gh", "api", "graphql", "-f", query, "--jq", names] \
+                if query == f"query={NAME_QUERY}" and names == NAME_FILTER:
             return "login", None
-        case ["gh", "issue", "list", "--mention", login, "--state", "open",
-              "--limit", "1000", "--json", "number"]:
-            return "list", login
+        case ["gh", "issue", "list", "--search", search, "--state", "open",
+              "--limit", "1000", "--json", "number"] \
+                if search == f'"{LOGIN}"':
+            return "list", LOGIN
         case ["gh", "issue", "view", number, "--json", fields] \
                 if fields == VIEW_FIELDS:
             return "view", int(number)
@@ -194,7 +198,7 @@ class _Stand:
                     {"number": number}
                     for number, texts in self.tickets.items()
                     if number not in self.closed
-                    and any(f"@{LOGIN}" in body for _, _, body in texts)
+                    and any(LOGIN in body for _, _, body in texts)
                 ]).encode())
             case "view":
                 return answered(self._view(value))
@@ -493,6 +497,18 @@ def test_an_unknown_start_of_a_closed_ticket_frees_the_project(
     assert stand.of("launch") == []
 
 
+def test_a_name_without_the_at_lists_a_ticket_and_starts_nothing(
+        stand, records):
+    stand.says(7, "alice", 1, f"what does {LOGIN} do?")
+    loop = _Loop(stand, records)
+    loop.run()
+    assert stand.values("view") == [7]
+    assert stand.of("launch") == []
+    assert stand.of("reaction") == []
+    assert loop.record == FREE_PROJECT
+    assert loop.told == []
+
+
 # ---------------------------------------------------------------------------
 # Who may write
 # ---------------------------------------------------------------------------
@@ -661,8 +677,9 @@ def test_each_call_carries_its_values(stand, records):
         "--invocation-id", start, "--from-start",
         "--arg", f"roadmap={ROADMAP}", "--arg", "target=issue-7"]
     assert [made.argv for made in stand.made] == [
-        ["gh", "api", "user", "--jq", ".login"],
-        ["gh", "issue", "list", "--mention", LOGIN, "--state", "open",
+        ["gh", "api", "graphql", "-f", f"query={NAME_QUERY}",
+         "--jq", NAME_FILTER],
+        ["gh", "issue", "list", "--search", f'"{LOGIN}"', "--state", "open",
          "--limit", "1000", "--json", "number"],
         ["gh", "issue", "view", "7", "--json", VIEW_FIELDS],
         ["gh", "api", "repos/{owner}/{repo}/collaborators/alice/permission",
@@ -699,6 +716,8 @@ def test_a_notice_beside_good_answers_changes_nothing(stand, records):
     pytest.param("login", answered(b"one\ntwo\n"), id="login-two-lines"),
     pytest.param("login", answered(b"sakshi\n", status=1),
                  id="login-non-zero-status"),
+    pytest.param("login", answered(b"sakshi[bot]\n"),
+                 id="login-still-with-bot"),
     pytest.param("list", answered(b"no tickets"), id="list-no-json"),
     pytest.param("list", answered(b'{"number": 7}'), id="list-an-object"),
     pytest.param("list", answered(b"[7]"), id="list-entry-no-object"),
@@ -939,7 +958,7 @@ def test_the_log_has_every_move_and_every_start_taken(stand, records, capsys):
         id="a-status"),
     pytest.param(
         "login", None, NOT_SIGNED_IN,
-        "gh api user: ended with status 1: not signed in", id="login"),
+        "his name: ended with status 1: not signed in", id="login"),
     pytest.param(
         "permission", None, NOT_SIGNED_IN,
         "the right to write of alice: ended with status 1: not signed in",

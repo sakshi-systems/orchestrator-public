@@ -13,6 +13,22 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v1.2.1 — 2026-12-26
+
+A head's question in a GitHub issue now names whom to mention also where the heads work on GitHub as a GitHub App, and always ends with the same line.
+
+**What to do on upgrade**
+
+No project has a step to make, and the surface stays `1.0.0`. If your project has a file of its own in `.ai-factory/scenarios/templates/` under the name `closure.md`, `reconcile.md`, `rescue.md`, `ticket-branch.md` or `ticket-pull-request.md`, it is used in place of ours and stays as it was: compare it with the shipped one before you run `ticket` under an App.
+
+- **machine** — If [Sakshi](packages/sakshi/README.md) is to go by a GitHub App (`sakshi-v0.4.0`), take this release first. The heads of v1.2.0 are told only to ask `gh` for their login, and GitHub refuses the usual call for it to an App.
+- **machine** — Move the install when no run is going. A stopped run goes on under the new one from where it stands.
+
+**What changed**
+
+- **A question ends with one fixed line:** `Answer in this ticket and mention @<name> in the answer: without the mention nothing goes on.` Until now each head worded this itself, and in one of our runs the person was not told clearly enough how to go on.
+- **The name is asked in a way an account and an App both answer.** For an account nothing else changes.
+
 ## v1.2.0 — 2026-12-26
 
 Two new scenarios carry work from its first idea to code. `decompose` has your team make one phase of the roadmap ready for a run. `ticket` takes a GitHub issue and goes the whole way: a branch, its phases decomposed and built one after another, and a pull request that you read and merge.

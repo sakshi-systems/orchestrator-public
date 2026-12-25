@@ -1,7 +1,8 @@
 """The import boundaries inside each package. In `orchestrator` an engine's
 module is imported by modules of the same engine and by the composition root
 `main` alone. In `sakshi` the client library `sakshi_acp` is imported by one
-adapter, which the module `sakshi` alone imports."""
+adapter, which the module `sakshi` alone imports. The libraries `httpx` and
+`jwt` are imported by the module `github_app` alone."""
 
 import ast
 from pathlib import Path
@@ -67,6 +68,16 @@ def test_the_client_library_is_imported_by_its_one_adapter_alone():
         if any(target.split(".")[0] == "sakshi_acp" for target in _imported_targets(SAKSHI, path))
     )
     assert importers == ["acp_session"]
+
+
+@pytest.mark.parametrize("library", ["httpx", "jwt"])
+def test_the_app_sign_in_libraries_are_imported_by_one_module_alone(library):
+    importers = sorted(
+        _module_name(SAKSHI, path)
+        for path in SAKSHI.rglob("*.py")
+        if any(target.split(".")[0] == library for target in _imported_targets(SAKSHI, path))
+    )
+    assert importers == ["github_app"]
 
 
 def test_the_adapter_is_imported_by_sakshi_alone():

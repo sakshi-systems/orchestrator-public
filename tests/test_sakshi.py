@@ -10,7 +10,11 @@ refused start ends with 0 and is reported. `setup` refuses another system
 and root, and hands the machine in to the acts, which no test here calls.
 The root looks at the tickets of each project its settings list and at none
 where they list none, the stop cuts a look under way before the doors close,
-and a look that ends by an error leaves Sakshi running.
+and a look that ends by an error leaves Sakshi running. With a GitHub App
+named the root lays its token in `gh`'s sign-in, also with no project listed,
+its looks wait for the first asking and go on after one that failed, and the
+stop ends a request under way before the runtime is closed. With none named
+it starts and looks without importing the App's module.
 
 Every test that starts Sakshi uses a short directory under /tmp: on
 macOS a socket path of 104 bytes or more does not bind, and /tmp
@@ -39,6 +43,7 @@ import pytest
 from foundation import alert_send
 from foundation.locator import HeadIdentity, LocatorFault, read_address
 from foundation.outside_call import OutsideResult
+from sakshi import github_app as github_app_module
 from sakshi import sakshi as sakshi_module
 from sakshi.adapter import CODEX
 from sakshi.agent_session import PAGE_BOUNDS
@@ -1107,7 +1112,7 @@ def test_with_a_project_listed_its_tickets_are_looked_at(
 
     def answer(argv: list[str]) -> bytes:
         match argv:
-            case ["gh", "api", "user", *_]:
+            case ["gh", "api", "graphql", "-f", "query={viewer{login}}", *_]:
                 return b"sakshi\n"
             case ["gh", "issue", "list", *_]:
                 return b'[{"number": 7}]'
@@ -1135,7 +1140,9 @@ def test_with_a_project_listed_its_tickets_are_looked_at(
         await asyncio.wait_for(staying, TIMEOUT)
 
     asyncio.run(scenario())
-    assert calls[0][0] == ["gh", "api", "user", "--jq", ".login"]
+    assert calls[0][0] == [
+        "gh", "api", "graphql", "-f", "query={viewer{login}}",
+        "--jq", '.data.viewer.login | rtrimstr("[bot]")']
     for _argv, cwd, environment in calls:
         assert cwd == checkout
         assert parent_name not in environment
@@ -1265,6 +1272,185 @@ def test_a_look_that_ends_by_an_error_leaves_sakshi_running(
         await asyncio.wait_for(staying, TIMEOUT)
 
     asyncio.run(scenario())
+
+
+_GITHUB_APP = {"id": 4242, "key": "/nowhere/app.pem", "owner": "Some_Owner"}
+
+
+class _StandInApp:
+    """In the App's place: it takes the constructor's keywords, and each
+    test answers the two questions in its own way."""
+
+    def __init__(self, *, app_id, key, owner, now, transport) -> None:
+        self.app_id = app_id
+        self.key = key
+        self.owner = owner
+
+
+def _sign_in_folder(tmp_path: Path, monkeypatch) -> Path:
+    """A folder of the test's own as ``gh``'s, so that no real sign-in is
+    touched."""
+    folder = tmp_path / "gh"
+    monkeypatch.setenv("GH_CONFIG_DIR", str(folder))
+    return folder
+
+
+def test_the_looks_wait_for_the_first_asking_and_go_on_after_it_failed(
+        tmp_path, monkeypatch) -> None:
+    state = _short("state")
+    _checkout, tickets = _ticket_projects()
+    (state / "sakshi.json").write_text(
+        json.dumps({"github_app": _GITHUB_APP, "tickets": tickets}),
+        encoding="utf-8")
+    folder = _sign_in_folder(tmp_path, monkeypatch)
+    calls: list[list[str]] = []
+
+    async def scenario() -> None:
+        asked = asyncio.Event()
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        class FailingApp(_StandInApp):
+            async def installation(self):
+                asked.set()
+                await release.wait()
+                raise RuntimeError("no installation")
+
+        async def call(argv, *, cwd, environment, bound):
+            calls.append(list(argv))
+            entered.set()
+            return OutsideResult(0, b"[]", b"")
+
+        monkeypatch.setattr(github_app_module, "GitHubApp", FailingApp)
+        monkeypatch.setattr(sakshi_module, "call_outside", call)
+        staying = asyncio.ensure_future(_stay(state))
+        await asyncio.wait_for(asked.wait(), TIMEOUT)
+        await asyncio.sleep(0.2)
+        assert calls == []
+        release.set()
+        await asyncio.wait_for(entered.wait(), TIMEOUT)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert not (folder / "hosts.yml").exists()
+
+
+def test_the_token_is_laid_where_no_project_is_listed(
+        tmp_path, monkeypatch) -> None:
+    state = _short("state")
+    (state / "sakshi.json").write_text(
+        json.dumps({"github_app": _GITHUB_APP}), encoding="utf-8")
+    hosts = _sign_in_folder(tmp_path, monkeypatch) / "hosts.yml"
+    made: list[_StandInApp] = []
+
+    class AnsweringApp(_StandInApp):
+        def __init__(self, **keywords) -> None:
+            super().__init__(**keywords)
+            made.append(self)
+
+        async def installation(self):
+            return github_app_module.Installation(77, "sakshi-app")
+
+        async def token(self, installation_id):
+            return f"token-of-{installation_id}"
+
+    monkeypatch.setattr(github_app_module, "GitHubApp", AnsweringApp)
+
+    async def scenario() -> None:
+        staying = asyncio.ensure_future(_stay(state))
+        async with asyncio.timeout(TIMEOUT):
+            while not hosts.exists():
+                await asyncio.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert json.loads(hosts.read_text(encoding="utf-8")) == {"github.com": {
+        "oauth_token": "token-of-77", "user": "sakshi-app[bot]",
+        "git_protocol": "https"}}
+    [app] = made
+    assert (app.app_id, app.key, app.owner) == (
+        4242, Path("/nowhere/app.pem"), "Some_Owner")
+
+
+def test_a_stop_during_a_request_ends_it_before_the_runtime_is_closed(
+        tmp_path, git_stand, monkeypatch) -> None:
+    order: list[str] = []
+    state = _stop_fixture(git_stand)
+    _checkout, tickets = _ticket_projects()
+    settings_path = state / "sakshi.json"
+    payload = json.loads(settings_path.read_text(encoding="utf-8"))
+    settings_path.write_text(json.dumps(
+        {**payload, "github_app": _GITHUB_APP, "tickets": tickets}),
+        encoding="utf-8")
+    _sign_in_folder(tmp_path, monkeypatch)
+    calls: list[list[str]] = []
+
+    class RecordingRuntime(FakeRuntime):
+        async def aclose(self) -> None:
+            order.append("runtime")
+
+    runtime = RecordingRuntime({})
+    monkeypatch.setattr(sakshi_module, "ClaudeHeadRuntime",
+                        lambda **kwargs: runtime)
+
+    async def scenario() -> None:
+        asked = asyncio.Event()
+
+        class HangingApp(_StandInApp):
+            async def installation(self):
+                asked.set()
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    order.append("asking cut")
+                    await asyncio.sleep(0.2)
+                    order.append("asking ended")
+                    raise
+
+        async def call(argv, *, cwd, environment, bound):
+            calls.append(list(argv))
+            return OutsideResult(0, b"[]", b"")
+
+        monkeypatch.setattr(github_app_module, "GitHubApp", HangingApp)
+        monkeypatch.setattr(sakshi_module, "call_outside", call)
+        staying = asyncio.ensure_future(_stay(state))
+        await asyncio.wait_for(asked.wait(), TIMEOUT)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert order == ["asking cut", "asking ended", "runtime"]
+    # the first asking ending at the stop begins no look
+    assert calls == []
+
+
+def test_with_no_app_named_its_module_is_not_imported_and_nothing_waits(
+        tmp_path, monkeypatch) -> None:
+    state = _short("state")
+    _checkout, tickets = _ticket_projects()
+    (state / "sakshi.json").write_text(
+        json.dumps({"tickets": tickets}), encoding="utf-8")
+    folder = _sign_in_folder(tmp_path, monkeypatch)
+    # an import of the module now fails
+    monkeypatch.setitem(sys.modules, "sakshi.github_app", None)
+
+    async def scenario() -> None:
+        entered = asyncio.Event()
+
+        async def call(argv, *, cwd, environment, bound):
+            entered.set()
+            return OutsideResult(0, b"[]", b"")
+
+        monkeypatch.setattr(sakshi_module, "call_outside", call)
+        staying = asyncio.ensure_future(_stay(state))
+        await asyncio.wait_for(entered.wait(), TIMEOUT)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert not folder.exists()
 
 
 def _lay_head(repository: Path, owner: str, number: str, runtime: str,

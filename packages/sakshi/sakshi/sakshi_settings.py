@@ -27,6 +27,8 @@ SETTINGS_NAME = "sakshi.json"
 
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _ENVIRONMENT_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+# of both cases, unlike a slug
+_OWNER_NAME = r"[A-Za-z0-9_-]+"
 # the parent session's messaging and identity, which a role never
 # inherits even when the settings list them
 PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
@@ -37,9 +39,10 @@ PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
                         "CODEX_TOOL_CALL_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
               "telegram_chat_id", "telegram_alerts", "repositories",
-              "tickets")
+              "tickets", "github_app")
 _REPOSITORY_KEYS = ("checkout", "team")
 _TICKETS_KEYS = ("checkout", "roadmap")
+_GITHUB_APP_KEYS = ("id", "key", "owner")
 _TEAM_KEYS = ("memory", "deadline_seconds", "roles", "musafir")
 _TEAM_REQUIRED = ("memory", "deadline_seconds")
 _ROLE_KEYS = ("seed", "user", "model", "effort", "head")
@@ -94,10 +97,20 @@ class TicketProject:
 
 
 @dataclass(frozen=True)
+class GitHubAppSettings:
+    """The GitHub App Sakshi goes by: its id, the file of its private
+    key and the owner it is installed on."""
+
+    id: int
+    key: Path
+    owner: str
+
+
+@dataclass(frozen=True)
 class SakshiSettings:
     """Everything Sakshi reads from its settings file. An absent file
-    is no repository and no project whose tickets are looked at, a valid
-    Sakshi that refuses every request."""
+    is no repository, no project whose tickets are looked at and no
+    GitHub App, a valid Sakshi that refuses every request."""
 
     workspace_root: Path | None = None
     environment: list[str] = field(default_factory=list)
@@ -106,6 +119,7 @@ class SakshiSettings:
     telegram_alerts: list[str] = field(default_factory=list)
     repositories: dict[str, ReviewedRepository] = field(default_factory=dict)
     tickets: list[TicketProject] = field(default_factory=list)
+    github_app: GitHubAppSettings | None = None
 
 
 def _fail(key: str, requirement: str, path: Path) -> NoReturn:
@@ -297,6 +311,28 @@ def _tickets(value: object, path: Path) -> list[TicketProject]:
     return projects
 
 
+def _github_app(value: object, path: Path) -> GitHubAppSettings:
+    """The GitHub App Sakshi goes by, all of its keys owed."""
+    if not isinstance(value, dict):
+        _fail("github_app", "must be an object", path)
+    for name in value:
+        if name not in _GITHUB_APP_KEYS:
+            _fail(f"github_app.{name}", "unknown key", path)
+    for name in _GITHUB_APP_KEYS:
+        if name not in value:
+            _missing(f"github_app.{name}", path)
+    app_id = value["id"]
+    # ``bool`` is an ``int`` too, and no App's id.
+    if type(app_id) is not int or app_id <= 0:
+        _fail("github_app.id", "must be a whole number above 0", path)
+    key = _absolute_path("github_app.key", value["key"], path)
+    owner = value["owner"]
+    if not isinstance(owner, str) or re.fullmatch(_OWNER_NAME, owner) is None:
+        _fail("github_app.owner",
+              "must be one or more letters, digits, '-' and '_'", path)
+    return GitHubAppSettings(id=app_id, key=key, owner=owner)
+
+
 def load_sakshi_settings(path: Path) -> SakshiSettings:
     """Read and validate Sakshi's settings file, refusing a bad one by
     key with the file named. No value is converted: a string stays a
@@ -386,6 +422,10 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
     if "tickets" in data:
         tickets = _tickets(data["tickets"], path)
 
+    github_app = None
+    if "github_app" in data:
+        github_app = _github_app(data["github_app"], path)
+
     # one seed directory names one source, across every team
     sources: dict[Path, tuple[str, str]] = {}
     for name, repository in repositories.items():
@@ -418,4 +458,5 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
         telegram_alerts=telegram_alerts,
         repositories=repositories,
         tickets=tickets,
+        github_app=github_app,
     )

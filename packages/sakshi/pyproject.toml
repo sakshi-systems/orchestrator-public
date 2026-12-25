@@ -1,11 +1,13 @@
 [project]
 name = "sakshi"
-version = "0.3.0"
+version = "0.4.0"
 description = "The always-running process that holds a person's heads, shows them in Zed and has pull requests reviewed"
 requires-python = ">=3.12"
 dependencies = [
     "sakshi-acp @ git+https://github.com/sakshi-systems/sakshi-acp@v0.2.0",
     "sakshi-systems-foundation",
+    "httpx==0.28.1",
+    "pyjwt[crypto]==2.13.0",
 ]
 
 [build-system]
