@@ -3,8 +3,8 @@ key with the file named.
 
 Standard library only, beside ``reviews``, whose repository and slug
 forms these settings share, and the foundation's ``locator``, for the
-form of a head's number. Nothing of the run, the flow or Sakshi's
-root is imported.
+form of a head's number and the rule of one path component. Nothing of
+the run, the flow or Sakshi's root is imported.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-from foundation.locator import is_head_number
+from foundation.locator import is_head_number, is_single_component
 
 from .reviews import (USER_NAME, is_repository, is_slug, is_user_name,
                       same_repository)
@@ -36,8 +36,10 @@ PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
                         "CODEX_SESSION_ID",
                         "CODEX_TOOL_CALL_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
-              "telegram_chat_id", "telegram_alerts", "repositories")
+              "telegram_chat_id", "telegram_alerts", "repositories",
+              "tickets")
 _REPOSITORY_KEYS = ("checkout", "team")
+_TICKETS_KEYS = ("checkout", "roadmap")
 _TEAM_KEYS = ("memory", "deadline_seconds", "roles", "musafir")
 _TEAM_REQUIRED = ("memory", "deadline_seconds")
 _ROLE_KEYS = ("seed", "user", "model", "effort", "head")
@@ -83,9 +85,19 @@ class ReviewedRepository:
 
 
 @dataclass(frozen=True)
+class TicketProject:
+    """One project whose tickets are looked at: its checkout and the
+    name of the roadmap its tickets' phases go into."""
+
+    checkout: Path
+    roadmap: str
+
+
+@dataclass(frozen=True)
 class SakshiSettings:
     """Everything Sakshi reads from its settings file. An absent file
-    is no repository, a valid Sakshi that refuses every request."""
+    is no repository and no project whose tickets are looked at, a valid
+    Sakshi that refuses every request."""
 
     workspace_root: Path | None = None
     environment: list[str] = field(default_factory=list)
@@ -93,6 +105,7 @@ class SakshiSettings:
     telegram_chat_id: str | None = None
     telegram_alerts: list[str] = field(default_factory=list)
     repositories: dict[str, ReviewedRepository] = field(default_factory=dict)
+    tickets: list[TicketProject] = field(default_factory=list)
 
 
 def _fail(key: str, requirement: str, path: Path) -> NoReturn:
@@ -249,6 +262,41 @@ def _repository(name: str, value: object, path: Path) -> ReviewedRepository:
     return ReviewedRepository(checkout=checkout, team=team)
 
 
+def _tickets(value: object, path: Path) -> list[TicketProject]:
+    """The projects whose tickets are looked at, no two of them on one
+    directory. An entry is named by its place in the list."""
+    if not isinstance(value, list):
+        _fail("tickets", "must be a list", path)
+    projects: list[TicketProject] = []
+    directories: dict[Path, str] = {}
+    for place, entry in enumerate(value):
+        key = f"tickets[{place}]"
+        if not isinstance(entry, dict):
+            _fail(key, "must be an object", path)
+        for name in entry:
+            if name not in _TICKETS_KEYS:
+                _fail(f"{key}.{name}", "unknown key", path)
+        for name in _TICKETS_KEYS:
+            if name not in entry:
+                _missing(f"{key}.{name}", path)
+        checkout_key = f"{key}.checkout"
+        checkout = _absolute_path(checkout_key, entry["checkout"], path)
+        roadmap = entry["roadmap"]
+        if not is_single_component(roadmap):
+            _fail(f"{key}.roadmap", "must be one path component", path)
+        try:
+            directory = checkout.resolve()
+        except (RuntimeError, OSError):
+            _fail(checkout_key, "must be a path that can be resolved", path)
+        if directory in directories:
+            _fail(checkout_key,
+                  f"names the same directory as '{directories[directory]}'",
+                  path)
+        directories[directory] = checkout_key
+        projects.append(TicketProject(checkout=checkout, roadmap=roadmap))
+    return projects
+
+
 def load_sakshi_settings(path: Path) -> SakshiSettings:
     """Read and validate Sakshi's settings file, refusing a bad one by
     key with the file named. No value is converted: a string stays a
@@ -334,6 +382,10 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
     if repositories and workspace_root is None:
         _missing("workspace_root", path, "required when any repository is listed")
 
+    tickets: list[TicketProject] = []
+    if "tickets" in data:
+        tickets = _tickets(data["tickets"], path)
+
     # one seed directory names one source, across every team
     sources: dict[Path, tuple[str, str]] = {}
     for name, repository in repositories.items():
@@ -365,4 +417,5 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
         telegram_chat_id=telegram_chat_id,
         telegram_alerts=telegram_alerts,
         repositories=repositories,
+        tickets=tickets,
     )

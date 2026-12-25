@@ -1,7 +1,7 @@
 """The set-up of a person's machine: the acts that lay the adapters in Sakshi's
 state directory, the held heads' Hermes profile where the person has Hermes, the
 head's line in the person's Claude settings and the service that starts Sakshi,
-the act that starts her anew by that service, and the act that takes away what
+the act that starts him anew by that service, and the act that takes away what
 was laid, the profile excepted, and their order.
 
 What these acts know of the machine is a field of `Machine`, handed in: nothing
@@ -65,7 +65,7 @@ from .sakshi_settings import SETTINGS_NAME, load_sakshi_settings
 @dataclass(frozen=True)
 class Machine:
     """The machine as the set-up knows it: the person's home, the number of the
-    user, the environment of the call, Sakshi's state directory and her log.
+    user, the environment of the call, Sakshi's state directory and his log.
 
     ``living`` says whether a Sakshi lives, ``runtimes`` are the names a listed
     head's runtime may have, ``run`` takes an argument list and gives the exit
@@ -137,8 +137,8 @@ def _refuse_in_a_head(machine: Machine) -> None:
 
 
 def _ask_state(machine: Machine) -> None:
-    """Read Sakshi's settings and her list for their refusals alone: a file that
-    would refuse her start refuses the act."""
+    """Read Sakshi's settings and his list for their refusals alone: a file that
+    would refuse his start refuses the act."""
     load_sakshi_settings(machine.state / SETTINGS_NAME)
     HeldList.read(machine.state / LIST_NAME, machine.runtimes)
 
@@ -156,12 +156,12 @@ def _end_service(machine: Machine, file: Path) -> None:
 
 
 def _start_service(machine: Machine, file: Path) -> None:
-    """Load the service, which starts Sakshi, and say where her log is."""
+    """Load the service, which starts Sakshi, and say where his log is."""
     status, output = machine.run(bootstrap(machine.user, file))
     if status != 0:
         raise SystemExit(_failed(
             "Cannot load the service", "launchctl", status, output))
-    print(f"Sakshi is starting. Her log is {machine.log}")
+    print(f"Sakshi is starting. His log is {machine.log}")
 
 
 def _lay(file: Path, text: str) -> str:
@@ -344,7 +344,7 @@ def set_up(machine: Machine) -> None:
     print(f"Service: {done}, {file}")
 
     if machine.living():
-        print("Sakshi is running and goes on as she is. To start her anew, "
+        print("Sakshi is running and goes on as he is. To start him anew, "
               "call sakshi setup --restart in a terminal; it cuts a turn that "
               "does not end in time.")
     else:
@@ -364,10 +364,10 @@ def set_up(machine: Machine) -> None:
 
 def start_anew(machine: Machine) -> None:
     """End the service, wait until it is gone and load it from the file that
-    stands. Where no Sakshi lives, the same steps start her.
+    stands. Where no Sakshi lives, the same steps start him.
 
     What this act refuses is asked before the service is touched, so that a
-    refusal leaves a living Sakshi as she is. Whether one still lives is asked
+    refusal leaves a living Sakshi as he is. Whether one still lives is asked
     before the load: a start that finds the lock held is refused with status 0,
     and nothing is tried after it."""
     _refuse_in_a_head(machine)
@@ -379,8 +379,8 @@ def start_anew(machine: Machine) -> None:
     _end_service(machine, file)
     if machine.living():
         raise SystemExit("A Sakshi is still running although the service is "
-                         "gone, so none was started. If she was started by "
-                         "hand, end her where she was started; then call "
+                         "gone, so none was started. If he was started by "
+                         "hand, end him where he was started; then call "
                          "sakshi setup --restart again")
     _start_service(machine, file)
 
@@ -390,7 +390,7 @@ def take_away(machine: Machine) -> None:
     file, then take out the head's line and remove the adapters' folders. The
     file stays where the service may still be loaded.
 
-    The line and the adapters go after her end, so that none of them goes from
+    The line and the adapters go after his end, so that none of them goes from
     under a living head: where a Sakshi lives that the service did not start,
     they all stay.
 
@@ -413,9 +413,9 @@ def take_away(machine: Machine) -> None:
     if machine.living():
         raise SystemExit("A Sakshi is still running which the service did not "
                          "start, so the head's line and the adapters stay. End "
-                         "her where she was started, then call sakshi setup "
+                         "him where he was started, then call sakshi setup "
                          "--remove again: it takes away the rest")
-    # Read again: the wait for her end can take a minute, in which Claude may
+    # Read again: the wait for his end can take a minute, in which Claude may
     # have written the file.
     standing, text = _changed(settings, without_line)
     done = "not there"

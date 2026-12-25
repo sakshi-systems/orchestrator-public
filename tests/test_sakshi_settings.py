@@ -11,6 +11,7 @@ from sakshi.sakshi_settings import (
     SETTINGS_NAME,
     RoleSettings,
     SakshiSettings,
+    TicketProject,
     load_sakshi_settings,
 )
 
@@ -177,6 +178,94 @@ def test_two_spellings_of_one_seed_with_two_sources_refuse(
     assert str(seeds_dir / "role") not in message
 
 
+def _project(checkout="/srv/checkouts/name", roadmap="ROADMAP") -> dict:
+    return {"checkout": checkout, "roadmap": roadmap}
+
+
+def test_tickets_load_in_the_file_s_order(tmp_path) -> None:
+    # no repository and no workspace root, and neither path exists
+    settings = load_sakshi_settings(_settings_file(tmp_path, {"tickets": [
+        _project("/srv/checkouts/two", "ROADMAP"),
+        _project("/srv/checkouts/one", "someone"),
+    ]}))
+    assert settings.tickets == [
+        TicketProject(checkout=Path("/srv/checkouts/two"), roadmap="ROADMAP"),
+        TicketProject(checkout=Path("/srv/checkouts/one"), roadmap="someone"),
+    ]
+    assert settings.repositories == {}
+    assert settings.workspace_root is None
+
+
+def test_no_tickets_key_is_no_project(tmp_path) -> None:
+    settings = load_sakshi_settings(_settings_file(tmp_path, _settings()))
+    assert settings.tickets == []
+
+
+@pytest.mark.parametrize(("entries", "needles"), [
+    pytest.param([_project(), {"roadmap": "ROADMAP"}],
+                 ("Missing 'tickets[1].checkout'",),
+                 id="checkout-missing"),
+    pytest.param([{"checkout": "/srv/checkouts/name"}],
+                 ("Missing 'tickets[0].roadmap'",),
+                 id="roadmap-missing"),
+    pytest.param([_project(roadmap="")],
+                 ("'tickets[0].roadmap'", "must be one path component"),
+                 id="roadmap-empty"),
+    pytest.param([_project(), _project("/srv/checkouts/other", "..")],
+                 ("'tickets[1].roadmap'", "must be one path component"),
+                 id="roadmap-parent"),
+])
+def test_a_bad_tickets_entry_is_refused(tmp_path, entries, needles) -> None:
+    path = _settings_file(tmp_path, {"tickets": entries})
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(path)
+    message = str(raised.value)
+    assert str(path) in message
+    for needle in needles:
+        assert needle in message
+
+
+def _spelled_twice(tmp_path) -> tuple[Path, str]:
+    directory = tmp_path / "checkout"
+    directory.mkdir()
+    return directory, str(directory / ".." / "checkout")
+
+
+def _linked_twice(tmp_path) -> tuple[Path, str]:
+    directory = tmp_path / "checkout"
+    directory.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(directory, target_is_directory=True)
+    return directory, str(link)
+
+
+@pytest.mark.parametrize("lay_two", [_spelled_twice, _linked_twice])
+def test_two_checkouts_on_one_directory_refuse(tmp_path, lay_two) -> None:
+    directory, again = lay_two(tmp_path)
+    path = _settings_file(tmp_path, {"tickets": [
+        _project(str(directory)), _project(again, "someone")]})
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(path)
+    message = str(raised.value)
+    assert str(path) in message
+    assert "'tickets[1].checkout'" in message
+    assert "names the same directory as 'tickets[0].checkout'" in message
+    assert str(directory) not in message
+    assert again not in message
+
+
+def test_a_checkout_that_cannot_be_resolved_is_refused(
+        tmp_path, monkeypatch) -> None:
+    _looping_resolve(monkeypatch)
+    path = _settings_file(tmp_path, {"tickets": [_project()]})
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(path)
+    message = str(raised.value)
+    assert str(path) in message
+    assert "'tickets[0].checkout'" in message
+    assert "must be a path that can be resolved" in message
+
+
 # a value the file holds, planted at every site that once printed one
 SENTINEL = "5eCreT-token-9f1a"
 
@@ -273,6 +362,27 @@ def _sentinel_payloads():
             ("'repositories.owner/name.team.roles.razor.source'",
              "names a second source"),
             id="second-source"),
+        pytest.param(lambda: {"tickets": SENTINEL},
+                     ("'tickets'", "must be a list"),
+                     id="tickets-string"),
+        pytest.param(lambda: {"tickets": [_project(), SENTINEL]},
+                     ("'tickets[1]'", "must be an object"),
+                     id="tickets-entry-string"),
+        pytest.param(lambda: {"tickets": [
+            {**_project(), "extra": SENTINEL}]},
+            ("'tickets[0].extra'", "unknown key"),
+            id="unknown-tickets-key"),
+        pytest.param(lambda: {"tickets": [
+            _project(), _project(f"relative/{SENTINEL}")]},
+            ("'tickets[1].checkout'", "must be an absolute path"),
+            id="tickets-relative-checkout"),
+        pytest.param(lambda: {"tickets": [_project(roadmap=[SENTINEL])]},
+                     ("'tickets[0].roadmap'", "must be one path component"),
+                     id="tickets-roadmap-list"),
+        pytest.param(lambda: {"tickets": [
+            _project(), _project("/srv/checkouts/other", f"{SENTINEL}/x")]},
+            ("'tickets[1].roadmap'", "must be one path component"),
+            id="tickets-roadmap-separator"),
     ]
 
 

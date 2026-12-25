@@ -75,6 +75,33 @@ class SurfaceRefusal(Exception):
     """
 
 
+class TreeHeldRefusal(Exception):
+    """Raised when a `run` finds a tree it commits into held by another run.
+
+    A deliberate sibling of the halt, never a HaltError subclass: a halt ends
+    a run, a refusal answers a command. Its message is exactly one line naming
+    the tree; it is printed on standard error, with exit status 1 from a direct
+    `run` and status 3 from the launcher. The behaviour is
+    docs/launcher/reference.md, in its section "Project lock".
+    """
+
+
+class TreeLockRefusal(Exception):
+    """Raised when a tree a `run` commits into cannot be locked for any reason
+    but another run holding it: one in no repository or whose git does not
+    answer among them.
+
+    It is raised too for a received lock descriptor that is not open, whose
+    line names the number in place of a tree.
+
+    A deliberate sibling of the halt, never a HaltError subclass: a halt ends
+    a run, a refusal answers a command. Its message is exactly one line naming
+    the tree and what git or the system said; it is printed on standard error,
+    with exit status 1 from a direct `run` and status 2 from the launcher. The
+    behaviour is docs/launcher/reference.md, in its section "Project lock".
+    """
+
+
 class ScenarioRefusal(Exception):
     """Raised when a scenario name cannot be resolved or its file is refused at load.
 

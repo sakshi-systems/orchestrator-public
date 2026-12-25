@@ -8,6 +8,9 @@ and nothing where `SAKSHI_HEAD` names no head's folder. The root holds a head
 on `claude`, on `codex` and on `hermes`. For a service a
 refused start ends with 0 and is reported. `setup` refuses another system
 and root, and hands the machine in to the acts, which no test here calls.
+The root looks at the tickets of each project its settings list and at none
+where they list none, the stop cuts a look under way before the doors close,
+and a look that ends by an error leaves Sakshi running.
 
 Every test that starts Sakshi uses a short directory under /tmp: on
 macOS a socket path of 104 bytes or more does not bind, and /tmp
@@ -35,6 +38,7 @@ import pytest
 
 from foundation import alert_send
 from foundation.locator import HeadIdentity, LocatorFault, read_address
+from foundation.outside_call import OutsideResult
 from sakshi import sakshi as sakshi_module
 from sakshi.adapter import CODEX
 from sakshi.agent_session import PAGE_BOUNDS
@@ -50,7 +54,9 @@ from sakshi.review_door import ask
 from sakshi.review_intake import ReviewIntake
 from sakshi.reviews import ReviewRequest
 from sakshi.sakshi import DoorFault, _run_for_a_service, _stay
+from sakshi.sakshi_settings import PARENT_SESSION_NAMES
 from sakshi.seeds import SeedFault
+from sakshi.ticket_state import ProjectState, read_record
 
 from tests.held_fakes import ENTRY, FOLDER, FakeClock, FakeOpener
 from tests.test_adapter import lay
@@ -595,7 +601,7 @@ def test_a_refused_list_of_heads_is_printed_and_reported_for_a_service(
 
     assert str(heads) in capsys.readouterr().err
     assert sent == [f"\U0001f7e1 Sakshi did not start\n"
-                    f"Reason: her start was refused, and the log says why: "
+                    f"Reason: his start was refused, and the log says why: "
                     f"{state / 'sakshi.log'}"]
 
 
@@ -1073,6 +1079,188 @@ def test_an_open_window_is_closed_after_the_heads_have_stopped(
                     for head in listed["result"]["sessions"]] == [FOLDER]
 
             session.close_gate.set()
+            assert await _window_end(reader) == b""
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+
+
+def _ticket_projects() -> tuple[Path, list[dict]]:
+    """A checkout and the `tickets` of a settings file that list it."""
+    checkout = _short("checkout")
+    return checkout, [{"checkout": str(checkout), "roadmap": "ROADMAP"}]
+
+
+def test_with_a_project_listed_its_tickets_are_looked_at(
+        monkeypatch) -> None:
+    state = _short("state")
+    checkout, tickets = _ticket_projects()
+    (state / "sakshi.json").write_text(
+        json.dumps({"tickets": tickets}), encoding="utf-8")
+    parent_name = PARENT_SESSION_NAMES[0]
+    monkeypatch.setenv(parent_name, "of the parent")
+    calls: list[tuple[list[str], Path, dict]] = []
+    texts = json.dumps({
+        "number": 7, "id": "I_7", "author": {"login": "alice"},
+        "body": "@sakshi please", "createdAt": "2026-12-20T10:00:00Z",
+        "comments": []}).encode()
+
+    def answer(argv: list[str]) -> bytes:
+        match argv:
+            case ["gh", "api", "user", *_]:
+                return b"sakshi\n"
+            case ["gh", "issue", "list", *_]:
+                return b'[{"number": 7}]'
+            case ["gh", "issue", "view", *_]:
+                return texts
+            case ["gh", "api", "graphql", *_]:
+                return b'{"data":{}}\n'
+            case ["gh", "api", *_]:
+                return b"write\n"
+        return b""
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        async def call(argv, *, cwd, environment, bound):
+            calls.append((list(argv), cwd, dict(environment)))
+            if argv[0] == "orchestrator-launch":
+                started.set()
+            return OutsideResult(0, answer(list(argv)), b"")
+
+        monkeypatch.setattr(sakshi_module, "call_outside", call)
+        staying = asyncio.ensure_future(_stay(state))
+        await asyncio.wait_for(started.wait(), TIMEOUT)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert calls[0][0] == ["gh", "api", "user", "--jq", ".login"]
+    for _argv, cwd, environment in calls:
+        assert cwd == checkout
+        assert parent_name not in environment
+    record = read_record(state / "tickets", checkout)
+    assert (record.state, record.ticket) == (ProjectState.WORKING, 7)
+    [launch] = [argv for argv, _cwd, _environment in calls
+                if argv[0] == "orchestrator-launch"]
+    assert launch[launch.index("--invocation-id") + 1] == record.start
+
+
+def test_with_no_project_listed_no_outside_call_is_made(
+        monkeypatch) -> None:
+    state = _short("state")
+    (state / "sakshi.json").write_text("{}", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    async def call(argv, *, cwd, environment, bound):
+        calls.append(list(argv))
+        return OutsideResult(0, b"[]", b"")
+
+    monkeypatch.setattr(sakshi_module, "call_outside", call)
+
+    async def scenario() -> None:
+        staying = asyncio.ensure_future(_stay(state))
+        async with asyncio.timeout(TIMEOUT):
+            while not _ready(state):
+                await asyncio.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert calls == []
+
+
+def test_the_stop_cuts_a_look_before_the_doors_close(
+        git_stand, monkeypatch) -> None:
+    order: list[str] = []
+    state = _stop_fixture(git_stand)
+    _checkout, tickets = _ticket_projects()
+    settings_path = state / "sakshi.json"
+    payload = json.loads(settings_path.read_text(encoding="utf-8"))
+    settings_path.write_text(
+        json.dumps({**payload, "tickets": tickets}), encoding="utf-8")
+
+    class RecordingIntake(ReviewIntake):
+        def stop(self) -> None:
+            order.append("intake")
+            super().stop()
+
+    real_serve = sakshi_module.serve
+
+    def recording_serve(directory, intake):
+        door = real_serve(directory, intake)
+        real_aclose = door.aclose
+
+        def recording_aclose() -> None:
+            order.append("door")
+            real_aclose()
+
+        door.aclose = recording_aclose
+        return door
+
+    class RecordingRuntime(FakeRuntime):
+        async def aclose(self) -> None:
+            order.append("runtime")
+
+    runtime = RecordingRuntime({})
+    monkeypatch.setattr(sakshi_module, "ReviewIntake", RecordingIntake)
+    monkeypatch.setattr(sakshi_module, "serve", recording_serve)
+    monkeypatch.setattr(sakshi_module, "ClaudeHeadRuntime",
+                        lambda **kwargs: runtime)
+
+    async def scenario() -> None:
+        entered = asyncio.Event()
+
+        async def call(argv, *, cwd, environment, bound):
+            entered.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                order.append("look cut")
+                await asyncio.sleep(0.2)
+                order.append("look ended")
+                raise
+
+        monkeypatch.setattr(sakshi_module, "call_outside", call)
+        staying = asyncio.ensure_future(_stay(state))
+        await asyncio.wait_for(entered.wait(), TIMEOUT)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert order == ["intake", "look cut", "door", "look ended", "runtime"]
+
+
+def test_a_look_that_ends_by_an_error_leaves_sakshi_running(
+        monkeypatch) -> None:
+    state = _short("state")
+    _checkout, tickets = _ticket_projects()
+    (state / "sakshi.json").write_text(
+        json.dumps({"tickets": tickets}), encoding="utf-8")
+
+    async def scenario() -> None:
+        ran = asyncio.Event()
+
+        class BrokenLook:
+            def __init__(self, *, checkout, roadmap, records, call,
+                         fresh_start, report_not_looked_at,
+                         report_not_started, report_stopped, sleep,
+                         parent_environment) -> None:
+                pass
+
+            async def run(self) -> None:
+                ran.set()
+                raise RuntimeError("the look broke")
+
+        monkeypatch.setattr(sakshi_module, "TicketLook", BrokenLook)
+        staying = asyncio.ensure_future(_stay(state))
+        await asyncio.wait_for(ran.wait(), TIMEOUT)
+        async with _window(state) as (reader, writer):
+            answer = await _window_answer(
+                reader, writer, 1, "initialize", {"protocolVersion": 1})
+            assert answer["result"]["agentInfo"]["name"] == "sakshi"
+            assert not staying.done()
+            os.kill(os.getpid(), signal.SIGTERM)
             assert await _window_end(reader) == b""
         await asyncio.wait_for(staying, TIMEOUT)
 

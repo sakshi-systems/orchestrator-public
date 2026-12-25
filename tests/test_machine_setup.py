@@ -301,7 +301,7 @@ def test_a_living_sakshi_is_not_stopped_and_the_restart_is_named(
     assert stand.events == [
         install(CLAUDE, stand.adapter), check(CLAUDE, stand.adapter)]
     out = capsys.readouterr().out
-    assert ("Sakshi is running and goes on as she is. To start her anew, call "
+    assert ("Sakshi is running and goes on as he is. To start him anew, call "
             "sakshi setup --restart in a terminal; it cuts a turn that does "
             "not end in time.") in out.splitlines()
     assert "launchctl" not in out
@@ -392,7 +392,7 @@ def test_a_living_sakshi_is_started_anew(stand, capsys) -> None:
         bootout(USER), SLEEP, bootout(USER), bootstrap(USER, stand.file)]
     assert stand.loaded
     assert capsys.readouterr().out.splitlines() == [
-        ENDING, f"Sakshi is starting. Her log is {stand.log}"]
+        ENDING, f"Sakshi is starting. His log is {stand.log}"]
     assert [file.read_bytes() for file in files] == standing
 
 
@@ -443,7 +443,7 @@ def test_no_sakshi_is_started_beside_one_started_by_hand(
 
     assert stand.events == [bootout(USER), bootstrap(USER, stand.file)]
     assert capsys.readouterr().out.splitlines() == [
-        f"Sakshi is starting. Her log is {stand.log}"]
+        f"Sakshi is starting. His log is {stand.log}"]
 
 
 def test_a_restart_loads_nothing_where_the_unloading_fails(stand) -> None:

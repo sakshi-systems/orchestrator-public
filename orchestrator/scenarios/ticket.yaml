@@ -1,0 +1,15 @@
+# ticket: a ticket's work on a branch of its own, phase after phase, up to its pull request
+arguments: [roadmap, target]
+steps:
+  - role: builder
+    template: ticket-branch.md
+  - cycle:
+      until: no-phase
+      bound: phases
+      steps:
+        - scenario: decompose           # the ticket's first phase that has not landed
+        - scenario: implement
+        - command: next-phase           # prints phase or no-phase
+  - role: builder
+    template: ticket-pull-request.md
+  - command: commit                     # the roadmap, in the project's memory

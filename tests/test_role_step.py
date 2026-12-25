@@ -560,10 +560,7 @@ def test_the_shipped_atom_writes_only_a_decision_without_the_token(tmp_path, dec
         templates={
             name: TEMPLATES_DIR / name for name in ("brief.md", "reading.md", "reconcile.md", "write.md")
         },
-        texts={
-            name: ResolvedText(name, tmp_path / f"{name}.md", "A lens.\n")
-            for name in ("roadmap-outline", "roadmap-engine")
-        },
+        texts={},
         player=backend,
         team=(),
         calls=tmp_path / "calls",
@@ -590,6 +587,8 @@ def test_the_shipped_atom_writes_only_a_decision_without_the_token(tmp_path, dec
 
     assert end is ScenarioEnd.FINISHED
     assert [call.role for call in backend.calls] == called
+    for call in backend.calls:
+        assert "Use the skill `roadmap-outline`." in call.prompt
     assert marked == [mark]
     # The brief is the first call, and the write, where it is made, the last.
     told = [backend.calls[0], *backend.calls[4:]]

@@ -1,16 +1,14 @@
-# decompose: one phase, asked whether it is one capability, then its docs, its tasks and their skeleton
+# decompose: one phase, outlined, its docs, its tasks, the finer phases they fall into, and their skeleton
 arguments: [roadmap, target]
 steps:
-  - cycle:
-      until: PLAN_REVIEW_PASS           # the team found nothing to outline
-      bound: outline
-      steps:
-        - scenario: atom
-          arguments: {step: roadmap-outline}
+  - scenario: atom
+    arguments: {step: roadmap-outline}
   - scenario: atom
     arguments: {step: aif-docs}
   - scenario: atom
     arguments: {step: roadmap-decompose}
+  - scenario: atom
+    arguments: {step: roadmap-outline-fine}
   - scenario: atom
     arguments: {step: roadmap-decompose-skeleton}
   - command: commit                     # the roadmap and the specs, in the project's memory

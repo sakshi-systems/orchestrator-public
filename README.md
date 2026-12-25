@@ -48,6 +48,7 @@ Start with [Workflow](docs/workflow.md), the working pattern from filling a road
 | [The scenario engine](docs/scenario-engine/scenario-engine.md) | What a scenario is, what its steps call, how it ends |
 | [The implement scenario](docs/scenario-engine/implement-scenario.md) | Implement written as a full scenario, with its settings |
 | [The decompose scenario](docs/scenario-engine/decompose-scenario.md) | One phase or ticket made ready for a run by the team |
+| [The ticket scenario](docs/scenario-engine/ticket-scenario.md) | A ticket's work from its branch to its pull request |
 | [The atom scenario](docs/scenario-engine/atom-scenario.md) | One step of a cycle thought through by the team before it is written |
 | [Test mode](docs/script-engine/test-mode.md) | Writing tests through the orchestrator |
 | [Usage limits](docs/shared-services/usage-limits.md) | Session and weekly usage thresholds |

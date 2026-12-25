@@ -3,7 +3,6 @@ arguments: [step, roadmap, target]
 steps:
   - role: builder
     template: brief.md
-    texts: ["{step}", roadmap-engine]
     name: brief
   - role: razor
     template: reading.md
@@ -13,10 +12,8 @@ steps:
     name: architect
   - role: builder
     template: reconcile.md
-    texts: ["{step}", roadmap-engine]
     name: decision
     on:
       done:                             # the decision holds something to write
         - role: builder
           template: write.md
-          texts: ["{step}", roadmap-engine]

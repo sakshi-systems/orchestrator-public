@@ -11,7 +11,8 @@ from .errors import HaltError
 
 
 def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:
-    """Resolve an evidence destination outside the target's Git worktree."""
+    """Resolve an evidence destination outside the target's Git worktree and
+    outside the folder its `.ai-factory` resolves to."""
     try:
         target = project_dir.resolve()
         destination = candidate.resolve()
@@ -22,6 +23,11 @@ def _external_evidence_path(project_dir: Path, candidate: Path) -> Path:
         root = Path(root_text).resolve()
         if destination.is_relative_to(root):
             raise ValueError(f"Evidence path must be outside target Git worktree {root}: {destination}")
+        # A linked `.ai-factory` can lie in another repository, and the run
+        # commits that folder too, so only the folder itself is refused.
+        memory = (target / ".ai-factory").resolve()
+        if destination.is_relative_to(memory):
+            raise ValueError(f"Evidence path must be outside the project's memory {memory}: {destination}")
         return destination
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
         raise ValueError(f"Invalid external evidence path: {e}") from e

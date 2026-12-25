@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import json
 import os
 import signal
 import sys
@@ -26,10 +25,11 @@ from .commands import COMMANDS, CommandStep
 from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
 from .courier import non_send_reason, send
-from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, UsageRefusal
+from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, TreeHeldRefusal, TreeLockRefusal, UsageRefusal
 from .exchange import answer_command, exchange_root, remove_call
 from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
+from .invocation import ProofWord, write_proof
 from .role_backend import RoleRoutedBackend, backend_key
 from .layout import (
     _artifact_subdir,
@@ -56,6 +56,7 @@ from .surface import adopt
 from .task_rounds import ROLE_KEPT_STEPS, RoundKeeper
 from . import surface
 from .runtime import _handle_sigint, _run_summary, _with_caffeinate
+from .tree_locks import hold_trees, receive_locks
 from .usage import UsageWatcher
 from .user_slug import USER_SLUG_MISSING, user_slug
 from . import state
@@ -657,7 +658,6 @@ def _scenario_loop(
     record: RunRecord,
     settings: ScenarioSettings,
     settings_file: Path,
-    from_start: bool,
 ) -> None:
     """Assemble the players of the scenario `name` and of those it calls and the
     step kinds of each call, run it from where its record stands and raise the
@@ -698,8 +698,8 @@ def _scenario_loop(
             calls_root=record.calls,
             settings_file=settings_file,
         )
-    # The kinds of every call are built before the record is read or removed, so
-    # a missing roadmap halts the run first.
+    # The kinds of every call are built before the record is read, so a missing
+    # roadmap halts the run first.
     kinds_by_call: dict[RunCall, dict[str, StepKindProtocol]] = {}
     for call, scenario in loaded.calls.items():
         inputs = _KindInputs(
@@ -709,8 +709,6 @@ def _scenario_loop(
         kinds_by_call[call] = {
             kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
         }
-    if from_start:
-        record.remove()
     # A recorded rollback target is taken first, whatever position the record
     # holds, so the position resolved below is the target's.
     record.take_target()
@@ -859,16 +857,6 @@ def run_test(project_dir: Path, config: OrchestratorConfig, common: CommonSettin
     )
 
 
-def _write_completion_proof(completion_path: Path, invocation_id: str, succeeded: bool) -> None:
-    """Publish the correlated terminal result through a sibling temporary file."""
-    temporary = completion_path.with_name(completion_path.name + ".tmp")
-    temporary.write_text(json.dumps({
-        "invocation_id": invocation_id,
-        "outcome": "SUCCESS" if succeeded else "FAIL",
-    }), encoding="utf-8")
-    os.replace(temporary, completion_path)
-
-
 def _settings_slug(project_dir: Path) -> str | None:
     """The slug that names the person's settings files, derived where the
     project holds a run-settings or a scenario-settings directory.
@@ -922,6 +910,14 @@ def cli() -> None:
                 action="store_true",
                 help="Remove the kept record of the run's key and start at the top",
             )
+        p.add_argument(
+            "--lock-fd",
+            type=int,
+            action="append",
+            default=[],
+            metavar="FD",
+            help="The descriptor of a lock the launcher already holds; given once for each",
+        )
         p.add_argument("project_dir", help="Path to the project directory")
         p.add_argument("--completion-file", help="External path for terminal completion proof")
         p.add_argument("--invocation-id", help="Canonical UUID correlated with completion proof")
@@ -1037,10 +1033,23 @@ def cli() -> None:
         return
 
     completed_normally = False
+    escalated = False
+    held_locks = None
     try:
         # A run's log is read while the run works, so each line is written out
         # when it is printed, into a file or a pipe too.
         sys.stdout.reconfigure(line_buffering=True)
+        # The command holds what it is handed before it reads anything it would
+        # act on. A `run` holds every tree it commits into too: by the locks it
+        # is handed, or by locks it takes itself. The script engine's commands
+        # take none.
+        try:
+            if args.command == "run" and not args.lock_fd:
+                held_locks = hold_trees(project_dir)
+            else:
+                held_locks = receive_locks(args.lock_fd)
+        except (TreeHeldRefusal, TreeLockRefusal) as e:
+            refuse(e)
         if args.command == "run":
             # A refused scenario starts nothing: the load, the --arg values and
             # the templates of the role steps, those of every called scenario
@@ -1050,6 +1059,12 @@ def cli() -> None:
                 loaded = _load_run(project_dir, args.scenario, args.arg)
             except ScenarioRefusal as e:
                 refuse(e)
+            # The key is known now. A start from the top drops the record of its
+            # key before the settings, a head or a roadmap can refuse the run, so
+            # one refused there leaves nothing an older run could be gone on from.
+            record = RunRecord(project_dir, args.scenario, loaded.arguments.values())
+            if args.from_start:
+                record.remove()
         slug = _settings_slug(project_dir)
         common = load_common_settings(project_dir, slug)
 
@@ -1058,7 +1073,6 @@ def cli() -> None:
             # malformed file is a startup exit whether or not the scenario
             # names a role.
             scenario_settings = load_scenario_settings(project_dir, slug, common.hermes_instances)
-            record = RunRecord(project_dir, args.scenario, loaded.arguments.values())
             settings_file = scenario_settings_file(project_dir, slug)
             try:
                 texts = _check_run(project_dir, common, loaded, scenario_settings, settings_file)
@@ -1073,10 +1087,17 @@ def cli() -> None:
                 record=record,
                 settings=scenario_settings,
                 settings_file=settings_file,
-                from_start=args.from_start,
             )
 
-            run = lambda: _run_lifecycle(project_dir, common, scenario_loop, "SCENARIO")
+            def run() -> None:
+                nonlocal escalated
+                try:
+                    _run_lifecycle(project_dir, common, scenario_loop, "SCENARIO")
+                except EscalationError:
+                    # Noted before the outcome chain reports the end, so a report
+                    # that raises does not turn the question into a failure.
+                    escalated = True
+                    raise
         else:
             config = load_config(project_dir, slug, common.hermes_instances)
             if args.command == "test":
@@ -1095,7 +1116,13 @@ def cli() -> None:
                     succeeded = completed_normally
                 else:
                     succeeded = completed_normally and state.queue_exhausted and not state.stop_requested
-                _write_completion_proof(completion_path, invocation_id, succeeded)
+                if succeeded:
+                    word = ProofWord.SUCCESS
+                elif escalated:
+                    word = ProofWord.ESCALATION
+                else:
+                    word = ProofWord.FAIL
+                write_proof(completion_path, invocation_id, word)
             except BaseException as e:
                 # Optional evidence must preserve the run's own return or exception.
                 try:
@@ -1110,6 +1137,12 @@ def cli() -> None:
                     completion_path.with_name(completion_path.name + ".tmp").unlink(missing_ok=True)
                 except BaseException:
                     pass
+        # Let go after the proof, so they are held while it is written, the
+        # trees first and then the invocation's directory, and closed here: a
+        # lock belongs to the open file, so one left open would refuse the next
+        # `run` in this process.
+        if held_locks is not None:
+            held_locks.close()
 
 
 if __name__ == "__main__":

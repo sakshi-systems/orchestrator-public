@@ -2,9 +2,9 @@
 
 > The always-running process that holds your long-lived Claude, Codex and Hermes sessions and shows them in Zed.
 
-Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived session of Claude Code, Codex or Hermes Agent with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. She is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
+Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived session of Claude Code, Codex or Hermes Agent with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. He is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
 
-## What she needs
+## What he needs
 
 - macOS, for `sakshi setup`
 - Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and git
@@ -14,10 +14,11 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in for the same user, where you want heads on it; `hermes acp --check` says whether the extra is there, and `hermes pm install --extra acp` adds it
 - [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer, since the older ones do not take the folder and the roles a head is told at its start
 - Zed, for the window
+- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.2.0 or newer, and [gh](https://cli.github.com), signed in for the same user, where he is to start the work of tickets
 
 ## Install
 
-Sakshi is installed as a tool from a release tag of this repository, in an environment of her own:
+Sakshi is installed as a tool from a release tag of this repository, in an environment of his own:
 
 ```bash
 uv tool install "git+https://github.com/sakshi-systems/orchestrator-public@sakshi-vX.Y.Z#subdirectory=packages/sakshi"
@@ -25,7 +26,7 @@ uv tool install "git+https://github.com/sakshi-systems/orchestrator-public@saksh
 
 `sakshi-vX.Y.Z` is the tag of Sakshi's release to install; the repository's other tags are the orchestrator's. The quotes belong to the command, since `#` stands in it. Where the shell does not find `sakshi` afterwards, `uv tool update-shell` puts uv's commands on the `PATH`.
 
-**If you have an older orchestrator, update it first.** An orchestrator installed before Sakshi was a package of her own has a command `sakshi` itself: `uv tool list` then shows `sakshi` among the commands of `orchestrator`. Update that orchestrator by [its own install](https://github.com/sakshi-systems/orchestrator-public#install) before you install Sakshi. uv refuses to install Sakshi over that command, and where it is forced, the orchestrator's next update deletes the command without a word.
+**If you have an older orchestrator, update it first.** An orchestrator installed before Sakshi was a package of his own has a command `sakshi` itself: `uv tool list` then shows `sakshi` among the commands of `orchestrator`. Update that orchestrator by [its own install](https://github.com/sakshi-systems/orchestrator-public#install) before you install Sakshi. uv refuses to install Sakshi over that command, and where it is forced, the orchestrator's next update deletes the command without a word.
 
 ## Set-up
 
@@ -37,12 +38,12 @@ sakshi setup
 
 It lays these things, in this order, and says of each whether it `stood`, was `laid` or was `corrected`. A second call puts right what differs.
 
-1. **The adapters,** at the versions this release names: `claude-agent-acp`, through which she starts Claude, in `~/.local/state/sakshi/adapter/`, and where `codex` is on your `PATH`, `codex-acp`, through which she starts Codex, in `~/.local/state/sakshi/codex-adapter/`. npm installs them, each with a harness of its own of some 400 MB, and the first install can take some minutes. If you install Codex later, call the set-up again.
-2. **The heads' Hermes profile,** `sakshi-heads`, where `hermes` is on your `PATH`: a copy of your own profile with Hermes's own compaction and memory switched off in it, since Sakshi compacts a head herself, after its snapshot. Your own profile stays as it is. A key, a model or a skill you add to yours later, the family's skills among them, you add to this one too, by `hermes -p sakshi-heads`. After any change in it call `sakshi setup` again: Hermes's own `hermes setup` can switch the compaction back on. If you install Hermes later, call the set-up again.
+1. **The adapters,** at the versions this release names: `claude-agent-acp`, through which he starts Claude, in `~/.local/state/sakshi/adapter/`, and where `codex` is on your `PATH`, `codex-acp`, through which he starts Codex, in `~/.local/state/sakshi/codex-adapter/`. npm installs them, each with a harness of its own of some 400 MB, and the first install can take some minutes. If you install Codex later, call the set-up again.
+2. **The heads' Hermes profile,** `sakshi-heads`, where `hermes` is on your `PATH`: a copy of your own profile with Hermes's own compaction and memory switched off in it, since Sakshi compacts a head himself, after its snapshot. Your own profile stays as it is. A key, a model or a skill you add to yours later, the family's skills among them, you add to this one too, by `hermes -p sakshi-heads`. After any change in it call `sakshi setup` again: Hermes's own `hermes setup` can switch the compaction back on. If you install Hermes later, call the set-up again.
 3. **The head's line,** one `SessionStart` hook in `~/.claude/settings.json`. It tells a Claude head its folder and its roles, and says nothing in any other session. A Codex head hears them without a line in your settings: nothing is written into `~/.codex`. A Hermes head hears them from Sakshi. Your other settings in that file stay as they are, and a file that cannot be read as settings is refused and left.
-4. **The service,** `~/Library/LaunchAgents/sakshi-systems.sakshi.plist`, which starts her when you log in and again after a fault.
+4. **The service,** `~/Library/LaunchAgents/sakshi-systems.sakshi.plist`, which starts him when you log in and again after a fault.
 
-Where no Sakshi runs, the set-up starts her. Node and npm are never installed for you: where one is missing, the set-up names it and lays nothing.
+Where no Sakshi runs, the set-up starts him. Node and npm are never installed for you: where one is missing, the set-up names it and lays nothing.
 
 **The `PATH` of your heads is the `PATH` of that terminal.** The set-up writes the `PATH` of the shell that calls it into the service, and that is what the commands of every head find: `sakshi`, `node`, `claude`, `git`, `uv`, `gh`. So call it again when your `PATH` has changed, and then call `sakshi setup --restart`. Nothing else of the shell is taken. Another variable the heads need, a proxy's address for one, stands under `env` in the Claude settings, `~/.claude/settings.json`.
 
@@ -90,6 +91,25 @@ Put it into Zed's settings. Where these have `agent_servers` already, put the `"
 
 Then import Sakshi's threads from Zed's history, once. Each head is a row there, opened like any chat. A head added later wants the import once more. A new chat of Sakshi's in Zed makes no head, and is refused with words that say how one is held.
 
+## Tickets
+
+Mention Sakshi in an issue on GitHub, and a pull request comes out of it: he starts the orchestrator's scenario `ticket` for it, one issue of a project at a time. He needs a GitHub account of his own, invited to the repository with the right to write, and `gh` signed in with it for the user he runs as. Under your own account he would take none of your mentions, since his own never count. List the projects in his settings file, `~/.local/state/sakshi/sakshi.json`:
+
+```json
+{
+  "tickets": [
+    {"checkout": "/path/to/clone", "roadmap": "ROADMAP"}
+  ]
+}
+```
+
+- `checkout` is a clone nobody else works in, since the run moves it to the ticket's branch. Where it has several remotes, choose one by `gh repo set-default`.
+- `roadmap` is the name of the roadmap the ticket's phases go into.
+
+Then write in an issue `@<his login>, please do this`. He sets 👀 on what he has taken. Where a choice is yours, the question comes into the issue: answer there and mention him again, and the work goes on. The other issues wait until this one has its pull request or is closed. Where a run fails he tells you, by the alerts below; mend the cause and mention him again. Only people who may write to the repository are heard.
+
+He reads the file at his start, so call `sakshi setup --restart` after a change. `gh` and `orchestrator-launch` have to be on the `PATH` the set-up took.
+
 ## Updating
 
 1. Install the next tag with `--force`; `uv tool upgrade` does not move an install pinned to a tag:
@@ -101,20 +121,20 @@ Then import Sakshi's threads from Zed's history, once. Each head is a row there,
 2. Call `sakshi setup`, which brings the adapters to the versions of the new release.
 3. Call `sakshi setup --restart`, since a living Sakshi runs the old code until then.
 
-Call it in a terminal, since in a head she holds it is refused. A turn still running after 30 seconds is cut, so pick the moment. The heads come back by themselves with their history. A chat that was open in Zed meanwhile says that Sakshi has closed the window, and its "Retry" opens the head again once she runs. Where the restart was broken off, call it again.
+Call it in a terminal, since in a head he holds it is refused. A turn still running after 30 seconds is cut, so pick the moment. The heads come back by themselves with their history. A chat that was open in Zed meanwhile says that Sakshi has closed the window, and its "Retry" opens the head again once he runs. Where the restart was broken off, call it again.
 
-## When she is not running
+## When he is not running
 
 Zed says so in the chat, by one of two lines:
 
-- `Sakshi has closed the window at <path>`, in a chat that was open when she stopped, by a restart too.
-- `Sakshi is not running: nothing answers at <path>`, in a chat that is opened or tried again while she is down.
+- `Sakshi has closed the window at <path>`, in a chat that was open when he stopped, by a restart too.
+- `Sakshi is not running: nothing answers at <path>`, in a chat that is opened or tried again while he is down.
 
-Once she runs again, Zed's "Retry" in that chat opens the head again with its whole history, a turn that was cut included.
+Once he runs again, Zed's "Retry" in that chat opens the head again with its whole history, a turn that was cut included.
 
-Her log is `~/.local/state/sakshi/sakshi.log`. After a fault the service starts her again. A start she refuses, for an invalid settings file for one, is not tried again: the log says why, and `sakshi setup` starts her once the cause is mended.
+His log is `~/.local/state/sakshi/sakshi.log`. After a fault the service starts him again. A start he refuses, for an invalid settings file for one, is not tried again: the log says why, and `sakshi setup` starts him once the cause is mended.
 
-She can tell you by a Telegram bot. Her settings file, `~/.local/state/sakshi/sakshi.json`, is optional and holds the bot:
+He can tell you by a Telegram bot. His settings file, `~/.local/state/sakshi/sakshi.json`, is optional and holds the bot:
 
 ```json
 {
@@ -124,7 +144,7 @@ She can tell you by a Telegram bot. Her settings file, `~/.local/state/sakshi/sa
 }
 ```
 
-The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it she tells you of a start she refused, of a head she could not hold, and of a head for which she saw no completed compaction. She reads the file at her start, so after a change call `sakshi setup --restart`, which refuses a file she could not read and leaves her running. Two refusals she cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory she cannot enter or make. Her log lies in that directory too, so there `sakshi setup` says why.
+The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, and of a ticket whose run failed. He reads the file at his start, so after a change call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
 
 ## The way back
 
@@ -133,7 +153,7 @@ sakshi setup --remove
 uv tool uninstall sakshi
 ```
 
-Keep this order, since the second command takes away the one that does the first. Type the first in a terminal: in a head she holds it is refused. It takes away the service, which ends her, then the head's line and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest: end her where she was started, and call it again.
+Keep this order, since the second command takes away the one that does the first. Type the first in a terminal: in a head he holds it is refused. It takes away the service, which ends him, then the head's line and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest: end him where he was started, and call it again.
 
 What stays:
 

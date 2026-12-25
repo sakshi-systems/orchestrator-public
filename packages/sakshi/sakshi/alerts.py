@@ -1,6 +1,7 @@
 """What Sakshi reports to the person, each in fixed lines: a failed review, a
 head that is not held, a head that is not compacted, a start that was
-refused."""
+refused, tickets not looked at, a ticket not started, a ticket whose run
+ended with ``FAIL``."""
 
 from __future__ import annotations
 
@@ -68,6 +69,43 @@ def report_start_refused(settings: NotificationSettingsProtocol,
     hold a key's name or git's words."""
     text = "\n".join([
         "Sakshi did not start",
-        f"Reason: her start was refused, and the log says why: {log}",
+        f"Reason: his start was refused, and the log says why: {log}",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_tickets_not_looked_at(settings: NotificationSettingsProtocol,
+                                 log: Path, checkout: Path) -> None:
+    """Compose and send the fixed two lines of a project whose tickets were
+    not looked at, one send, as a stop. The text carries nothing of the
+    commands' own words."""
+    text = "\n".join([
+        f"Tickets not looked at: {checkout}",
+        f"Reason: the look failed, and the log says why: {log}",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_ticket_not_started(settings: NotificationSettingsProtocol,
+                              log: Path, checkout: Path, number: int) -> None:
+    """Compose and send the fixed two lines of a ticket that was not
+    started, one send, as a stop. The text carries nothing of the commands'
+    own words."""
+    text = "\n".join([
+        f"Ticket not started: {checkout} #{number}",
+        f"Reason: no start was confirmed, and the log says why: {log}",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_ticket_stopped(settings: NotificationSettingsProtocol,
+                          log: Path, checkout: Path, number: int) -> None:
+    """Compose and send the fixed two lines of a ticket whose run ended with
+    ``FAIL``, one send, as a stop. The text carries nothing of the commands'
+    own words."""
+    text = "\n".join([
+        f"Ticket stopped: {checkout} #{number}",
+        "Reason: its run ended with FAIL, and the log says where its account "
+        f"lies: {log}. Mention me in the ticket once it is mended",
     ])
     notify(settings, text, "stop")

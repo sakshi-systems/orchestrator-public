@@ -1,9 +1,9 @@
 """The `commit` command over the project's memory and the deposit its step
 leaves, against real git, the task `next-task` takes from a roadmap, the
-record `start-task` opens or leaves as it stands, the state of a task
-`share-state` puts on the task's ref, the commit and outcome `land` ends a
-task with, and the outcome and deposit `run-test-command` leaves, with the
-round it keeps."""
+phase `next-phase` finds in it, the record `start-task` opens or leaves as it
+stands, the state of a task `share-state` puts on the task's ref, the commit and
+outcome `land` ends a task with, and the outcome and deposit `run-test-command`
+leaves, with the round it keeps."""
 
 import json
 
@@ -142,6 +142,62 @@ def test_next_task_takes_no_task_past_the_stop_marker(tmp_path):
     result = _next_task(tmp_path, roadmap)
 
     assert (result.outcome, result.printed) == ("no-task", {})
+
+
+def _next_phase(tmp_path, roadmap):
+    project = tmp_path / "project"
+    (project / ".ai-factory").mkdir(parents=True)
+    (project / ".ai-factory" / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
+    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="ROADMAP.md")
+    return step(StepCall("next-phase", {}, ("0-next-phase",), {}))
+
+
+@pytest.mark.parametrize(("roadmap", "outcome", "number"), [
+    (
+        "### Phase 7 — First\n\n- [ ] **7.1 — Alpha** — open\n",
+        "phase", 7,
+    ),
+    (
+        "### Phase 7 — First\n\n- [x] **7.1 — Alpha** — done\n\n### Phase 8 — Second\n",
+        "phase", 8,
+    ),
+    (
+        "### Phase 7 — First\n\n- [x] **7.1 — Alpha** — done\n\n"
+        "### Phase 8 — Second\n\n- [x] **8.1 — Beta** — done\n",
+        "no-phase", None,
+    ),
+    (
+        "### Phase 7 — First\n\n- [x] **7.1 — Alpha** — done\n\n---STOP---\n\n### Phase 8 — Second\n",
+        "no-phase", None,
+    ),
+    (
+        "### Phase 7 — First\n\n---STOP---\n\n- [ ] **7.1 — Alpha** — open\n",
+        "no-phase", None,
+    ),
+    (
+        "### Phase 7 — First\n\n## A direction\n\n- [x] **A flat task** — done\n\n"
+        "### Phase 8 — Second\n\n- [x] **8.1 — Beta** — done\n",
+        "phase", 7,
+    ),
+    (
+        "### Phase 7 — First\n\n- [x] **7.1 — Alpha** — done\n\n"
+        "### Phase 8 — Second\n\n- [ ] **8.1 — Beta** — open\n",
+        "phase", 8,
+    ),
+    (
+        "- [ ] **A flat task** — open\n\n## A direction\n\n- [ ] **Another flat task** — open\n",
+        "no-phase", None,
+    ),
+], ids=[
+    "open-task", "empty-behind-finished", "all-done", "empty-past-stop", "tasks-past-stop",
+    "direction-heading-between", "no-marker-last-waits", "no-phase-heading",
+])
+def test_next_phase_says_whether_a_phase_waits(tmp_path, roadmap, outcome, number):
+    result = _next_phase(tmp_path, roadmap)
+
+    assert (result.outcome, result.printed) == (outcome, {})
+    if number is not None:
+        assert f"Phase {number}" in _deposit(tmp_path / "calls")
 
 
 STARTABLE = "- [ ] **1.2 — Beta** — open\n\n---STOP---\n\n- [ ] **1.3 — Gamma** — open\n"

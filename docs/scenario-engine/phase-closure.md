@@ -16,9 +16,12 @@ The run reads nothing of the dispositions, before the call or after it, and keep
 
 The template `closure.md` is the message. It is a trigger, not instructions. It names:
 - the phase;
+- the builder's skill for it, `architect-role-builder`;
 - how its entries are read through `orchestrator show --phase`, naming the project and the roadmap by `--project-dir` and `--roadmap`;
 - the project and the roadmap the run walks;
 - the team that comes with the builder, `{team}`, which the template reads well without, the call having none where the settings name none;
+- that a repair the head makes outside the project's memory is committed and pushed by the head before it answers, since the run's next step commits the memory alone, and after a last phase no landing would push it;
+- what a phase that comes from a ticket asks of the head besides ([What the ticket is told](ticket-scenario.md#what-the-ticket-is-told));
 - the answer awaited: every entry disposed through `orchestrator dispose`, with the same project named, or `ESCALATION`.
 
 How the heads read the entries, dispose of them and reconcile their readings is their skills' lens. A project's own `closure.md` changes how its team closes a phase, never the engine ([Templates and placeholders](reference.md#templates-and-placeholders)).

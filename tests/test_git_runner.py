@@ -1,10 +1,4 @@
-"""Tests for foundation.git_runner: the real git in a hermetic clone.
-
-The process tests ask a pid that the alias itself writes to a file and
-poll ``os.kill(pid, 0)``, never pgrep: on macOS ``pgrep -a`` prints
-process ids only, so a name-based ask would answer that nothing runs
-whatever is running.
-"""
+"""Tests for foundation.git_runner: the real git in a hermetic clone."""
 
 from __future__ import annotations
 
@@ -19,54 +13,15 @@ import pytest
 
 import subprocess
 
-from foundation import git_runner
+from foundation import git_runner, outside_call
 from foundation.git_runner import GitError, run_git, run_git_sync
 
 from tests.conftest import GitStand
-
-
-def _gone(pid: int) -> bool:
-    """True when the pid names no live process; PermissionError counts
-    as gone, being what a group of only zombies answers on macOS."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        return True
-    return False
-
-
-async def _poll(predicate, limit: float = 8.0) -> bool:
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.1)
-    return predicate()
-
-
-async def _member_pid(pid_file: Path) -> int:
-    """The pid the alias wrote once its member is running.
-
-    A file the writer has not finished — empty, without its
-    terminating newline, or not all decimal digits — is read again
-    after the sleep, until the deadline; a complete line returns its
-    pid at once.
-    """
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if pid_file.exists():
-            text = pid_file.read_text(encoding="utf-8")
-            pid = text.strip()
-            if text.endswith("\n") and pid.isdecimal():
-                return int(pid)
-        await asyncio.sleep(0.05)
-    raise AssertionError(f"no pid was written to {pid_file}")
+from tests.processes import gone, member_pid, poll
 
 
 def _poll_sync(predicate, limit: float = 8.0) -> bool:
-    """The synchronous twin of ``_poll``."""
+    """The synchronous twin of ``poll``."""
     deadline = time.monotonic() + limit
     while time.monotonic() < deadline:
         if predicate():
@@ -76,7 +31,7 @@ def _poll_sync(predicate, limit: float = 8.0) -> bool:
 
 
 def _written_pid(pid_file: Path, limit: float = 5.0) -> int:
-    """The synchronous twin of ``_member_pid``: the pid a member wrote
+    """The synchronous twin of ``member_pid``: the pid a member wrote
     once it is running; the wait fails when nothing is written."""
     deadline = time.monotonic() + limit
     while time.monotonic() < deadline:
@@ -148,7 +103,7 @@ def test_the_child_environment_holds_no_repository_location_name(
         recorded.update(kwargs["env"])
         return await real_exec(program, *arguments, **kwargs)
 
-    monkeypatch.setattr(git_runner.asyncio, "create_subprocess_exec",
+    monkeypatch.setattr(outside_call.asyncio, "create_subprocess_exec",
                         recorder)
     for name in git_runner.REPOSITORY_LOCATION_VARIABLES:
         monkeypatch.setenv(name, "/a/decoy")
@@ -175,8 +130,8 @@ def test_a_call_past_its_timeout_raises_and_leaves_no_member(
         with pytest.raises(GitError) as raised:
             await run_git(["-c", alias, "hang"],
                           cwd=git_stand.checkout, timeout=1.0)
-        pid = await _member_pid(pid_file)
-        assert await _poll(lambda: _gone(pid))
+        pid = await member_pid(pid_file)
+        assert await poll(lambda: gone(pid))
         return raised.value
 
     raised = asyncio.run(scenario())
@@ -194,12 +149,12 @@ def test_a_cancelled_call_leaves_no_member(git_stand: GitStand,
         task = asyncio.create_task(
             run_git(["-c", alias, "hang"],
                     cwd=git_stand.checkout, timeout=60.0))
-        await _member_pid(pid_file)
+        await member_pid(pid_file)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        assert await _poll(lambda: _gone(pid))
+        assert await poll(lambda: gone(pid))
 
     asyncio.run(scenario())
 
@@ -220,14 +175,14 @@ def test_a_second_cancel_during_the_grace_still_ends_the_member(
         task = asyncio.create_task(
             run_git(["-c", alias, "hang"],
                     cwd=git_stand.checkout, timeout=60.0))
-        await _member_pid(pid_file)
+        await member_pid(pid_file)
         task.cancel()
         await asyncio.sleep(0.5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        assert await _poll(lambda: _gone(pid), limit=12.0)
+        assert await poll(lambda: gone(pid), limit=12.0)
 
     asyncio.run(scenario())
 
@@ -238,7 +193,7 @@ def test_a_cancel_during_a_timeouts_ending_cancels_the_call(
     """Git is stopped, so the timeout's ending holds its grace open; a
     cancel in that window surfaces as a cancellation, not as the
     timeout's error, once the ending has finished."""
-    monkeypatch.setattr(git_runner, "_KILL_GRACE", 1.5)
+    monkeypatch.setattr(outside_call, "KILL_GRACE", 1.5)
     pid_file = tmp_path / "member.pid"
     script = (f"kill -STOP $PPID; "
               f"echo $$ > {shlex.quote(str(pid_file))}; "
@@ -254,7 +209,7 @@ def test_a_cancel_during_a_timeouts_ending_cancels_the_call(
         with pytest.raises(asyncio.CancelledError):
             await task
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        assert await _poll(lambda: _gone(pid), limit=8.0)
+        assert await poll(lambda: gone(pid), limit=8.0)
 
     asyncio.run(scenario())
 
@@ -276,7 +231,7 @@ def test_run_git_sync_raises_for_a_call_past_its_bound_and_ends_the_ssh_process_
     assert elapsed < 10.0  # the module's bound, not the 120 it holds
     assert raised.value.timeout == 0.5
     pid = _written_pid(pid_file)
-    assert _poll_sync(lambda: _gone(pid))
+    assert _poll_sync(lambda: gone(pid))
 
 
 def test_run_git_sync_returns_a_failed_process_without_raising(

@@ -329,7 +329,7 @@ def test_the_scenario_config_resolves_beside_its_module_with_the_documented_valu
             "code-reviewer": {**opus, "session": "scenario"},
         },
         "teams": {},
-        "bounds": {"plan-review": 3, "build": 3, "outline": 2},
+        "bounds": {"plan-review": 3, "build": 3, "phases": 10},
     }
 
 

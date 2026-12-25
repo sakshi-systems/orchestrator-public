@@ -26,7 +26,7 @@ def service_file(home: Path) -> Path:
 
 def service_text(command: str, path: str, log: Path) -> str:
     """The service's file: Sakshi started at login and again after a fault, with
-    `path` as her `PATH`, the one variable the file sets, writing what she
+    `path` as his `PATH`, the one variable the file sets, writing what he
     prints into `log`."""
     return plistlib.dumps({
         "Label": LABEL,

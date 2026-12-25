@@ -10,7 +10,7 @@ The file speaks the language of the scenarios: the roles they name, the calls th
 |---|---|---|
 | `roles` | the four roles of a task, each on `claude` | Who plays each role a scenario names ([Roles](#roles)) |
 | `teams` | none | Who comes with the role a call names ([Teams](#teams)) |
-| `bounds` | `plan-review` and `build`: `3`; `outline`: `2` | How many passes each cycle may make ([Bounds](#bounds)) |
+| `bounds` | `plan-review` and `build`: `3`; `phases`: `10` | How many passes each cycle may make ([Bounds](#bounds)) |
 
 An example, with the implementer on Hermes and the builder and the razor as heads:
 
@@ -70,7 +70,7 @@ How a project's file is cut into scenarios sets this: a file that takes its task
 
 ## Bounds
 
-`bounds` is an object from a cycle's name to the number of passes it may make, an integer of at least 1 and never a boolean. A cycle names its bound with `bound`; a bound a scenario names that `bounds` does not hold refuses the scenario at its start, naming the bound and the file, and a cycle with no `bound` is unbounded. A cycle that reaches its bound without its outcome ends `exhausted` ([What the engine understands](scenario-engine.md#what-the-engine-understands)). The shipped scenarios name `plan-review` and `build`, and `decompose` names `outline`.
+`bounds` is an object from a cycle's name to the number of passes it may make, an integer of at least 1 and never a boolean. A cycle names its bound with `bound`; a bound a scenario names that `bounds` does not hold refuses the scenario at its start, naming the bound and the file, and a cycle with no `bound` is unbounded. A cycle that reaches its bound without its outcome ends `exhausted` ([What the engine understands](scenario-engine.md#what-the-engine-understands)). The shipped scenarios name `plan-review` and `build`, and `ticket` names `phases`.
 
 ## Layering and validation
 

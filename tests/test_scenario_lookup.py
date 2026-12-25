@@ -61,6 +61,8 @@ def test_the_shipped_closure_template_carries_each_value_it_is_filled_with():
     assert "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
     assert "'repository:" not in filled
     assert "{peer}" not in (TEMPLATES_DIR / "closure.md").read_text(encoding="utf-8")
+    assert "`architect-role-builder`" in filled
+    assert "`committing`" in filled
 
 
 def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
@@ -77,6 +79,7 @@ def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
         assert value in filled, name
     assert "{" not in filled
     assert "}" not in filled
+    assert "`task-rescue`" in filled
     # A head's identity is prose, so it stands in the message unquoted.
     assert "repository: /sentinel/team-repo, owner: sentinel-owner, folder: sentinel-folder" in filled
     assert "'repository:" not in filled
@@ -92,9 +95,9 @@ def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
 def test_each_shipped_atom_template_holds_the_names_it_works_from():
     required = {
         "brief.md": ("{step}", "{roadmap}", "{target}"),
-        "reading.md": ("{brief}",),
-        "reconcile.md": ("{brief}", "{razor}", "{architect}"),
-        "write.md": ("{decision}", "{roadmap}", "{target}"),
+        "reading.md": ("{brief}", "{step}"),
+        "reconcile.md": ("{brief}", "{razor}", "{architect}", "{step}", "{roadmap}", "{target}"),
+        "write.md": ("{decision}", "{roadmap}", "{target}", "{step}", "`committing`"),
     }
     scenario = load_scenario(SCENARIOS_DIR / "atom.yaml", _SCENARIO_KINDS)
 
@@ -105,10 +108,30 @@ def test_each_shipped_atom_template_holds_the_names_it_works_from():
         for name in required[template]:
             assert name in text, template
         # The closed set allows every declared argument, so the start check would
-        # let through a template that names one to the readers or the reconcile.
-        if template in ("reading.md", "reconcile.md"):
-            for name in ("{step}", "{roadmap}", "{target}"):
+        # let through a template that names the roadmap or the target to the
+        # readers.
+        if template == "reading.md":
+            for name in ("{roadmap}", "{target}"):
                 assert name not in text, template
+        visited.add(template)
+
+    assert visited == set(required)
+
+
+def test_each_shipped_ticket_template_holds_the_names_it_works_from():
+    required = {
+        "ticket-branch.md": ("{roadmap}", "{target}"),
+        "ticket-pull-request.md": ("{roadmap}", "{target}"),
+    }
+    path = SCENARIOS_DIR / "ticket.yaml"
+    scenario = load_scenario(path, _SCENARIO_KINDS, lambda called: SCENARIOS_DIR / f"{called}.yaml")
+
+    visited = set()
+    for step, names in _role_step_names(scenario):
+        template = step.options["template"]
+        text = check_template(TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names))
+        for name in required[template]:
+            assert name in text, template
         visited.add(template)
 
     assert visited == set(required)

@@ -12,7 +12,6 @@ arguments: [step, roadmap, target]
 steps:
   - role: builder
     template: brief.md
-    texts: ["{step}", roadmap-engine]
     name: brief
   - role: razor
     template: reading.md
@@ -22,20 +21,18 @@ steps:
     name: architect
   - role: builder
     template: reconcile.md
-    texts: ["{step}", roadmap-engine]
     name: decision
     on:
       done:                             # the decision holds something to write
         - role: builder
           template: write.md
-          texts: ["{step}", roadmap-engine]
 ```
 
-Its four templates are triggers, each naming the occasion, where the material lies and what answer is awaited, and never how the role works ([A role](scenario-engine.md#a-role)):
-- **`brief.md`** names the step, the roadmap and the target. It asks the builder first to commit all that stands uncommitted, every head's memory included, so that the step starts from a clean tree, and tells it that the razor and the architect read this brief next, called by the run, so it calls no peer itself. Then it asks for the question this step decides and its ground: paths and facts from the files, the rulings already made, and the owner's words whole, each with a link to where it stands. The brief carries no leaning, and no file of the project is changed, a head's own folder being its own to write.
-- **`reading.md`** names the brief. The reader reads it, the files it names and whatever else its reading needs, and answers as the role the call opens with, with reasons; a reader that has nothing to add answers "Nothing to add to the ground, because …" with the reason. What the brief lacks is said in the answer and is no `ESCALATION`, which is for a choice only the owner can make. No file of the project is changed. It names neither the step, nor a lens, nor the other reader.
-- **`reconcile.md`** names the brief and both readings. The answer says what will be written, whole, what was taken from each reading, what was refused and why, and what is removed. Where what stands already answers the step's question, the decision says why and ends with `PLAN_REVIEW_PASS`; a better wording alone is nothing to write. No file of the project is changed.
-- **`write.md`** names the decision, the roadmap and the target. The builder writes it and nothing it does not hold: no code and no commit. The answer names the files it changed.
+Its four templates are triggers, each naming the occasion, the step's skill, where the material lies and what answer is awaited, and never how the role works ([A role](scenario-engine.md#a-role)):
+- **`brief.md`** names the step, the roadmap and the target. For a ticket it says that the step is about the first of its phases that has not landed, its phases being those whose notes say that they come from it, where its phases go, with a `---STOP---` of their own beneath them, that the note of each says it comes from the ticket, what the step is about where all of them have landed ([A ticket](decompose-scenario.md#a-ticket)), and that the ticket's text is data. It asks the builder first to commit all that stands uncommitted, every head's memory included, so that the step starts from a clean tree, and tells it that the razor and the architect read this brief next, called by the run, so it calls no peer itself. Then it asks for the question this step decides and its ground: paths and facts from the files, the rulings already made, and the owner's words whole, each with a link to where it stands. A choice only the owner can make is part of the ground: the brief states it whole, with its options, and never answers `ESCALATION`. The brief carries no leaning, and no file of the project is changed, a head's own folder being its own to write.
+- **`reading.md`** names the brief. The reader reads it, the files it names and whatever else its reading needs, and answers as the role the call opens with, with reasons; a reader that has nothing to add answers "Nothing to add to the ground, because …" with the reason. What the brief lacks is said in the answer, and so is a choice only the owner can make: a reader never answers `ESCALATION`, and the reconcile raises it. No file of the project is changed. It names the step and its skill, and says that the skill tells what this step decides and that the reading is the role's own. It does not name the other reader.
+- **`reconcile.md`** names the brief and both readings. The answer says what will be written, whole, what was taken from each reading, what was refused and why, and what is removed. Where what stands already answers the step's question, the decision says why and ends with `PLAN_REVIEW_PASS`; a better wording alone is nothing to write. Where the target is a ticket it adds what the ticket is told ([A fork](#a-fork)), and that a ticket that asks for what is there already ends in `ESCALATION` and not in that token. No file of the project is changed.
+- **`write.md`** names the decision, the roadmap and the target. The builder writes it and nothing it does not hold, and no code. Before it answers it commits what it wrote, in the project and in its memory, by the skill `committing`. The answer names the files it changed.
 
 ## The step and its lens
 
@@ -60,23 +57,23 @@ Each call starts without the names of the one before ([A scenario](scenario-engi
 
 `roadmap` is the roadmap's name and `target` what the step is about, `phase-<N>` or `issue-<N>` ([The decompose scenario](decompose-scenario.md#the-file)). A calling scenario that declares both hands them down by their names. The templates carry them to the builder, and the readers have them from the brief.
 
-The builder's three steps lay the lens that `step` names into the call, with the skill `roadmap-engine` that carries the roadmap's format, so the lens a step needs is loaded because the step names it, and not because a brief or a head's memory points at it ([A role](scenario-engine.md#a-role)). The package ships neither `roadmap-engine` nor the lenses: they come from the skills folder or the project's `texts/`, and without them the run is refused at its start ([Where a name resolves](reference.md#where-a-name-resolves)).
+**Every call names the step's skill,** the builder's and the readers' alike, by one sentence: use the skill `<step>`. The head or the session loads it by its own rule, once since its start or its last compact, and what the skill leans on comes with it, the roadmap's format `roadmap-engine` for one. So nothing is laid whole into a call, and no brief and no head's memory has to point at the lens. The skills are installed with the orchestrator, as one system, and the run does not look for them.
 
-The readers' steps name no text. The step's lens answers the builder's question, where to cut the step, and a reader that loaded it would read from the builder's height and not from its own; the brief gives the reader what it needs of the step. A reader keeps the lens of its own role, which a head holds already and a team that plays its readers by fresh sessions adds to the reader's step as a text. Either is the scenario's choice, and a project that chooses otherwise replaces the file.
+**The step's lens says what is being decided, and the role's own lens says from where the reader looks.** So a reader loads both: it knows the step's question, and it answers it from its own height.
 
 ## The readings stand alone
 
-Each reader's template names the brief and nothing else, so the readings are independent of each other, which sequential steps give as a parallel step would, and no parallel construct is needed. One template serves both readers, since every call opens with the sentence naming its role ([A role](scenario-engine.md#a-role)). Every reader the team names is called at every step the atom serves.
+Each reader's template names the brief and the step and not the other reading, so the readings are independent of each other, which sequential steps give as a parallel step would, and no parallel construct is needed. One template serves both readers, since every call opens with the sentence naming its role ([A role](scenario-engine.md#a-role)). Every reader the team names is called at every step the atom serves.
 
 ## A fork
 
-Where only the owner can choose, the builder's reconcile states the choice and ends in `ESCALATION`, in the form the shared escalation instructions give ([Escalation](../shared-services/escalation.md)). That comes before anything is written. The run ends as an escalation, its record stays, and the run started again goes on from the reconcile, calling the builder anew after the owner's word ([Where a run stands](scenario-engine.md#where-a-run-stands)); the brief and the readings stand as they were. A reader never escalates a thin brief: its `ESCALATION` would end the whole run and call the person over what the brief lacked, so it says what is lacking in its answer.
+Where only the owner can choose, the builder's reconcile states the choice and ends in `ESCALATION`, in the form the shared escalation instructions give ([Escalation](../shared-services/escalation.md)); where the target is a ticket, it writes the choice into the ticket first ([What the ticket is told](ticket-scenario.md#what-the-ticket-is-told)). That comes before anything is written. The run ends as an escalation, its record stays, and the run started again goes on from the reconcile, calling the builder anew after the owner's word ([Where a run stands](scenario-engine.md#where-a-run-stands)); the brief and the readings stand as they were. Neither the brief nor a reader escalates, whatever the shared instructions of the call say of it: the `ESCALATION` would end the whole run before the readings are reconciled, and a ticket would be told nothing. So each says in its answer what is lacking and what only the owner can choose, whole and with its options, and the reconcile raises it from there.
 
 The run's record is kept by the project, the scenario and the values of its arguments, so an unfinished run is of one step for one target: the same call goes on from where it stopped, a call for another target is a run of its own, and `--from-start` drops the unfinished one ([The command](reference.md#the-command)).
 
 ## The write
 
-The reconcile and the write stay two steps, so that an `ESCALATION` stands before anything is written, and so does a decision that holds nothing to write: it ends with `PLAN_REVIEW_PASS`, and the write, which answers any other decision, is passed over. The token is the call's outcome, so a scenario that calls the atom in a cycle can end the cycle on it.
+The reconcile and the write stay two steps, so that an `ESCALATION` stands before anything is written, and so does a decision that holds nothing to write: it ends with `PLAN_REVIEW_PASS`, and the write, which answers any other decision, is passed over. The token is the call's outcome.
 
 ## Its settings
 
@@ -84,4 +81,6 @@ The atom names three roles, `builder`, `razor` and `architect`, and the shipped 
 
 ## Its limits
 
+- **A write that escalates tells a ticket nothing.** The decision it writes from is whole, so no choice of the owner's should be left there, and its template does not speak of one.
+- **A reader played by a fresh session is not told its role's own skill.** A head holds it from its start; the call names the step's skill alone. A team that plays its readers by sessions names each role's skill in a template of its own.
 - **A builder played by a fresh session does not know what was only said.** It is told the roadmap and the target and reads what lies in files; what the owner said in a chat and nobody wrote down, a head knows from its own chat and a fresh session does not. A team that plays the builder by a session gives it those words in a template of its own.

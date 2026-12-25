@@ -1,25 +1,23 @@
 # The decompose scenario
 
-The decompose scenario takes one target, a phase of a roadmap or a ticket, and leaves one phase ready for a run: it is one capability, its docs are written, its tasks and their specs are cut, its skeleton is judged, and all of it is committed. Each step is thought through by the team before it is written, by [the atom](atom-scenario.md). It is the first of the two scenarios a phase goes through; [the implement scenario](implement-scenario.md) is the second, and neither starts the other.
+The decompose scenario takes one target, a phase of a roadmap or a ticket, and leaves one phase ready for a run: it is one capability, its docs are written, its tasks and their specs are cut, its skeleton is judged, and all of it is committed. Each step is thought through by the team before it is written, by [the atom](atom-scenario.md). It is the first of the two scenarios a phase goes through; [the implement scenario](implement-scenario.md) is the second, and neither starts the other; [the ticket scenario](ticket-scenario.md) calls both.
 
-It is written only in the [scenario engine](scenario-engine.md)'s constructs, so what a phase, a doc or a task is stands in the lenses the atom lays into its calls, and nowhere in the file or the engine.
+It is written only in the [scenario engine](scenario-engine.md)'s constructs, so what a phase, a doc or a task is stands in the lenses the atom's calls name, and nowhere in the file or the engine.
 
 ## The file
 
 ```yaml
-# decompose: one phase, asked whether it is one capability, then its docs, its tasks and their skeleton
+# decompose: one phase, outlined, its docs, its tasks, the finer phases they fall into, and their skeleton
 arguments: [roadmap, target]
 steps:
-  - cycle:
-      until: PLAN_REVIEW_PASS           # the team found nothing to outline
-      bound: outline
-      steps:
-        - scenario: atom
-          arguments: {step: roadmap-outline}
+  - scenario: atom
+    arguments: {step: roadmap-outline}
   - scenario: atom
     arguments: {step: aif-docs}
   - scenario: atom
     arguments: {step: roadmap-decompose}
+  - scenario: atom
+    arguments: {step: roadmap-outline-fine}
   - scenario: atom
     arguments: {step: roadmap-decompose-skeleton}
   - command: commit                     # the roadmap and the specs, in the project's memory
@@ -35,35 +33,37 @@ orchestrator-launch run decompose /path/to/project --arg roadmap=ROADMAP --arg t
 
 ## The steps
 
-**The outline is a recursion.** The team asks of the target whether it is one capability. Where it is not, the part that stays keeps the phase's number, the rest goes into new phases, and the question is asked again of what is left, until the team finds nothing to outline, a better wording of the phase being by itself no reason to go on. What one capability is stands in the lens. No count stops it: a phase may hold one task or twelve.
+Each step is asked once.
 
-The bound `outline` ends it. A phase the team still finds something to write about after its last pass is something a person has to look at, whether it is not one capability or its note lacks something it rests on; the last decision says which and is read first. So the run ends `exhausted` with the alert `task-fail`, before any doc or task is written, and nothing in the scenario answers it. Once the phase is put right, the run is started with `--from-start`.
-
-**A phase split off waits with no tasks,** right behind the phase it left, on the same side of a `---STOP---` and in the same group, above that group's `---PR---`. It is asked the same question when its own turn comes, against the code the phase before it has left, so the recursion goes on over time and never down into the phases it made.
+**The outline** asks of the target whether it is one capability. Where it is not, the part that stays keeps the phase's number and the rest goes into new phases. What one capability is stands in the lens. No count decides it: a phase may hold one task or twelve.
 
 **The docs** of the phase come next, in a step of their own, so that the tasks are cut against docs the team has thought through.
 
-**The tasks** are cut from the phase and its docs. This step judges no phase: only the outline splits one.
+**The tasks** are cut from the phase and its docs. This step judges no phase.
 
-**The skeleton** is asked last, over the tasks that exist. Where the phase has no place for one, the team says so and nothing is written, which no head can pass over by itself.
+**The finer outline** reads the phase again through the tasks just written, since only written tasks show what the phase holds. Its later tasks are written against code the earlier ones have not left yet, and how far that holds is the lens's to say. Where it does not hold, the phase falls into finer ones: the first keeps its tasks, and each other becomes a phase of its own, what it rests on written into its note, its tasks deleted with their specs. Where it holds, the phase stays one and nothing is written.
+
+**A phase split off waits with no tasks,** by either outline, right behind the phase it left, on the same side of a `---STOP---` and in the same group, above that group's `---PR---`. It is decomposed when its own turn comes, by a run of its own, against the code the phase before it has left. So the recursion goes on over time and never inside one run.
+
+**The skeleton** is asked last, over the tasks that stay. Where the phase has no place for one, the team says so and nothing is written, which no head can pass over by itself.
 
 **A step may find nothing to write.** Its decision then says why, and the write is passed over ([The write](atom-scenario.md#the-write)).
 
-**The commits.** Each call of the atom begins with the builder committing what stands, so what one step wrote, a doc in the project's repository included, is committed before the next is thought about. The scenario's last step commits what the last call left in the project's memory.
+**The commits.** Each write commits what it wrote, a doc in the project's repository included, so an `implement` after the last step meets a clean tree. Each call of the atom begins with the builder committing what stands besides, what the heads left in their folders for one. The scenario's last step commits what was left in the project's memory after the last brief, and pushes it.
 
 ## A ticket
 
-A ticket goes in by the same door. The first outline writes its phase or phases, each with a link to the ticket in its note, below the roadmap's `---STOP---`; the next pass asks of them what it asks of any phase; the steps after it take the first of them that has no tasks. A ticket that asks for what is there already makes no phase: the reconcile says so, holds the text of an answer to the ticket that says why, and ends in `ESCALATION`. The answer is posted after the owner has seen it.
+A ticket goes in by the same door. The first outline writes its phase or phases above all other open work of the roadmap and above every `---STOP---` in it, with a `---STOP---` of their own directly beneath the last, and the note of each says that it comes from the ticket, with a link to it, one split off later included ([Where the ticket's phases stand](ticket-scenario.md#where-the-tickets-phases-stand)). Each step after the first outline takes the first of these phases that has not landed. Where they have all landed, the first outline asks whether the ticket wants more than they built: a new phase where it does, and nothing to write where their work only waits for its pull request. A ticket that asks for what is there already, with no such work waiting, makes no phase: the reconcile writes into the ticket why and ends in `ESCALATION`. What the ticket is told, and how its work goes on to a pull request, is [the ticket scenario](ticket-scenario.md).
 
 ## Its settings
 
-It names no role of its own: the atom's `builder`, `razor` and `architect` have to stand in the person's settings ([The atom scenario](atom-scenario.md#its-settings)). Its one bound is `outline`, shipped as 2 ([Bounds](settings.md#bounds)).
+It names no role of its own: the atom's `builder`, `razor` and `architect` have to stand in the person's settings ([The atom scenario](atom-scenario.md#its-settings)).
 
 ## Who starts it
 
 The head that holds the work starts it in the background, by [the launcher](../launcher/launcher.md), and never as a command it waits for: the run calls that same head for its brief. When it has ended, the head starts `implement`, which ends at the end of the phase, since the next phase has no tasks yet, and then the next `decompose`.
 
-A phase that lies below the roadmap's `---STOP---`, as a ticket's does, is decomposed there and not run: `implement` takes only what stands above the marker, and with nothing there it ends as done. The person moves the marker when the phase is to go.
+A phase that lies below the roadmap's `---STOP---` is decomposed there and not run: `implement` takes only what stands above the marker, and with nothing there it ends as done. The person moves the marker when the phase is to go.
 
 **No `implement` runs in the same tree beside it.** An `implement` commits all that stands in the tree with each task, so it would take a half-written decomposition into a task's commit.
 
@@ -71,6 +71,6 @@ A phase that lies below the roadmap's `---STOP---`, as a ticket's does, is decom
 
 - **Nothing checks that a step was done.** The run reads the tokens of the answers and nothing on disk, in the roadmap or in the docs.
 - **The deepening is no step.** What diverges between the docs and the code is gathered in the brief of each step.
-- **The skeleton's lens leans on two more,** `polymorphism-philosophy` and `test-philosophy`. A head loads them; a fresh session that plays the builder has them only where they are installed for it.
+- **The finer outline is asked once.** A first phase that is still too large for its run goes on to it.
 
 A team that wants another order writes its own `decompose`, which runs in place of the shipped one ([The scenario engine](scenario-engine.md)).

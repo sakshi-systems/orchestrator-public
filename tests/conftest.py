@@ -1,5 +1,7 @@
+import fcntl
 import os
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -160,6 +162,19 @@ def git_in(cwd: Path, *arguments: str, input: str | None = None) -> str:
     if result.returncode != 0:
         raise AssertionError(f"git {arguments[:2]}: {result.stderr}")
     return result.stdout
+
+
+@contextmanager
+def held_tree_lock(toplevel: Path):
+    """Hold the lock of the repository at `toplevel` as another run does, on an
+    open file of the caller's own and by no code of the product's; raises
+    `BlockingIOError` where the lock is already held."""
+    descriptor = os.open(toplevel / ".git" / "orchestrator-run", os.O_RDONLY | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 @pytest.fixture

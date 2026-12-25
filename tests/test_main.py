@@ -2,7 +2,10 @@
 printed choices, and the usage, layout and command-line helpers around them."""
 
 import dataclasses
+import fcntl
+import itertools
 import json
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -43,7 +46,7 @@ from orchestrator.agents import _load_prompt
 from orchestrator.instructions import load_shared_prompt
 from orchestrator.ports import Repository, StepResult
 from orchestrator.roles import AgentRole
-from tests.conftest import git_in
+from tests.conftest import git_in, held_tree_lock
 from orchestrator.roadmap import mark_done
 from orchestrator.exchange import exchange_paths
 from orchestrator.run_record import RunRecord
@@ -1366,11 +1369,14 @@ def _completion_roadmap(env, mode="implement", named=False, content=""):
     return path
 
 
-def _completion_cli(env, monkeypatch, mode="implement", proof=None):
-    monkeypatch.setattr(sys, "argv", [
+def _completion_cli(env, monkeypatch, mode="implement", proof=None, lock_fds=()):
+    argv = [
         "orchestrator", mode, str(env.project),
         "--completion-file", str(proof or env.proof), "--invocation-id", COMPLETION_ID,
-    ])
+    ]
+    for descriptor in lock_fds:
+        argv += ["--lock-fd", str(descriptor)]
+    monkeypatch.setattr(sys, "argv", argv)
     return main_module.cli()
 
 
@@ -1446,6 +1452,78 @@ def test_cli_clears_previous_exhaustion_on_next_run(completion_env, monkeypatch,
     assert main_module.state.queue_exhausted is False
 
 
+@pytest.mark.parametrize("mode", ["implement", "test"])
+def test_cli_escalation_of_the_script_engine_proves_failure(completion_env, monkeypatch, mode):
+    env = completion_env
+    _completion_roadmap(env, mode, content="- [ ] **Pending** — unfinished\n")
+
+    def escalate(project, task, effective_mode):
+        raise EscalationError("planner: pick A or B")
+
+    env.process = escalate
+    with pytest.raises(SystemExit) as caught:
+        _completion_cli(env, monkeypatch, mode)
+
+    assert caught.value.code == 0
+    assert env.reports == [Outcome.ESCALATED]
+    _assert_completion(env, "FAIL")
+
+
+def _directory_is_held(directory):
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def _handed_lock(path, flags=os.O_RDONLY):
+    """Open and lock `path` and leave the descriptor inheritable, as `pass_fds`
+    leaves it in the process it is handed to."""
+    descriptor = os.open(path, flags, 0o666)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_inheritable(descriptor, True)
+    return descriptor
+
+
+@pytest.mark.parametrize("mode", ["implement", "test"])
+def test_cli_of_the_script_engine_holds_the_handed_directory_past_the_proof(completion_env, monkeypatch, tmp_path, mode):
+    env = completion_env
+    _completion_roadmap(env, mode, content="- [ ] **Pending** — finish it\n")
+    directory = tmp_path / "invocation"
+    directory.mkdir()
+    descriptor = _handed_lock(directory)
+    inheritable, held = [], []
+
+    def process(project_dir, task, effective_mode):
+        inheritable.append(os.get_inheritable(descriptor))
+        mark_done(project_dir / ".ai-factory" / effective_mode.roadmap_relpath, task)
+
+    env.process = process
+    write_proof = main_module.write_proof
+
+    def checking(completion_path, invocation_id, word):
+        # Recorded and asserted afterwards: `cli()` swallows what is raised here.
+        held.append(_directory_is_held(directory))
+        write_proof(completion_path, invocation_id, word)
+
+    monkeypatch.setattr(main_module, "write_proof", checking)
+
+    # Finishing beside a held tree shows that no tree's lock is taken.
+    with held_tree_lock(env.project):
+        _completion_cli(env, monkeypatch, mode, lock_fds=(descriptor,))
+
+    assert inheritable == [False]
+    assert held == [True]
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    assert not _directory_is_held(directory)
+    _assert_completion(env, "SUCCESS")
+
+
 def test_completion_path_resolves_caller_relative_paths_and_target_subdirectory(completion_env, monkeypatch):
     env = completion_env
     env.project = env.project / "subdirectory"
@@ -1463,7 +1541,7 @@ def test_completion_path_resolves_caller_relative_paths_and_target_subdirectory(
 def _stub_no_runtime(monkeypatch):
     monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
     monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
-    monkeypatch.setattr(main_module, "_write_completion_proof", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "write_proof", _unexpected_runtime)
 
 
 def test_cli_adopt_records_the_install_surface(monkeypatch, capsys, tmp_path):
@@ -1668,7 +1746,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP", args=(), from_start=False):
+def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP", args=(), from_start=False, lock_fds=()):
     """Run `name` through `cli()`; `roadmap` names the declared `roadmap`
     argument's value and is given as any declared argument is, before `args`."""
     argv = [
@@ -1681,6 +1759,8 @@ def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP", args=()
         argv += ["--arg", text]
     if from_start:
         argv += ["--from-start"]
+    for descriptor in lock_fds:
+        argv += ["--lock-fd", str(descriptor)]
     monkeypatch.setattr(sys, "argv", argv)
     return main_module.cli()
 
@@ -1787,7 +1867,10 @@ def test_run_exhausted_fails_the_run_and_removes_the_call_of_the_standing_step(
     assert record_path.exists()
 
 
-def test_run_escalated_reports_the_deposit_and_removes_the_standing_steps_files(completion_env, monkeypatch, capsys):
+@pytest.mark.parametrize("report_raises", [False, True], ids=["reported", "report-raises"])
+def test_run_escalated_reports_the_deposit_and_removes_the_standing_steps_files(
+    completion_env, monkeypatch, capsys, report_raises,
+):
     env = completion_env
     _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
     _completion_roadmap(env)
@@ -1807,12 +1890,21 @@ def test_run_escalated_reports_the_deposit_and_removes_the_standing_steps_files(
         return ScenarioEnd.ESCALATED
 
     monkeypatch.setattr(main_module, "run_scenario", escalated)
-    with pytest.raises(SystemExit) as caught:
-        _scenario_cli(env, monkeypatch, "plain")
+    if report_raises:
+        def failing_report(common, outcome, *args):
+            env.reports.append(outcome)
+            raise RuntimeError("alert broke")
 
-    assert caught.value.code == 0
+        monkeypatch.setattr(main_module, "report", failing_report)
+        with pytest.raises(RuntimeError, match="alert broke"):
+            _scenario_cli(env, monkeypatch, "plain")
+    else:
+        with pytest.raises(SystemExit) as caught:
+            _scenario_cli(env, monkeypatch, "plain")
+        assert caught.value.code == 0
+
     assert env.reports == [Outcome.ESCALATED]
-    _assert_completion(env, "FAIL")
+    _assert_completion(env, "ESCALATION")
     assert "ESCALATED — plan-reviewer (0-cycle/3/1-plan-reviewer): Which door?" in capsys.readouterr().out
     call, copy, record_path = left
     assert [path.exists() for path in call] == [False, False, False]
@@ -1931,6 +2023,36 @@ def test_run_scenario_given_from_start_removes_the_kept_record_and_starts_at_the
     assert handed == [(StartPoint(0, None, None), False)]
 
 
+def test_run_from_start_refused_by_the_settings_leaves_no_record(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "two", _TWO_STEPS)
+    _completion_roadmap(env)
+    record = _kept_record(env, "two")
+    record.write(["1-next-task"], {}, {})
+
+    def refused(project_dir, user_slug):
+        raise SystemExit("the settings are refused")
+
+    # The first settings a run loads: the record goes before any are read.
+    monkeypatch.setattr(main_module, "load_common_settings", refused)
+    with pytest.raises(SystemExit, match="the settings are refused"):
+        _scenario_cli(env, monkeypatch, "two", from_start=True)
+    assert not record.path.exists()
+
+
+def test_run_from_start_of_a_scenario_that_cannot_be_loaded_keeps_the_record(completion_env, monkeypatch):
+    env = completion_env
+    record = _kept_record(env, "two")
+    record.write(["1-next-task"], {}, {})
+    kept = record.path.read_bytes()
+
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "two", from_start=True)
+
+    assert caught.value.code == 1
+    assert record.path.read_bytes() == kept
+
+
 def test_run_names_the_projects_template_that_runs_in_place_of_a_shipped_one(completion_env, monkeypatch, capsys):
     env = completion_env
     env.scenario_settings = _head_roles(env)
@@ -2007,6 +2129,190 @@ def test_every_role_step_of_a_cycle_may_name_the_members_answering_steps():
         (second, whole),
         (two, whole),
     ]
+
+
+# ---------------------------------------------------------------------------
+# The tree locks of `run`
+# ---------------------------------------------------------------------------
+
+
+def _tree_is_held(toplevel):
+    try:
+        with held_tree_lock(toplevel):
+            return False
+    except BlockingIOError:
+        return True
+
+
+def test_run_beside_a_held_tree_lock_is_refused_before_it_touches_anything(completion_env, monkeypatch, capsys):
+    env = completion_env
+    # A role step, so a run that is not refused builds a backend.
+    env.scenario_settings = scenario_settings(_attempt_roles())
+    _completion_roadmap(env)
+    _write_template(env, "t.md", "Work in {project}.\n")
+    _write_scenario(env, "one", _DECLARE_ROADMAP + "steps:\n" + _role())
+    record = _kept_record(env, "one")
+    record.write(["0-planner"], {}, {})
+    kept = record.path.read_bytes()
+
+    with held_tree_lock(env.project):
+        with pytest.raises(SystemExit) as stopped:
+            _scenario_cli(env, monkeypatch, "one", from_start=True)
+
+    assert stopped.value.code == 1
+    assert capsys.readouterr().err == f"Another run holds the tree {env.project.resolve()}\n"
+    assert env.reports == []
+    assert env.events == []
+    assert record.path.read_bytes() == kept
+    _assert_completion(env, "FAIL")
+
+
+def test_run_in_no_repository_is_refused_as_not_lockable(completion_env, monkeypatch, capsys, tmp_path):
+    env = completion_env
+    project = tmp_path / "outside"
+    (project / ".ai-factory").mkdir(parents=True)
+    # No completion options: the check of the evidence paths would refuse such a
+    # project before the lock is asked for.
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "run", "one", str(project)])
+
+    with pytest.raises(SystemExit) as stopped:
+        main_module.cli()
+
+    assert stopped.value.code == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert "cannot be locked" in lines[0]
+    assert "Another run" not in lines[0]
+    assert env.reports == []
+
+
+def test_run_twice_in_one_process_holds_its_tree_each_time(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
+    _completion_roadmap(env)
+    held = []
+
+    def recorded(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+        held.append(_tree_is_held(env.project))
+        return ScenarioEnd.FINISHED
+
+    monkeypatch.setattr(main_module, "run_scenario", recorded)
+
+    _scenario_cli(env, monkeypatch, "plain")
+    _scenario_cli(env, monkeypatch, "plain")
+
+    assert held == [True, True]
+
+
+def test_run_holds_its_tree_while_the_proof_is_written(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
+    _completion_roadmap(env)
+    _start_points(monkeypatch)
+    write_proof = main_module.write_proof
+    held = []
+
+    def checking(completion_path, invocation_id, word):
+        # Recorded and asserted afterwards: `cli()` swallows what is raised here.
+        held.append(_tree_is_held(env.project))
+        write_proof(completion_path, invocation_id, word)
+
+    monkeypatch.setattr(main_module, "write_proof", checking)
+
+    _scenario_cli(env, monkeypatch, "plain")
+
+    assert held == [True]
+    assert not _tree_is_held(env.project)
+    _assert_completion(env, "SUCCESS")
+
+
+def test_run_handed_its_lock_starts_and_keeps_it_from_what_it_starts(completion_env, monkeypatch):
+    env = completion_env
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
+    _completion_roadmap(env)
+    # Locked and inheritable, as `pass_fds` leaves it in the run it is handed to.
+    descriptor = os.open(env.project / ".git" / "orchestrator-run", os.O_RDONLY | os.O_CREAT, 0o666)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_inheritable(descriptor, True)
+    seen = []
+
+    def recorded(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+        seen.append((os.get_inheritable(descriptor), _tree_is_held(env.project)))
+        return ScenarioEnd.FINISHED
+
+    monkeypatch.setattr(main_module, "run_scenario", recorded)
+
+    # Starting at all shows it takes no lock of its own: a second open would
+    # meet this one as held.
+    _scenario_cli(env, monkeypatch, "plain", lock_fds=(descriptor,))
+
+    assert seen == [(False, True)]
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    assert not _tree_is_held(env.project)
+    _assert_completion(env, "SUCCESS")
+
+
+def test_run_handed_a_number_that_is_not_open_is_refused(completion_env, monkeypatch, capsys):
+    env = completion_env
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
+    _completion_roadmap(env)
+    # Far above any open number, so nothing the process opens reuses it.
+    absent = 1_000_000
+
+    with pytest.raises(SystemExit) as stopped:
+        _scenario_cli(env, monkeypatch, "plain", lock_fds=(absent,))
+
+    assert stopped.value.code == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert str(absent) in lines[0]
+    assert env.reports == []
+    assert env.events == []
+    _assert_completion(env, "FAIL")
+
+
+def test_run_lets_the_tree_go_before_the_invocation_directory(completion_env, monkeypatch, tmp_path):
+    env = completion_env
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
+    _completion_roadmap(env)
+    directory = tmp_path / "invocation"
+    directory.mkdir()
+    tree = _handed_lock(env.project / ".git" / "orchestrator-run", os.O_RDONLY | os.O_CREAT)
+    invocation = _handed_lock(directory)
+    monkeypatch.setattr(
+        main_module, "run_scenario",
+        lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call: ScenarioEnd.FINISHED,
+    )
+    real_close = os.close
+    record = []
+
+    def close(descriptor):
+        # Once only: the number is reused after it is closed.
+        if descriptor == invocation and not record:
+            record.append((_tree_is_held(env.project), _directory_is_held(directory)))
+        real_close(descriptor)
+
+    monkeypatch.setattr(os, "close", close)
+
+    _scenario_cli(env, monkeypatch, "plain", lock_fds=(tree, invocation))
+
+    assert record == [(False, True)]
+    assert not _tree_is_held(env.project)
+    assert not _directory_is_held(directory)
+
+
+def test_show_answers_while_the_tree_lock_is_held(completion_env, monkeypatch, capsysbinary):
+    env = completion_env
+    _completion_roadmap(env, content="- [ ] **First** — finish first\n")
+    monkeypatch.setattr(sys, "argv", [
+        "orchestrator", "show", "--project-dir", str(env.project), "--roadmap", "ROADMAP", "First",
+    ])
+
+    with held_tree_lock(env.project):
+        assert main_module.cli() is None
+
+    assert json.loads(capsysbinary.readouterr().out)
 
 
 # ---------------------------------------------------------------------------
@@ -2227,7 +2533,9 @@ def test_run_builds_the_kinds_of_each_call_on_its_own_roadmap(completion_env, mo
 
 
 @pytest.mark.parametrize("from_start", [False, True])
-def test_run_halts_on_a_calls_missing_roadmap_before_the_record_is_touched(completion_env, monkeypatch, from_start):
+def test_run_halts_on_a_calls_missing_roadmap_and_keeps_the_record_unless_started_from_the_top(
+    completion_env, monkeypatch, from_start,
+):
     env = completion_env
     _completion_roadmap(env)
     _write_calling_scenarios(env, "nobody")
@@ -2242,7 +2550,10 @@ def test_run_halts_on_a_calls_missing_roadmap_before_the_record_is_touched(compl
     assert caught.value.code == 0
     assert env.reports == [Outcome.HALTED]
     assert handed == []
-    assert record.path.read_bytes() == kept
+    if from_start:
+        assert not record.path.exists()
+    else:
+        assert record.path.read_bytes() == kept
 
 
 def test_run_is_not_stopped_by_a_malformed_run_settings_file_that_stops_implement(completion_env, monkeypatch, tmp_path):
@@ -2332,19 +2643,12 @@ def test_the_shipped_task_answers_each_stop_with_its_alert_and_then_a_rescue(tmp
     )
 
 
-# The atom's steps of the shipped `decompose`, in its order, and the lenses its
-# calls lay.
-_DECOMPOSE_STEPS = ("roadmap-outline", "aif-docs", "roadmap-decompose", "roadmap-decompose-skeleton")
-_DECOMPOSE_TEXTS = (*_DECOMPOSE_STEPS, "roadmap-engine")
-
-
-def _write_stand_in_lenses(project):
-    """A text of the project's own for each lens, which wins over the skills
-    folder, so nothing is read from the machine's skills."""
-    texts = project / ".ai-factory" / "scenarios" / "texts"
-    texts.mkdir(parents=True, exist_ok=True)
-    for name in _DECOMPOSE_TEXTS:
-        (texts / f"{name}.md").write_text(f"The lens {name}.\n")
+# The atom's steps of the shipped `decompose`, in its order.
+_DECOMPOSE_STEPS = (
+    "roadmap-outline", "aif-docs", "roadmap-decompose", "roadmap-outline-fine",
+    "roadmap-decompose-skeleton",
+)
+_DECOMPOSE_PLACES = tuple(f"{index}-atom" for index in range(len(_DECOMPOSE_STEPS)))
 
 
 def _decompose_settings():
@@ -2354,9 +2658,7 @@ def _decompose_settings():
     return scenario_settings({name: dict(entry) for name in ("builder", "razor", "architect")})
 
 
-def test_the_shipped_decompose_loads_with_the_atom_its_templates_and_its_texts(tmp_path):
-    _write_stand_in_lenses(tmp_path)
-
+def test_the_shipped_decompose_loads_with_the_atom_and_its_templates_and_lays_no_text(tmp_path):
     loaded = main_module._load_run(tmp_path, "decompose", ["roadmap=ROADMAP", "target=phase-12"])
     texts = main_module._check_run(
         tmp_path, common_settings(skills_folder=tmp_path / "skills"), loaded,
@@ -2367,26 +2669,23 @@ def test_the_shipped_decompose_loads_with_the_atom_its_templates_and_its_texts(t
     assert loaded.templates == {
         name: TEMPLATES_DIR / name for name in ("brief.md", "reading.md", "reconcile.md", "write.md")
     }
-    assert set(texts) == set(_DECOMPOSE_TEXTS)
+    assert texts == {}
 
 
-def _run_decompose(env, monkeypatch, nothing_at, ran):
-    """Run the shipped `decompose` over one stand-in player and a stand-in commit,
-    and return the player.
+def _run_over_stand_ins(env, monkeypatch, name, target, ran, answer, outcome_of):
+    """Run the shipped scenario `name` over one stand-in player and stand-in
+    commands, and return the player.
 
-    The decision of each atom whose place is in `nothing_at` finds nothing to
-    write. `ran` takes the places of the role calls and of the commit in the
-    order they run, also where the run does not return."""
-    _write_stand_in_lenses(env.project)
+    The player answers each call by `answer`, and each command ends in the
+    outcome `outcome_of` gives for its call. `ran` takes the places of the role
+    calls and of the commands in the order they run, also where the run does not
+    return. Neither the project nor the skills folder holds a lens."""
     env.scenario_settings = _decompose_settings()
     _write_named_roadmap(env.project, "alice")
 
-    def answer(call):
+    def play(call):
         ran.append(call.exchange)
-        place, _, seat = call.exchange.rpartition("/")
-        if seat == "3-builder" and place in nothing_at:
-            return "What stands answers it.\nPLAN_REVIEW_PASS"
-        return "A plain answer."
+        return answer(call)
 
     class RecordingCommand:
         def __init__(self, **kwargs):
@@ -2394,14 +2693,35 @@ def _run_decompose(env, monkeypatch, nothing_at, ran):
 
         def __call__(self, call):
             ran.append("/".join(call.place))
-            return StepResult("committed")
+            return StepResult(outcome_of(call))
 
-    backend = FakeAgentBackend(on_call=answer)
+    backend = FakeAgentBackend(on_call=play)
     monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: backend)
     monkeypatch.setattr(main_module, "CommandStep", RecordingCommand)
+    monkeypatch.setattr(
+        main_module, "load_common_settings",
+        lambda project_dir, user_slug: common_settings(skills_folder=env.project / "skills"),
+    )
 
-    _scenario_cli(env, monkeypatch, "decompose", roadmap="alice", args=["target=phase-12"])
+    _scenario_cli(env, monkeypatch, name, roadmap="alice", args=[f"target={target}"])
     return backend
+
+
+def _run_decompose(env, monkeypatch, nothing_at, ran):
+    """Run the shipped `decompose` over the stand-ins and return the player.
+
+    The decision of each atom whose place is in `nothing_at` finds nothing to
+    write."""
+
+    def answer(call):
+        place, _, seat = call.exchange.rpartition("/")
+        if seat == "3-builder" and place in nothing_at:
+            return "What stands answers it.\nPLAN_REVIEW_PASS"
+        return "A plain answer."
+
+    return _run_over_stand_ins(
+        env, monkeypatch, "decompose", "phase-12", ran, answer, lambda call: "committed",
+    )
 
 
 def _atom_places(place, writes=True):
@@ -2412,70 +2732,153 @@ def _atom_places(place, writes=True):
     return [*(f"{place}/{seat}" for seat in seats), *write]
 
 
-@pytest.mark.parametrize("nothing_at, expected", [
-    (
-        {"0-cycle/1/0-atom", "3-atom"},
-        [
-            *_atom_places("0-cycle/1/0-atom", writes=False),
-            *_atom_places("1-atom"),
-            *_atom_places("2-atom"),
-            *_atom_places("3-atom", writes=False),
-            "4-commit",
-        ],
-    ),
-    (
-        {"0-cycle/2/0-atom", "3-atom"},
-        [
-            *_atom_places("0-cycle/1/0-atom"),
-            *_atom_places("0-cycle/2/0-atom", writes=False),
-            *_atom_places("1-atom"),
-            *_atom_places("2-atom"),
-            *_atom_places("3-atom", writes=False),
-            "4-commit",
-        ],
-    ),
-], ids=["the-first-outline-finds-nothing", "the-first-outline-writes"])
-def test_the_shipped_decompose_asks_the_outline_until_it_finds_nothing_then_each_later_step_once(
-    completion_env, monkeypatch, nothing_at, expected,
-):
+@pytest.mark.parametrize("nothing_at", [
+    set(),
+    set(_DECOMPOSE_PLACES),
+    {"3-atom", "4-atom"},
+], ids=[
+    "every-step-writes",
+    "every-step-finds-nothing",
+    "the-finer-outline-and-the-skeleton-find-nothing",
+])
+def test_the_shipped_decompose_asks_each_step_once_then_commits(completion_env, monkeypatch, nothing_at):
     env = completion_env
     ran = []
 
     _run_decompose(env, monkeypatch, nothing_at, ran)
 
-    assert ran == expected
+    assert ran == [
+        *(
+            call
+            for place in _DECOMPOSE_PLACES
+            for call in _atom_places(place, writes=place not in nothing_at)
+        ),
+        "5-commit",
+    ]
     _assert_completion(env, "SUCCESS")
 
 
-def test_the_shipped_decompose_ends_unconverged_before_the_docs_when_both_outlines_write(
+def test_the_shipped_decompose_names_each_steps_skill_in_every_call_and_the_target_in_each_brief(
+    completion_env, monkeypatch,
+):
+    env = completion_env
+
+    backend = _run_decompose(env, monkeypatch, set(), [])
+
+    briefs = [call.prompt for call in backend.calls if call.exchange.endswith("-atom/0-builder")]
+    assert len(briefs) == len(_DECOMPOSE_STEPS)
+    for step, prompt in zip(_DECOMPOSE_STEPS, briefs):
+        assert f"The step to be thought through is `{step}`," in prompt
+        assert "the target `phase-12` of the roadmap `alice`" in prompt
+
+    checked = 0
+    for place, step in zip(_DECOMPOSE_PLACES, _DECOMPOSE_STEPS):
+        calls = [call for call in backend.calls if call.exchange.startswith(f"{place}/")]
+        assert calls, place
+        for call in calls:
+            assert f"Use the skill `{step}`." in call.prompt, call.exchange
+        checked += len(calls)
+    assert checked == len(backend.calls)
+
+
+def test_the_shipped_ticket_loads_with_every_scenario_and_template_it_calls(tmp_path):
+    loaded = main_module._load_run(tmp_path, "ticket", ["roadmap=ROADMAP", "target=issue-45"])
+    main_module._check_run(
+        tmp_path, common_settings(skills_folder=tmp_path / "skills"), loaded,
+        _decompose_settings(), tmp_path / "settings.json",
+    )
+
+    assert {entry.name for entry in loaded.scenarios} == {
+        "ticket", "decompose", "atom", "implement", "task", "planning", "build", "rescue", "close-phase",
+    }
+    assert loaded.templates == {
+        name: TEMPLATES_DIR / name for name in (
+            "ticket-branch.md", "ticket-pull-request.md", "brief.md", "reading.md", "reconcile.md",
+            "write.md", "planner.md", "plan-review.md", "implementer.md", "reviewer.md",
+            "closure.md", "rescue.md",
+        )
+    }
+
+
+def _run_ticket(env, monkeypatch, ran, phases, branch_answer="The branch is ticket-45."):
+    """Run the shipped `ticket` over the stand-ins and return the player.
+
+    Each look for a waiting phase takes its outcome from the iterator `phases`,
+    and `implement` finds no open task. `branch_answer` is what the builder
+    answers at the branch."""
+
+    def answer(call):
+        return branch_answer if call.exchange == "0-builder" else "A plain answer."
+
+    def outcome_of(call):
+        if call.value == "next-phase":
+            return next(phases)
+        return {"commit": "committed", "next-task": "no-task"}[call.value]
+
+    return _run_over_stand_ins(env, monkeypatch, "ticket", "issue-45", ran, answer, outcome_of)
+
+
+def _ticket_pass_places(number):
+    """The places of the role calls and commands of one pass over a ticket's
+    phase: it is decomposed, built, and the next one is looked for."""
+    under = f"1-cycle/{number}"
+    return [
+        *(
+            call
+            for place in _DECOMPOSE_PLACES
+            for call in _atom_places(f"{under}/0-decompose/{place}")
+        ),
+        f"{under}/0-decompose/5-commit",
+        f"{under}/1-implement/0-cycle/1/0-next-task",
+        f"{under}/2-next-phase",
+    ]
+
+
+def test_the_shipped_ticket_goes_over_its_phases_until_none_waits_then_opens_the_pull_request(
+    completion_env, monkeypatch,
+):
+    env = completion_env
+    ran = []
+
+    backend = _run_ticket(env, monkeypatch, ran, iter(["phase", "no-phase"]))
+
+    assert ran == ["0-builder", *_ticket_pass_places(1), *_ticket_pass_places(2), "2-builder", "3-commit"]
+    _assert_completion(env, "SUCCESS")
+    prompts = {call.exchange: call.prompt for call in backend.calls}
+    for place in ("0-builder", "2-builder"):
+        assert "the target `issue-45` of the roadmap `alice`" in prompts[place], place
+
+
+def test_the_shipped_ticket_whose_phases_never_end_is_exhausted_after_the_shipped_bound(
     completion_env, monkeypatch,
 ):
     env = completion_env
     ran = []
 
     with pytest.raises(SystemExit) as caught:
-        _run_decompose(env, monkeypatch, set(), ran)
+        _run_ticket(env, monkeypatch, ran, itertools.repeat("phase"))
 
     assert caught.value.code == 0
-    assert ran == [*_atom_places("0-cycle/1/0-atom"), *_atom_places("0-cycle/2/0-atom")]
+    passes = range(1, env.scenario_settings.bounds["phases"] + 1)
+    assert ran == ["0-builder", *(place for number in passes for place in _ticket_pass_places(number))]
     assert env.reports == [Outcome.UNCONVERGED]
     _assert_completion(env, "FAIL")
 
 
-def test_the_shipped_decompose_hands_each_brief_its_step_that_steps_lens_and_the_target(
-    completion_env, monkeypatch,
-):
+def test_an_escalated_branch_ends_the_shipped_ticket_before_decompose(completion_env, monkeypatch):
     env = completion_env
+    ran = []
 
-    backend = _run_decompose(env, monkeypatch, {"0-cycle/2/0-atom", "3-atom"}, [])
+    with pytest.raises(SystemExit) as caught:
+        _run_ticket(
+            env, monkeypatch, ran, iter([]),
+            branch_answer="## Escalation\n\nThe project's instructions name no base branch.\n\nESCALATION\n",
+        )
 
-    briefs = [call.prompt for call in backend.calls if call.exchange.endswith("-atom/0-builder")]
-    steps = ("roadmap-outline", *_DECOMPOSE_STEPS)
-    assert len(briefs) == len(steps)
-    for step, prompt in zip(steps, briefs):
-        assert f"The step to be thought through is `{step}`," in prompt
-        assert f"The lens {step}." in prompt
-        assert "the target `phase-12` of the roadmap `alice`" in prompt
+    assert caught.value.code == 0
+    assert ran == ["0-builder"]
+    assert env.reports == [Outcome.ESCALATED]
+    _assert_completion(env, "ESCALATION")
 
 
 def test_a_called_role_step_may_name_what_stands_before_the_calls_up_the_chain(tmp_path):

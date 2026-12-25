@@ -2,60 +2,92 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.3.0 — 2026-12-26
+
+Mention Sakshi in a GitHub issue, and a pull request comes out of it. He gives your team one issue at a time, asks the orchestrator how its run stands, and gives the next one when it is finished. Where a choice is yours, the question comes into the issue; answer there, mention him again, and the work goes on.
+
+**How far this was tried.** On a toy repository alone, by one Sakshi for one project, with Claude Opus sessions for the team. There he took two issues one after the other to their pull requests. The first waited at a question until the answer mentioned him, and he was killed and started again while its run worked. The run of the second was killed, and he went on with it at the next mention. He has not yet worked under a GitHub account of his own: in the trial a stand-in answered for it. Begin with a repository where a wrong start costs little.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, call `sakshi setup`, and then `sakshi setup --restart` in a terminal. If you do not want him to look at issues, that is all: without the new key in his settings he looks at none.
+
+To have him take issues, make these steps too, in this order. [The README](packages/sakshi/README.md#tickets) shows the settings.
+
+- **machine** — Update the orchestrator to v1.2.0 or newer, and [our skills](https://github.com/sakshi-systems/skills-public) to v0.16.0 or newer. An older orchestrator knows neither the scenario `ticket` nor the question how a run stands.
+- **machine** — Give him a GitHub account of his own, invite it to the repository with the right to write, and sign `gh` in with it for the user he runs as. Under your own account he would take none of your mentions, since his own never count. From then on every `gh` call of that user goes by his account, yours and your other heads' too. If you do not want that, run him as another user of the machine.
+- **machine** — Make a clone nobody else works in, since the run moves it from branch to branch. Its `git config user.email` decides whose file in `.ai-factory/scenario-settings/` the run reads, and that file has to name `builder`, `razor` and `architect`.
+- **machine** — List the clone under `tickets` in `~/.local/state/sakshi/sakshi.json`, call `sakshi setup` from a terminal where `gh` and `orchestrator-launch` are found, so that he finds them too, and then `sakshi setup --restart`.
+
+If you ever go back to `sakshi-v0.2.0`, take the key `tickets` out of `sakshi.json` first, since the older one refuses to start with it.
+
+**What changed**
+
+- **A mention starts the work.** Write `@<his login>` in an issue or in a comment to it. He looks once a minute, sets 👀 on what he has taken and starts the orchestrator's scenario `ticket`, which ends in a pull request. He merges nothing.
+- **Everybody who may write to the repository can start a run on your machine,** and each run spends your limit. Nobody else is heard, so in a public repository a passer-by starts nothing.
+- **One issue of a project at a time,** the one whose mention is the oldest first. An issue that waits for your answer holds the project, because its unfinished work stands in the clone. To let the next one go, answer it or close it. Closing an issue does not stop a run that is going.
+- **An answer has to mention him.** Without the mention nothing goes on, and the head's question says so. A mention added to an older comment by an edit does not count, so write a new comment.
+- **He tells you when something is wrong,** by the same Telegram bot: when a run ended in failure, and when he could not look at the issues or start one three times running. After a failure, mend the cause and mention him again in the issue.
+- **He remembers through a restart** which issue the team has and which mentions he has taken. A run he started lives on while he is down.
+- **Start the tickets of a listed project by mentions alone.** He does not know of one you start by hand, and once that one waits at a question he may give the team another in the same clone.
+- **Sakshi is "he" now,** in his own messages too. If a script of yours reads them, look at it: "Her log is" is "His log is".
+
+What he does not do yet: sign in as a GitHub App, set himself up on Linux, read mentions in pull requests, or begin a head from Zed.
+
 ## sakshi-v0.2.0 — 2026-12-25
 
-Sakshi holds heads on Codex and on Hermes Agent, beside Claude. A head's life in her is the same on each: she names its folder and its roles to it, asks it when its context fills, compacts it only after its snapshot, starts it again and shows it in Zed.
+Sakshi holds heads on Codex and on Hermes Agent, beside Claude. A head's life in him is the same on each: he names its folder and its roles to it, asks it when its context fills, compacts it only after its snapshot, starts it again and shows it in Zed.
 
-**How far this was tried.** Claude heads have lived in her since the first release. Codex and Hermes heads were tried with a stand-in for the model alone, on `codex-acp` 2.16.1 with Codex 0.178.0 and on Hermes 1.1.1. No such head has worked on a real model yet, so begin with one you can afford to lose.
+**How far this was tried.** Claude heads have lived in him since the first release. Codex and Hermes heads were tried with a stand-in for the model alone, on `codex-acp` 2.16.1 with Codex 0.178.0 and on Hermes 1.1.1. No such head has worked on a real model yet, so begin with one you can afford to lose.
 
 **What to do on upgrade**
 
 - **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, call `sakshi setup`, and then `sakshi setup --restart` in a terminal. Until the restart the old Sakshi goes on and knows nothing of `--runtime`. The set-up now looks for two more programs on your `PATH`. Where it finds `codex`, it installs an adapter for it that takes some 400 MB, and where it finds `hermes`, it makes a Hermes profile, `sakshi-heads`. Both happen whether or not you mean to hold such a head.
-- **machine** — If a script of yours puts new heads on her list, add `--runtime claude` to its `sakshi hold`. A head that is not on the list yet is refused without a runtime. For a head already on the list nothing changes.
+- **machine** — If a script of yours puts new heads on his list, add `--runtime claude` to its `sakshi hold`. A head that is not on the list yet is refused without a runtime. For a head already on the list nothing changes.
 - **machine** — If a script reads the refusals of `sakshi hold`, `model-and-effort-required` is now `runtime-model-and-effort-required`, and `another-runtime-needs-a-session` is new.
-- **machine** — If your `sakshi.json` names `CODEX_THREAD_ID`, `CODEX_SESSION_ID` or `CODEX_TOOL_CALL_ID` under `environment`, take the name out. She refuses to start with it, as she does with Claude's own three.
+- **machine** — If your `sakshi.json` names `CODEX_THREAD_ID`, `CODEX_SESSION_ID` or `CODEX_TOOL_CALL_ID` under `environment`, take the name out. He refuses to start with it, as he does with Claude's own three.
 
-Your list of heads needs nothing: she reads it as it is and takes every head on it for a Claude head. If you ever go back to `sakshi-v0.1.0`, let every Codex and Hermes head go with `sakshi release` first, and take the key `runtime` out of each head in `~/.local/state/sakshi/heads.json` once she is stopped, since the older one refuses a list that has it.
+Your list of heads needs nothing: he reads it as it is and takes every head on it for a Claude head. If you ever go back to `sakshi-v0.1.0`, let every Codex and Hermes head go with `sakshi release` first, and take the key `runtime` out of each head in `~/.local/state/sakshi/heads.json` once he is stopped, since the older one refuses a list that has it.
 
 **What changed**
 
 - **A head has a runtime.** `sakshi hold <folder> --runtime claude|codex|hermes --model <model> --effort <effort>` says which. To move a head you have to another runtime, give the new runtime with its model and effort, and `--new`, or `--session <id>` for a session of that runtime. The conversation does not move, since a session belongs to its runtime. The head finds its memory in its folder.
-- **Codex heads.** You need Codex, installed and logged in, with [our skills](https://github.com/sakshi-systems/skills-public) laid where Codex looks for them. She writes nothing into `~/.codex`. Codex's own automatic compaction is stopped for the held head alone, so one that ignores every notice stands at the end of its context until you send `/compact` from Zed. A Codex head is opened only with the adapter of this release: after an update without `sakshi setup` it is refused as `adapter-missing`.
+- **Codex heads.** You need Codex, installed and logged in, with [our skills](https://github.com/sakshi-systems/skills-public) laid where Codex looks for them. He writes nothing into `~/.codex`. Codex's own automatic compaction is stopped for the held head alone, so one that ignores every notice stands at the end of its context until you send `/compact` from Zed. A Codex head is opened only with the adapter of this release: after an update without `sakshi setup` it is refused as `adapter-missing`.
 - **Hermes heads.** You need [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in, with our skills among Hermes's. All held Hermes heads share the profile `sakshi-heads`, a copy of your own in which Hermes's automatic compaction and its memory are off. Yours stays as it is. From then on the two are apart: a key, a model or a skill you add to yours, you add to this one too. After any change in it call `sakshi setup` again, since Hermes's own set-up can switch the compaction back on. `sakshi setup --remove` leaves the profile, because the heads' sessions lie in it.
-- **A Hermes turn can outlast her.** It runs in Hermes's own process. One begun by another program, or left behind when she died, goes on without her, and until it ends the head cannot be loaded. She reports it as `load-refused`. Do not begin a new session for it: the same `sakshi hold` loads it once the turn is over.
-- **A cut turn is asked to stop first,** on every runtime. When a stop, a release or a change of model reaches a turn that does not end in 30 seconds, she cancels it, gives it 5 seconds more and only then closes the head's agent.
+- **A Hermes turn can outlast him.** It runs in Hermes's own process. One begun by another program, or left behind when he died, goes on without him, and until it ends the head cannot be loaded. He reports it as `load-refused`. Do not begin a new session for it: the same `sakshi hold` loads it once the turn is over.
+- **A cut turn is asked to stop first,** on every runtime. When a stop, a release or a change of model reaches a turn that does not end in 30 seconds, he cancels it, gives it 5 seconds more and only then closes the head's agent.
 - **A start that failed is not lost,** on every runtime. When the provider was overloaded, a head could be left named and never started. The start now stays owed. It goes when the head is next loaded, and `sakshi hold <folder>` sends it at once.
 - **New roles always reach the head.** Roles given together with a new model, or in a `hold` that was refused and then repeated, are now told to it in a message of their own.
 
-What she does not do yet: give a Hermes head an address, so other heads and the orchestrator's runs cannot reach it, though you can talk to it from Zed; set herself up on Linux; or begin a head from Zed.
+What he does not do yet: give a Hermes head an address, so other heads and the orchestrator's runs cannot reach it, though you can talk to it from Zed; set himself up on Linux; or begin a head from Zed.
 
 ## sakshi-v0.1.0 — 2026-12-24
 
-The first release of Sakshi as a product of her own. She is one process on your Mac that keeps your long-lived Claude sessions, the heads, alive and shows them in Zed. You talk to a head there, close the window, and it works on. When its context fills, she has it write down what it must remember before the context is compacted.
+The first release of Sakshi as a product of his own. He is one process on your Mac that keeps your long-lived Claude sessions, the heads, alive and shows them in Zed. You talk to a head there, close the window, and it works on. When its context fills, he has it write down what it must remember before the context is compacted.
 
-It is `0.1.0` because she is young: we have had one head of our own in her, for a day.
+It is `0.1.0` because he is young: we have had one head of our own in him, for a day.
 
 **What to do on upgrade**
 
-If you never ran `sakshi` before, there is nothing to carry over: begin with [her README](packages/sakshi/README.md). The steps below are for a machine where the orchestrator, v1.0.0 or older, brought the command `sakshi`.
+If you never ran `sakshi` before, there is nothing to carry over: begin with [his README](packages/sakshi/README.md). The steps below are for a machine where the orchestrator, v1.0.0 or older, brought the command `sakshi`.
 
-- **machine** — End the Sakshi that is running. The new one keeps her lock in another place, so neither would notice the other.
-- **machine** — Update the orchestrator first, to v1.1.0 or newer, and install Sakshi after it, without `--force`. If you force her in before that, the orchestrator's update deletes the `sakshi` command and says nothing.
-- **machine** — If you have a `sakshi.json`, carry it over before you start her. Her directory was `~/.local/state/orchestrator/sakshi/` and is now `~/.local/state/sakshi/`. Make the new one with `mkdir -m 700 ~/.local/state/sakshi`, since she refuses a directory that others can read, and copy the file into it. Without the file she starts as if all were well, reviews no repository and sends you no alert.
-- **machine** — If that file lists names under `environment`, know that the service `sakshi setup` lays gives her a `PATH` and nothing else of your shell. A listed variable that she does not have is left out of a review's roles without a word. Where the reviews need one, start her yourself with `sakshi`, as before, and do not call `sakshi setup`.
+- **machine** — End the Sakshi that is running. The new one keeps his lock in another place, so neither would notice the other.
+- **machine** — Update the orchestrator first, to v1.1.0 or newer, and install Sakshi after it, without `--force`. If you force him in before that, the orchestrator's update deletes the `sakshi` command and says nothing.
+- **machine** — If you have a `sakshi.json`, carry it over before you start him. His directory was `~/.local/state/orchestrator/sakshi/` and is now `~/.local/state/sakshi/`. Make the new one with `mkdir -m 700 ~/.local/state/sakshi`, since he refuses a directory that others can read, and copy the file into it. Without the file he starts as if all were well, reviews no repository and sends you no alert.
+- **machine** — If that file lists names under `environment`, know that the service `sakshi setup` lays gives him a `PATH` and nothing else of your shell. A listed variable that he does not have is left out of a review's roles without a word. Where the reviews need one, start him yourself with `sakshi`, as before, and do not call `sakshi setup`.
 
 **What changed**
 
-What she needs: macOS for the set-up, Python 3.12, Node 22 or newer with npm, Claude Code logged in for the same user, Zed for the window, and [our skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer. The older ones do not understand the line that tells a head its folder and its roles.
+What he needs: macOS for the set-up, Python 3.12, Node 22 or newer with npm, Claude Code logged in for the same user, Zed for the window, and [our skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer. The older ones do not understand the line that tells a head its folder and its roles.
 
-- **She holds heads.** `sakshi hold <folder> --model <model> --effort <effort>` puts a head on her list, by a new session or, with `--session <id>`, by one that lives already, with its history. Name every role of the head with `--role`, also for a head whose buffer has a `Role:` line: she does not read it, and a head given no role is told that it has none. `sakshi release <folder>` lets it go. She takes every head of the list back after a restart of hers or of the Mac.
-- **A held head asks no permission.** Every session she holds runs in Claude's `bypassPermissions` mode, also one that lived under another mode before. Hold only a head you would let work that way.
-- **You talk to the heads from Zed.** You add her to Zed's settings and import her threads once, and again after a new head. Each head is then a row, opened like any chat, with its whole history and live from there. Your stop button stops your own prompt. Closing the window ends nothing.
-- **A head is compacted only after its snapshot.** At half of its context, and at each further tenth, she asks the head whether it is ready. It writes its snapshot into its own folder and says so, she checks that the file is there and new, compacts the session and starts the head again. Claude's own automatic compaction is off for a held head, so one that ignores every notice reaches the end of its context and stops there.
+- **He holds heads.** `sakshi hold <folder> --model <model> --effort <effort>` puts a head on his list, by a new session or, with `--session <id>`, by one that lives already, with its history. Name every role of the head with `--role`, also for a head whose buffer has a `Role:` line: he does not read it, and a head given no role is told that it has none. `sakshi release <folder>` lets it go. He takes every head of the list back after a restart of his or of the Mac.
+- **A held head asks no permission.** Every session he holds runs in Claude's `bypassPermissions` mode, also one that lived under another mode before. Hold only a head you would let work that way.
+- **You talk to the heads from Zed.** You add him to Zed's settings and import his threads once, and again after a new head. Each head is then a row, opened like any chat, with its whole history and live from there. Your stop button stops your own prompt. Closing the window ends nothing.
+- **A head is compacted only after its snapshot.** At half of its context, and at each further tenth, he asks the head whether it is ready. It writes its snapshot into its own folder and says so, he checks that the file is there and new, compacts the session and starts the head again. Claude's own automatic compaction is off for a held head, so one that ignores every notice reaches the end of its context and stops there.
 - **A head is told who it is.** At every start of its session it hears its folder and its roles. `sakshi team <repository>` prints the heads of a repository, with their roles and where each one is.
-- **`sakshi setup` makes the Mac ready,** once after the install and again after each update. It installs the adapter she starts Claude through, adds one line to `~/.claude/settings.json`, and lays a service that starts her when you log in and again after a fault. It says of each whether it stood, was laid or was corrected. `sakshi setup --remove` takes the three away and leaves your heads, their sessions and her settings.
-- **Nothing restarts her behind your back.** Where she is running, the set-up leaves her alone, and `sakshi setup --restart` starts her anew when you choose. A turn still running after 30 seconds is then cut. The head comes back with its history and waits: it does not go on with the cut work until somebody writes to it.
-- **She tells you when something is wrong,** by a Telegram bot if you give her one: a start she refused, a head she could not hold, a head that was not compacted.
+- **`sakshi setup` makes the Mac ready,** once after the install and again after each update. It installs the adapter he starts Claude through, adds one line to `~/.claude/settings.json`, and lays a service that starts him when you log in and again after a fault. It says of each whether it stood, was laid or was corrected. `sakshi setup --remove` takes the three away and leaves your heads, their sessions and his settings.
+- **Nothing restarts him behind your back.** Where he is running, the set-up leaves him alone, and `sakshi setup --restart` starts him anew when you choose. A turn still running after 30 seconds is then cut. The head comes back with its history and waits: it does not go on with the cut work until somebody writes to it.
+- **He tells you when something is wrong,** by a Telegram bot if you give him one: a start he refused, a head he could not hold, a head that was not compacted.
 - **Reviews of pull requests work as before.** `sakshi review` came with the orchestrator until now, and its settings have not changed.
 
-What she does not do yet: hold a Codex head, set herself up on Linux, or begin a head from Zed.
+What he does not do yet: hold a Codex head, set himself up on Linux, or begin a head from Zed.

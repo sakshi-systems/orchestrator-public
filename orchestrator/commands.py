@@ -48,7 +48,7 @@ from .repositories import (
     require_matching_bases,
     task_bases,
 )
-from .roadmap import parse_roadmap
+from .roadmap import parse_roadmap, phases_before_breakpoint
 from .run_data import phase_tasks
 from .task_rounds import call_task, keep_round, require_scenario_engine, task_group
 
@@ -58,10 +58,12 @@ START_TASK = "start-task"
 SHARED = "shared"
 SHARE_STATE = "share-state"
 LAND = "land"
-# The outcomes of `land`, and the name it prints a finished phase's number under.
+# The outcomes of `land`, and the name it prints a finished phase's number under,
+# which is also the outcome of `next-phase` where a phase waits.
 LANDED = "landed"
 PHASE_DONE = "phase-done"
 PHASE = "phase"
+NO_PHASE = "no-phase"
 RUN_TEST_COMMAND = "run-test-command"
 # The outcomes of `run-test-command` are `TEST_PASS` and `TEST_FAIL`.
 TEST_FAIL = "TEST_FAIL"
@@ -122,6 +124,18 @@ def _next_task(call: CommandCall) -> CommandResult:
     if task is None:
         return CommandResult(NO_TASK, "No task is open.")
     return CommandResult(TASK, f"The task taken: {task.title}", {TASK: task.address})
+
+
+def _next_phase(call: CommandCall) -> CommandResult:
+    """Look for a phase that waits among those above the roadmap's `---STOP---`
+    marker and name the first in the account. Nothing is printed."""
+    # A command that reads the roadmap stands only in a scenario that declares it.
+    assert call.roadmap is not None
+    phases = phases_before_breakpoint(call.project_dir / ".ai-factory" / call.roadmap)
+    phase = next((phase for phase in phases if phase.waits), None)
+    if phase is None:
+        return CommandResult(NO_PHASE, "No phase waits.")
+    return CommandResult(PHASE, f"The first phase that waits: Phase {phase.number}")
 
 
 def _bases_account(bases: tuple[str, ...] | None) -> str:
@@ -245,6 +259,7 @@ COMMANDS: Mapping[str, Command] = {
     "next-task": Command(
         run=_next_task, outcomes=frozenset({TASK, NO_TASK}), prints=(TASK,), reads_roadmap=True,
     ),
+    "next-phase": Command(run=_next_phase, outcomes=frozenset({PHASE, NO_PHASE}), reads_roadmap=True),
     START_TASK: Command(run=_start_task, outcomes=frozenset({STARTED}), reads_roadmap=True),
     SHARE_STATE: Command(run=_share_state, outcomes=frozenset({SHARED}), reads_roadmap=True),
     LAND: Command(run=_land, outcomes=frozenset({LANDED, PHASE_DONE}), prints=(PHASE,), reads_roadmap=True),

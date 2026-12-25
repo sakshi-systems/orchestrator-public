@@ -1,11 +1,12 @@
 """Sakshi, the always-running process: it starts, claims the machine
 once, holds the heads of its list, serves the review door, the heads' door
-and the window's door and runs the reviews it accepts.  Its commands send a
+and the window's door, runs the reviews it accepts and looks at the tickets
+of the projects its settings list.  Its commands send a
 review request, a hold and a release to the running process, and `window`
 joins its standard streams to it; `team` reads a repository's heads without
 it, and `hook` prints a moment's line for the provider's hook, without it
 too.  `setup` lays what Sakshi needs of a person's machine, the service that
-starts her with it among it, starts her anew by that service, and takes away
+starts him with it among it, starts him anew by that service, and takes away
 what it laid, and needs no running process.
 With `--service`, as a service starts it, a start it refuses ends with 0 and
 is reported."""
@@ -20,12 +21,14 @@ import signal
 import stat
 import sys
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from foundation.locator import LocatorFault
+from foundation.outside_call import call_outside
 
 from .acp_session import AcpOpener
 from .agent_session import PAGE_BOUNDS
@@ -34,6 +37,9 @@ from .alerts import (
     report_head_not_held,
     report_review_failure,
     report_start_refused,
+    report_ticket_not_started,
+    report_ticket_stopped,
+    report_tickets_not_looked_at,
 )
 from .claude_head import ClaudeHeadRuntime
 from .claude_runtime import ClaudeRuntime
@@ -53,6 +59,7 @@ from .sakshi_settings import SETTINGS_NAME, load_sakshi_settings
 from .seeds import SeedFault, lay_seeds
 from .team_heads import TeamHead, heads_of
 from .team_record import TeamRecordFault
+from .tickets import TicketLook
 from .waiting import wait_out
 from .window import WINDOW_SOCKET_NAME, serve_window
 from .window_pipe import WindowUnavailable, join_window
@@ -94,7 +101,7 @@ def _prepare(directory: Path) -> None:
             return
         directory.mkdir(mode=0o700, parents=True)
     except OSError as error:
-        raise SystemExit(f"Sakshi cannot use her state directory {directory}: {error}") from None
+        raise SystemExit(f"Sakshi cannot use his state directory {directory}: {error}") from None
 
 
 def _claim(directory: Path) -> int:
@@ -118,7 +125,7 @@ def _claim(directory: Path) -> int:
 
 
 def _is_living(directory: Path) -> bool:
-    """Whether a Sakshi lives on the state directory, asked of her lock.
+    """Whether a Sakshi lives on the state directory, asked of his lock.
 
     It creates nothing, a lock file that is not there meaning that none lives, and keeps
     nothing: a lock it gets is given back at once by the closing of the file.
@@ -162,7 +169,8 @@ class DoorProtocol(Protocol):
 
 async def _stay(directory: Path) -> None:
     """Load the settings, bind its doors, hold the listed heads, run
-    the reviews it accepts and stop in order.
+    the reviews it accepts, look at the listed projects' tickets and
+    stop in order.
 
     The settings are loaded first, so a bad file stops the start with
     the loader's message and the lock released by _run, and the seeds
@@ -176,12 +184,16 @@ async def _stay(directory: Path) -> None:
     the name its message uses, under one rule. The startup line comes
     after the handlers are installed and every door is bound, and the
     first loads of the heads begin after it, so no head's wait or hang
-    delays it. The stop runs in order on every way out — a signal, a
-    listener that ends, a cancellation — and a step's failure does not
-    skip the next: the intake and the heads closed to new acts, the
-    doors closed to new connections, the reviews, the heads, the doors'
-    open connections, the runtime, the door tasks awaited last, so an
-    idle connection never holds a review's cancellation. A
+    delays it. The looks at tickets, one for each project listed, begin
+    beside the first loads and are not waited for, so a look that ends
+    ends nothing of Sakshi's. The stop runs in order on every way out —
+    a signal, a listener that ends, a cancellation — and a step's
+    failure does not skip the next: the looks cancelled, the intake and
+    the heads closed to new acts, the doors closed to new connections,
+    the reviews and the looks, the heads, the doors' open connections,
+    the runtime, the door tasks awaited last, so an idle connection
+    never holds a review's cancellation. The looks end first, so no run
+    is started from the stop on; a run already started lives on. A
     cancellation of Sakshi during the stop waits for the stop to end
     and then surfaces. A review admitted before the refusal has begun
     when it is cut, its own run recording the failure and reporting it.
@@ -241,15 +253,19 @@ async def _stay(directory: Path) -> None:
     door_tasks = [asyncio.ensure_future(door.serve()) for _, door in doors]
     print(f"Sakshi is running. State directory: {directory}")
     signal_wait = asyncio.ensure_future(stopped.wait())
+    looks: list[asyncio.Task] = []
 
     async def run_every_step() -> Exception | None:
-        """The stop in order — the intake and the heads closed to new
-        acts, the doors closed to new connections, the reviews, the
-        heads, the doors' open connections, the runtime, the door tasks
-        awaited last — every step run whatever an earlier one raised,
-        the first Exception kept, to be raised after the last step when
-        nothing else is on its way out. The heads' stop ends a hold
-        under way, whose answer its door writes before its task ends."""
+        """The stop in order — the looks at tickets cancelled, the
+        intake and the heads closed to new acts, the doors closed to new
+        connections, the reviews and the looks waited for, the heads,
+        the doors' open connections, the runtime, the door tasks awaited
+        last — every step run whatever an earlier one raised, the first
+        Exception kept, to be raised after the last step when nothing
+        else is on its way out. A look's outside call under way has its
+        process group ended before the stop goes on. The heads' stop
+        ends a hold under way, whose answer its door writes before its
+        task ends."""
         error: Exception | None = None
 
         def keep(step: Exception) -> None:
@@ -258,6 +274,8 @@ async def _stay(directory: Path) -> None:
                 error = step
 
         signal_wait.cancel()
+        for look in looks:
+            look.cancel()
         intake.stop()
         held.close_to_new()
         # a review admitted before the refusal has begun by now: yield
@@ -272,7 +290,8 @@ async def _stay(directory: Path) -> None:
         for task in list(reviews):
             task.cancel()
         try:
-            await asyncio.gather(*reviews, return_exceptions=True)
+            # a look that ended by a fault gives its error up here
+            await asyncio.gather(*reviews, *looks, return_exceptions=True)
         except Exception as step:
             keep(step)
         try:
@@ -305,6 +324,24 @@ async def _stay(directory: Path) -> None:
 
     try:
         held.start()
+        for project in settings.tickets:
+            looks.append(asyncio.ensure_future(TicketLook(
+                checkout=project.checkout,
+                roadmap=project.roadmap,
+                records=directory / "tickets",
+                call=call_outside,
+                fresh_start=lambda: str(uuid.uuid4()),
+                report_not_looked_at=partial(
+                    report_tickets_not_looked_at, settings,
+                    directory / LOG_NAME),
+                report_not_started=partial(
+                    report_ticket_not_started, settings,
+                    directory / LOG_NAME),
+                report_stopped=partial(
+                    report_ticket_stopped, settings,
+                    directory / LOG_NAME),
+                sleep=asyncio.sleep,
+                parent_environment=os.environ).run()))
         await asyncio.wait({signal_wait, *door_tasks},
                            return_when=asyncio.FIRST_COMPLETED)
     except BaseException:
@@ -342,7 +379,7 @@ def _run_for_a_service(directory: Path) -> None:
 
     A refused start is what a person has to mend, so it is printed, reported and returned
     from, and a service starts nothing after it. A fault goes on up, so that the service
-    starts her again. A refusal for the settings file itself is not reported, since the
+    starts him again. A refusal for the settings file itself is not reported, since the
     alerts' keys lie in it.
     """
     try:
@@ -485,7 +522,7 @@ def _hook(args: argparse.Namespace) -> int:
 
 
 def _setup(args: argparse.Namespace) -> int:
-    """Lay what Sakshi needs of this Mac, start her anew by her service, or take
+    """Lay what Sakshi needs of this Mac, start him anew by his service, or take
     away what was laid."""
     if sys.platform != "darwin":
         raise SystemExit("sakshi setup works on macOS alone")
@@ -564,13 +601,13 @@ def cli() -> None:
                       help="the caller knows the session to be held, so no "
                            "process is asked about")
     setup = commands.add_parser(
-        "setup", help="lay what Sakshi needs of this Mac, and start her with it")
+        "setup", help="lay what Sakshi needs of this Mac, and start him with it")
     act = setup.add_mutually_exclusive_group()
     act.add_argument("--remove", action="store_true",
                      help="take away what setup laid, which ends Sakshi; "
                           "the heads' Hermes profile stays")
     act.add_argument("--restart", action="store_true",
-                     help="start Sakshi anew by her service")
+                     help="start Sakshi anew by his service")
     args = parser.parse_args()
     handlers = {"review": _review, "hold": _hold, "release": _release,
                 "window": _window, "team": _team, "hook": _hook,

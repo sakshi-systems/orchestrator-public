@@ -17,6 +17,7 @@ PHASE_HEADING_RE = re.compile(r"^Phase (\d+)\b")
 # ("104.1a — …"): no letter closes a number, the line is a flat task
 # addressed by its title.
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+){1,2})(?=\s+[—–-]\s)")
+BREAKPOINT_MARKER = "---STOP---"
 
 
 def roadmap_path_refusal(source: Path, value: object) -> SystemExit:
@@ -103,6 +104,19 @@ class ParseResult:
     tasks_after_breakpoint: int
 
 
+@dataclass
+class Phase:
+    number: int
+    waits: bool
+
+
+def _heading(stripped: str) -> str | None:
+    """The text of the heading a stripped line is, or None where it is none."""
+    if stripped.startswith("## ") or stripped.startswith("### "):
+        return stripped.lstrip("#").strip()
+    return None
+
+
 def parse_roadmap(path: Path, *, keep_after_breakpoint: bool = False) -> ParseResult:
     """Parse ROADMAP.md and return ParseResult.
 
@@ -120,15 +134,16 @@ def parse_roadmap(path: Path, *, keep_after_breakpoint: bool = False) -> ParseRe
 
     for i, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith("## ") or stripped.startswith("### "):
-            current_section = stripped.lstrip("#").strip()
+        heading = _heading(stripped)
+        if heading is not None:
+            current_section = heading
 
         if marker_found and not keep_after_breakpoint:
             if CHECKBOX_RE.match(stripped):
                 tasks_after_breakpoint += 1
             continue
 
-        if stripped == "---STOP---":
+        if stripped == BREAKPOINT_MARKER:
             marker_found = True
             continue
 
@@ -143,6 +158,46 @@ def parse_roadmap(path: Path, *, keep_after_breakpoint: bool = False) -> ParseRe
 
     breakpoint_hit = marker_found and tasks_after_breakpoint > 0
     return ParseResult(tasks=tasks, breakpoint_hit=breakpoint_hit, tasks_after_breakpoint=tasks_after_breakpoint)
+
+
+def phases_before_breakpoint(path: Path) -> list[Phase]:
+    """The phases whose headings stand above the first ``---STOP---``, in file
+    order, each with whether it waits.
+
+    A phase waits where it holds an open task above the marker, or no task at
+    all, those past the marker counted. The marker holds whatever follows it,
+    also where no task does; with none the whole file is read. A heading that
+    names no phase ends the phase before it and is none itself.
+    """
+    numbers: list[int] = []
+    # Both hold positions in `numbers`.
+    filled: set[int] = set()
+    open_above: set[int] = set()
+    current: int | None = None
+    marker_found = False
+
+    for line in path.read_text().splitlines():
+        stripped = line.strip()
+        heading = _heading(stripped)
+        if heading is not None:
+            current = None
+            found = PHASE_HEADING_RE.match(heading)
+            if found and not marker_found:
+                current = len(numbers)
+                numbers.append(int(found.group(1)))
+        elif stripped == BREAKPOINT_MARKER:
+            marker_found = True
+        elif current is not None:
+            task = CHECKBOX_RE.match(stripped)
+            if task:
+                filled.add(current)
+                if task.group(1) == " " and not marker_found:
+                    open_above.add(current)
+
+    return [
+        Phase(number=number, waits=position in open_above or position not in filled)
+        for position, number in enumerate(numbers)
+    ]
 
 
 def find_task(tasks: list[Task], address: str) -> Task:

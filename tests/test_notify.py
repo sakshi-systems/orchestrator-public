@@ -16,6 +16,9 @@ from sakshi.alerts import (
     report_head_not_held,
     report_review_failure,
     report_start_refused,
+    report_ticket_not_started,
+    report_ticket_stopped,
+    report_tickets_not_looked_at,
 )
 from sakshi.reviews import ReviewFailureReason, ReviewRequest
 from tests.fakes import common_settings
@@ -192,5 +195,45 @@ def test_a_head_not_compacted_is_not_reported_where_stop_is_not_listed(sent):
 def test_a_refused_start_is_reported_once_with_fixed_lines(sent):
     report_start_refused(_config(["stop"]), Path("/state/sakshi.log"))
     assert sent == ["\U0001f7e1 Sakshi did not start\n"
-                    "Reason: her start was refused, and the log says why: "
+                    "Reason: his start was refused, and the log says why: "
                     "/state/sakshi.log"]
+
+
+# ---------------------------------------------------------------------------
+# Tickets not looked at: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_tickets_not_looked_at_are_reported_once_with_fixed_lines(sent):
+    report_tickets_not_looked_at(_config(["stop"]), Path("/state/sakshi.log"),
+                                 Path("/work/repo"))
+    assert sent == ["\U0001f7e1 Tickets not looked at: /work/repo\n"
+                    "Reason: the look failed, and the log says why: "
+                    "/state/sakshi.log"]
+
+
+# ---------------------------------------------------------------------------
+# A ticket not started: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_ticket_not_started_is_reported_once_with_fixed_lines(sent):
+    report_ticket_not_started(_config(["stop"]), Path("/state/sakshi.log"),
+                              Path("/work/repo"), 7)
+    assert sent == ["\U0001f7e1 Ticket not started: /work/repo #7\n"
+                    "Reason: no start was confirmed, and the log says why: "
+                    "/state/sakshi.log"]
+
+
+# ---------------------------------------------------------------------------
+# A ticket stopped: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_ticket_stopped_is_reported_once_with_fixed_lines(sent):
+    report_ticket_stopped(_config(["stop"]), Path("/state/sakshi.log"),
+                          Path("/work/repo"), 7)
+    assert sent == ["\U0001f7e1 Ticket stopped: /work/repo #7\n"
+                    "Reason: its run ended with FAIL, and the log says where "
+                    "its account lies: /state/sakshi.log. Mention me in the "
+                    "ticket once it is mended"]

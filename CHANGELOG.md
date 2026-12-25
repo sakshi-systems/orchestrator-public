@@ -13,32 +13,51 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
-## v1.2.0 — 2026-12-25
+## v1.2.0 — 2026-12-26
 
-A new scenario, `decompose`, has your team make a phase ready for a run. It takes a phase of the roadmap or a ticket, asks whether the phase is one capability, and then writes its docs, its tasks and their skeleton. `implement` can take it from there.
+Two new scenarios carry work from its first idea to code. `decompose` has your team make one phase of the roadmap ready for a run. `ticket` takes a GitHub issue and goes the whole way: a branch, its phases decomposed and built one after another, and a pull request that you read and merge.
 
-**How far this was tried.** Once from end to end, on a toy project, with Claude Opus sessions as the builder, the razor and the architect: 22 calls in about 12 minutes, and it ended well. In that run the team kept a phase of three separate changes as one, since one page asked for all three. It has not yet run with long-lived heads, split a phase or taken a ticket.
+**How far this was tried.** With Claude Opus sessions as the builder, the razor and the architect, and never with long-lived heads. `decompose` went once from end to end over a real phase of a project of ours, in about 40 minutes. `ticket` took five issues of a toy project to their pull requests, in 14 to 32 minutes of work each. Two of them stopped at a question and went on after the answer, and one went on after its run was killed.
 
 **What to do on upgrade**
 
-No project has a step to make for what it does today, and the surface stays `1.0.0`. The one exception is a project that calls the scenario `atom`, or has files of its own in its place: read the last two points below. A project that has not recorded `1.0.0` yet makes the steps of the entries below first.
+A project that runs `implement` and `test` has no step to make, and the surface stays `1.0.0`. The one exception is a project that calls the scenario `atom` or has files of its own in its place: read "If you have files of your own for `atom`" below. A project that has not recorded `1.0.0` yet makes the steps of the entries below first.
 
-- **machine** — Let every run that is going end, then move the install. A stopped run of `atom` cannot go on under the new install, since `atom` now takes two more arguments: finish it before, or start it anew. Any other stopped run goes on from where it stands.
+- **machine** — Let every run that is going end, then move the install. A run of an older install holds no lock, so the new one does not see it and could work in the same tree. A stopped run of `atom` cannot go on under the new install, since `atom` now takes two more arguments: finish it before, or start it anew. Any other stopped run goes on from where it stands.
+- **machine** — Install [our skills](https://github.com/sakshi-systems/skills-public) v0.16.0 or newer before you start `decompose`, `ticket` or `atom`, for every runtime that plays a role in them. The calls now name each step's skill and no longer carry its text. Nothing checks that the skill is there: without it the run goes on, and the role answers without it.
+- **machine** — Look at every script or service that starts two `orchestrator run` in one tree, also with two different roadmaps or scenarios. The second is now refused: `orchestrator run` ends with status `1`, `orchestrator-launch` with `3`. The same holds for two projects whose memories lie in one repository.
+- **machine** — If a script reads `outcome` in `completion.json`, teach it a third value, `ESCALATION`: a scenario run ended at a question for the owner. It was `FAIL` until now.
+- **machine** — If you start `orchestrator run` in a folder that is no git repository, make it one first. It is refused otherwise.
+- **machine** — If you give `--evidence-root` or `--completion-file`, for `implement` and `test` too, look where it points. A path inside the folder that `.ai-factory` leads to is now refused, also where that folder lies in another repository.
 
 **What changed**
 
-- **`decompose` is shipped.** Start it in the background, since it calls the very head that starts it: `orchestrator-launch run decompose /path/to/project --arg roadmap=ROADMAP --arg target=phase-12`. A ticket is `target=issue-45`. Its steps are the outline, the docs, the tasks and the skeleton. In each one the builder states the question, the razor and the architect read it apart, and only then is anything written. The scenario's last step commits the project's memory and pushes it. [Its page](docs/scenario-engine/decompose-scenario.md) has the whole of it.
-- **What it needs.** `builder`, `razor` and `architect` among the `roles` of your scenario settings: without them it is refused at its start. It also needs the skills `roadmap-outline`, `aif-docs`, `roadmap-decompose`, `roadmap-decompose-skeleton` and `roadmap-engine`, from [our skills](https://github.com/sakshi-systems/skills-public) or as texts of the project's own.
-- **It may change phases you did not name.** The outline reads the whole roadmap and takes out what contradicts the direction. In our trial it removed another phase, with its open task, because that phase went against the owner's words. Nobody is asked first. The change is in a commit, so look at the roadmap's diff after a run.
-- **It commits what you left uncommitted,** and so does `atom` when run alone, which it did not do before. Each step begins with the builder committing all that stands in the project and in its memory. Put away what you do not want committed before you start either.
-- **Run no `implement` in the same tree beside it.** `implement` commits everything in the tree with each task, a half-written decomposition included. Nothing refuses this for you.
-- **The outline has two attempts.** If the team still finds something to write after the second, the run ends as failed with the alert `task-fail`, before any doc or task is written. Read the last decision: it says whether the phase is still more than one capability or its note lacks something. Put the phase right and start again with `--from-start`. The number is the bound `outline` in the scenario settings, shipped as `2`.
-- **`atom` takes `roadmap` and `target` beside `step`.** A call with `step` alone, by hand or from a scenario of the project's own, is refused, and the refusal names what is missing.
-- **`atom` may end with nothing written.** Where what stands already answers the step's question, the builder's decision ends with `PLAN_REVIEW_PASS` and the write is passed over. If the project has its own `atom.yaml`, or its own `brief.md`, `reconcile.md` or `write.md` in `.ai-factory/scenarios/templates/`, compare it with the shipped one before you run `decompose`. The project's file is used in place of ours, and nothing warns you: an older `brief.md` does not tell the builder which phase to work on, and with an older `reconcile.md` or `atom.yaml` the outline never learns that it is done and ends as failed.
+*The scenarios*
+
+- **`decompose` makes one phase ready.** Start it in the background, since it calls the very head that starts it: `orchestrator-launch run decompose /path/to/project --arg roadmap=ROADMAP --arg target=phase-12`. It asks five things, each once: whether the phase is one capability, what its docs say, what its tasks are, whether the written tasks show that it is really several finer phases, and whether it needs a skeleton. In each step the builder states the question, the razor and the architect read it apart, and only then is anything written. A phase that is split off waits without tasks until its own turn: tasks already written for it are deleted with their spec files, and what it rests on stays in its note. [Its page](docs/scenario-engine/decompose-scenario.md) has the whole of it.
+- **`ticket` takes an issue to a pull request.** `orchestrator-launch run ticket /path/to/project --arg roadmap=ROADMAP --arg target=issue-45`. Nobody merges but you. Where a choice is yours, the head writes the question into the issue and the run ends as an escalation; answer there, and start the same line again. It needs `gh`, signed in where the heads work, and a clone nobody else works in, since it moves the checkout. Give a project one ticket at a time: a ticket that waits for your answer still has its work in the checkout, and nothing refuses a second one then. [Its page](docs/scenario-engine/ticket-scenario.md) has its limits. [Sakshi](packages/sakshi/README.md) can start it for you, at a mention in the issue.
+- **Both need `builder`, `razor` and `architect`** among the `roles` of your scenario settings, and are refused at their start without them. `ticket` stops after 10 phases; the number is the new bound `phases`.
+- **They commit what you left uncommitted,** and so does `atom` when run alone, which it did not do before. Each step begins with the builder committing all that stands in the project and in its memory. Put away what you do not want committed before you start one.
+- **They may change phases you did not name.** The outline reads the whole roadmap and takes out what contradicts the direction. Nobody is asked first. The change is in a commit, so look at the roadmap's diff after a run.
+- **`atom` takes `roadmap` and `target` beside `step`,** and a call without them is refused. It may also end with nothing written, where what stands already answers the step's question.
+- **A closure and a rescue name their skill,** `architect-role-builder` and `task-rescue`. At a closure the builder now commits and pushes a repair it makes outside the project's memory; until now such a repair could stay uncommitted.
+- **A new command for your own scenarios, `next-phase`,** says whether a phase above the first `---STOP---` still waits.
+
+*If you have files of your own for `atom`*
+
+- **Texts are no longer read.** The shipped `atom` used to lay the step's skill and `roadmap-engine` into the builder's calls, and a file of yours in `.ai-factory/scenarios/texts/` went in place of ours. It lays none now, and nothing tells you that yours is passed over. To keep it, put an `atom.yaml` of your own into `.ai-factory/scenarios/`, a copy of the shipped one, and name your texts under `texts` in its steps.
+- **An older `atom.yaml` of yours** that uses the shipped templates is refused at its start, since they name `target`. Declare `arguments: [step, roadmap, target]`.
+- **Older templates of yours** go on in place of ours, and nothing refuses them. An older `brief.md` does not tell the builder which phase to work on. An older `reconcile.md`, `rescue.md` or `closure.md` does not tell a ticket that a question waits in it. Compare each with the shipped one before you run `decompose` or `ticket`.
+
+*Runs and the launcher*
+
+- **A run holds its tree.** `orchestrator run` locks each repository it commits into, the project's and its memory's, until it ends, and a crash frees the lock too. `orchestrator implement` and `orchestrator test` take no lock and are not stopped by one, so do not start them beside a run: they commit everything in the tree with each task.
+- **You can ask how a run stands.** `orchestrator-launch status UUID` prints one word: `UNKNOWN`, `RUNNING`, `SUCCESS`, `ESCALATION` or `FAIL`. Give the id yourself with `orchestrator-launch run … --invocation-id UUID`. The same id never starts a second run, so a program that writes the id down first can ask after a crash whether its start came about. Do not clear the evidence of a run whose starter has yet to ask.
+- **`--from-start` drops the old record at once,** before the settings, the roadmap or a head can refuse the run. If the start is then refused, the older run can no longer be gone on with.
 
 ## v1.1.0 — 2026-12-24
 
-Sakshi has left the orchestrator: she is a product of her own in this repository, with her own install, version and [changelog](CHANGELOG-sakshi.md). A run now writes its log while it works, and learns how much of Claude's limit is spent from its own turns.
+Sakshi has left the orchestrator: he is a product of his own in this repository, with his own install, version and [changelog](CHANGELOG-sakshi.md). A run now writes its log while it works, and learns how much of Claude's limit is spent from its own turns.
 
 **What to do on upgrade**
 
@@ -46,14 +65,14 @@ No project has a step to make, and the surface stays `1.0.0`. A project that has
 
 - **machine** — Let every run that is going end, then move the install. A run that stopped earlier goes on under the new install from where it stands.
 - **machine** — The install now needs Python 3.12 or newer, where 3.11 was enough. uv fetches one by itself unless you have told it not to.
-- **machine** — If you use `sakshi`, or are about to, update the orchestrator first and install Sakshi after. The orchestrator no longer brings the command. Installed the other way round, Sakshi is refused by uv, because the command exists. If you force her in with `--force`, the orchestrator's update then deletes the `sakshi` command and says nothing. If a Sakshi is running from the old install, end her before you update; the steps for her are in [her changelog](CHANGELOG-sakshi.md).
+- **machine** — If you use `sakshi`, or are about to, update the orchestrator first and install Sakshi after. The orchestrator no longer brings the command. Installed the other way round, Sakshi is refused by uv, because the command exists. If you force him in with `--force`, the orchestrator's update then deletes the `sakshi` command and says nothing. If a Sakshi is running from the old install, end him before you update; the steps for him are in [his changelog](CHANGELOG-sakshi.md).
 - **machine** — If you work in a clone of this repository, update the install before you pull. An older `orchestrator-launch` called inside a clone that holds this release starts no run: it prints its directory as if all were well, no alert comes, and the import error stands in `waiter.log` alone. Until the install is updated, call it from another directory and name the project by its path. `orchestrator` itself is not affected.
 - **machine** — If Claude is logged in by a long-lived token on this machine, look at `usage_threshold_weekly` in the machine's base. Until now no threshold stopped a run there, because `claude /usage` gives such a login no figures. Now the weekly one does, at 95% unless you set another. Do not count on `usage_threshold_5h` under such a login: the turn we looked at named the week alone.
 - **machine** — If you set `DISABLE_AUTO_COMPACT` in the environment you start runs from, it no longer reaches the roles Claude plays, so Claude compacts their sessions as it does by default. What Claude's own settings say is not touched.
 
 **What changed**
 
-- **Sakshi is a package of her own.** Installing or updating one product leaves the other's code as it is. What both use lies in a third package, which comes with either and is never installed by itself. A clone is now a uv workspace of the three: `uv sync` installs them all, and the tests are still one run.
+- **Sakshi is a package of his own.** Installing or updating one product leaves the other's code as it is. What both use lies in a third package, which comes with either and is never installed by itself. A clone is now a uv workspace of the three: `uv sync` installs them all, and the tests are still one run.
 - **A run's log can be read while the run works.** Each line is written when it is printed, into a file or a pipe too. In a launched run's `run.log` the run's lines and git's stand in the order they were written, and a run that is killed keeps every line it had printed.
 - **The share of Claude's limit is read from the run's own turns,** beside `claude /usage`. When a role's turn on Claude ends, and when a message to a Claude head has been sent, the run prints the usage line for the windows the turn named and stops at a threshold as before. A run therefore notices a threshold between two readings.
 - **Under a long-lived token a start over the threshold is noticed late.** The run knows its share only after its first Claude turn. `orchestrator implement` and `orchestrator test` then finish that task before they stop, and `orchestrator run` finishes that step.

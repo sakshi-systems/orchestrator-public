@@ -19,7 +19,6 @@ pathspec literal, and with the exit status left to the caller to judge.
 
 from __future__ import annotations
 
-import asyncio
 import locale
 import os
 import signal
@@ -27,8 +26,9 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from foundation.outside_call import KILL_GRACE, call_outside
+
 _DETAIL_LIMIT = 500
-_KILL_GRACE = 5.0
 _TIMEOUT_RETURNCODE = 124
 
 GIT_TERMINAL_PROMPT = "0"
@@ -84,35 +84,6 @@ class GitError(Exception):
             super().__init__(f"git exited {returncode}")
 
 
-async def _end_group(proc: asyncio.subprocess.Process) -> None:
-    """End git's whole group.
-
-    SIGTERM goes to the group first, which lets git remove its lock
-    files.  Once git itself has ended, or after the grace seconds, the
-    group is probed: no live member answers with ProcessLookupError or
-    PermissionError alike (a group of only zombies on macOS answers
-    EPERM), and any other answer is a live member, which gets SIGKILL;
-    git is then waited for.
-    """
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), _KILL_GRACE)
-    except TimeoutError:
-        pass
-    try:
-        os.killpg(proc.pid, 0)
-    except (ProcessLookupError, PermissionError):
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    await proc.wait()
-
-
 def _close_pipes(proc: subprocess.Popen) -> None:
     """Close git's captured pipes without reading them.
 
@@ -129,8 +100,9 @@ def _close_pipes(proc: subprocess.Popen) -> None:
 
 
 def _end_group_sync(proc: subprocess.Popen) -> None:
-    """End git's whole group, the synchronous twin of ``_end_group``:
-    the same steps over a waited ``Popen``, sharing the grace.
+    """End git's whole group, the synchronous twin of the ending in
+    ``outside_call``: the same steps over a waited ``Popen``, sharing the
+    grace.
 
     SIGTERM goes to the group first, which lets git remove its lock
     files.  Once git itself has ended, or after the grace seconds, the
@@ -148,7 +120,7 @@ def _end_group_sync(proc: subprocess.Popen) -> None:
     except (ProcessLookupError, PermissionError):
         pass
     try:
-        proc.wait(_KILL_GRACE)
+        proc.wait(KILL_GRACE)
     except subprocess.TimeoutExpired:
         pass
     try:
@@ -164,81 +136,42 @@ def _end_group_sync(proc: subprocess.Popen) -> None:
     _close_pipes(proc)
 
 
-async def _end_group_shielded(proc: asyncio.subprocess.Process) -> None:
-    """End git's group, kept running to its end under cancellation: a
-    cancel while the ending runs waits for the ending to finish, so the
-    SIGKILL is not skipped, and the cancellation surfaces after it —
-    in place of whatever error began the ending."""
-    ending = asyncio.ensure_future(_end_group(proc))
-    cancelled = False
-    while True:
-        try:
-            await asyncio.shield(ending)
-            break
-        except asyncio.CancelledError:
-            cancelled = True
-            if ending.done():
-                raise
-    if cancelled:
-        raise asyncio.CancelledError
-
-
 async def run_git(arguments: Sequence[str], *, cwd: Path,
                   timeout: float) -> str:
     """Run ``git <arguments>`` in ``cwd`` and return its output, its
     standard error merged into it.
 
-    The call runs in a session of its own with Sakshi's own
-    environment without the names in ``REPOSITORY_LOCATION_VARIABLES``
-    — so git uses the repository it is aimed at, never one a hook's
-    environment points at — plus ``GIT_TERMINAL_PROMPT=0``, so git
-    never waits for a credential no one will type, and with the umask
-    022, so whatever Sakshi's umask the files it lays are readable by
-    group and others.  The whole output and the exit are read under
-    one deadline: a non-zero exit, a signal's negative status among
-    them, raises ``GitError(returncode, text)`` with the text cut at
-    500 characters, and a call past its timeout raises
-    ``GitError(124, ...)``; a call past its timeout, and a cancelled
-    call, end git's whole group, shielded from a second cancel, and
-    leave no process behind.
+    The call is ``call_outside``'s: it runs in a session of its own
+    with Sakshi's own environment without the names in
+    ``REPOSITORY_LOCATION_VARIABLES`` — so git uses the repository it is
+    aimed at, never one a hook's environment points at — plus
+    ``GIT_TERMINAL_PROMPT=0``, so git never waits for a credential no one
+    will type, and with the umask 022, so whatever Sakshi's umask the
+    files it lays are readable by group and others.  The whole output
+    and the exit are read under one deadline: a non-zero exit, a
+    signal's negative status among them, raises
+    ``GitError(returncode, text)`` with the text cut at 500 characters,
+    and a call past its timeout raises ``GitError(124, ...)``; a call
+    past its timeout, and a cancelled call, end git's whole group,
+    shielded from a second cancel, and leave no process behind.
     """
     environment = {name: value for name, value in os.environ.items()
                    if name not in REPOSITORY_LOCATION_VARIABLES}
     environment["GIT_TERMINAL_PROMPT"] = GIT_TERMINAL_PROMPT
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "git", *arguments,
-            cwd=str(cwd),
-            env=environment,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-            umask=0o022,
-        )
-    except OSError as e:
-        raise GitError(127, str(e)[:_DETAIL_LIMIT]) from None
-    assert proc.stdout is not None
-    stdout = proc.stdout
-
-    async def read_and_wait() -> tuple[bytes, int]:
-        output = await stdout.read()
-        returncode = await proc.wait()
-        return output, returncode
-
-    try:
-        output, returncode = await asyncio.wait_for(read_and_wait(),
-                                                    timeout)
+        result = await call_outside(["git", *arguments], cwd=cwd,
+                                    environment=environment, bound=timeout,
+                                    merged=True, umask=0o022)
+    # ``TimeoutError`` is an ``OSError``: it is caught first, or a call
+    # past its time would answer as one that could not be started.
     except TimeoutError:
-        await _end_group_shielded(proc)
         raise GitError(_TIMEOUT_RETURNCODE,
                        f"timed out after {timeout} seconds") from None
-    except asyncio.CancelledError:
-        await _end_group_shielded(proc)
-        raise
-    text = output.decode("utf-8", "replace")
-    if returncode != 0:
-        raise GitError(returncode, text[:_DETAIL_LIMIT])
+    except OSError as e:
+        raise GitError(127, str(e)[:_DETAIL_LIMIT]) from None
+    text = result.output.decode("utf-8", "replace")
+    if result.status != 0:
+        raise GitError(result.status, text[:_DETAIL_LIMIT])
     return text
 
 
