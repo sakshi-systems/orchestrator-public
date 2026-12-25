@@ -91,10 +91,10 @@ def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
 
 def test_each_shipped_atom_template_holds_the_names_it_works_from():
     required = {
-        "brief.md": ("{step}",),
+        "brief.md": ("{step}", "{roadmap}", "{target}"),
         "reading.md": ("{brief}",),
         "reconcile.md": ("{brief}", "{razor}", "{architect}"),
-        "write.md": ("{decision}",),
+        "write.md": ("{decision}", "{roadmap}", "{target}"),
     }
     scenario = load_scenario(SCENARIOS_DIR / "atom.yaml", _SCENARIO_KINDS)
 
@@ -104,10 +104,11 @@ def test_each_shipped_atom_template_holds_the_names_it_works_from():
         text = check_template(TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names))
         for name in required[template]:
             assert name in text, template
-        # The readers' closed set allows the declared argument, so the start check
-        # would let through a template that names the step to them.
-        if template == "reading.md":
-            assert "{step}" not in text, template
+        # The closed set allows every declared argument, so the start check would
+        # let through a template that names one to the readers or the reconcile.
+        if template in ("reading.md", "reconcile.md"):
+            for name in ("{step}", "{roadmap}", "{target}"):
+                assert name not in text, template
         visited.add(template)
 
     assert visited == set(required)

@@ -49,6 +49,7 @@ from orchestrator.exchange import exchange_paths
 from orchestrator.run_record import RunRecord
 from orchestrator.task_rounds import RoundKeeper
 from orchestrator.scenario_file import Cycle, Scenario, ScenarioCall, Step
+from orchestrator.scenario_lookup import TEMPLATES_DIR
 from orchestrator.scenario_run import PositionMiss, ScenarioEnd, StartPoint
 from tests.fakes import FakeAgentBackend, FakeUsageWatcher, common_settings, fake_usage_watcher_class, orchestrator_config, scenario_settings
 
@@ -2329,6 +2330,152 @@ def test_the_shipped_task_answers_each_stop_with_its_alert_and_then_a_rescue(tmp
         Step("role", "builder", {"template": "rescue.md"}),
         Step("command", "commit"),
     )
+
+
+# The atom's steps of the shipped `decompose`, in its order, and the lenses its
+# calls lay.
+_DECOMPOSE_STEPS = ("roadmap-outline", "aif-docs", "roadmap-decompose", "roadmap-decompose-skeleton")
+_DECOMPOSE_TEXTS = (*_DECOMPOSE_STEPS, "roadmap-engine")
+
+
+def _write_stand_in_lenses(project):
+    """A text of the project's own for each lens, which wins over the skills
+    folder, so nothing is read from the machine's skills."""
+    texts = project / ".ai-factory" / "scenarios" / "texts"
+    texts.mkdir(parents=True, exist_ok=True)
+    for name in _DECOMPOSE_TEXTS:
+        (texts / f"{name}.md").write_text(f"The lens {name}.\n")
+
+
+def _decompose_settings():
+    """The settings of a person who names the atom's three roles, each a fresh
+    Claude session on every call."""
+    entry = {"runtime": "claude", "model": "opus", "effort": "high", "session": "attempt"}
+    return scenario_settings({name: dict(entry) for name in ("builder", "razor", "architect")})
+
+
+def test_the_shipped_decompose_loads_with_the_atom_its_templates_and_its_texts(tmp_path):
+    _write_stand_in_lenses(tmp_path)
+
+    loaded = main_module._load_run(tmp_path, "decompose", ["roadmap=ROADMAP", "target=phase-12"])
+    texts = main_module._check_run(
+        tmp_path, common_settings(skills_folder=tmp_path / "skills"), loaded,
+        _decompose_settings(), tmp_path / "settings.json",
+    )
+
+    assert [entry.name for entry in loaded.scenarios] == ["decompose", "atom"]
+    assert loaded.templates == {
+        name: TEMPLATES_DIR / name for name in ("brief.md", "reading.md", "reconcile.md", "write.md")
+    }
+    assert set(texts) == set(_DECOMPOSE_TEXTS)
+
+
+def _run_decompose(env, monkeypatch, nothing_at, ran):
+    """Run the shipped `decompose` over one stand-in player and a stand-in commit,
+    and return the player.
+
+    The decision of each atom whose place is in `nothing_at` finds nothing to
+    write. `ran` takes the places of the role calls and of the commit in the
+    order they run, also where the run does not return."""
+    _write_stand_in_lenses(env.project)
+    env.scenario_settings = _decompose_settings()
+    _write_named_roadmap(env.project, "alice")
+
+    def answer(call):
+        ran.append(call.exchange)
+        place, _, seat = call.exchange.rpartition("/")
+        if seat == "3-builder" and place in nothing_at:
+            return "What stands answers it.\nPLAN_REVIEW_PASS"
+        return "A plain answer."
+
+    class RecordingCommand:
+        def __init__(self, **kwargs):
+            pass
+
+        def __call__(self, call):
+            ran.append("/".join(call.place))
+            return StepResult("committed")
+
+    backend = FakeAgentBackend(on_call=answer)
+    monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: backend)
+    monkeypatch.setattr(main_module, "CommandStep", RecordingCommand)
+
+    _scenario_cli(env, monkeypatch, "decompose", roadmap="alice", args=["target=phase-12"])
+    return backend
+
+
+def _atom_places(place, writes=True):
+    """The places of the role calls of the atom at `place`: the brief, the two
+    readings and the decision, then the write where the decision holds one."""
+    seats = ("0-builder", "1-razor", "2-architect", "3-builder")
+    write = [f"{place}/3-builder/done/0-builder"] if writes else []
+    return [*(f"{place}/{seat}" for seat in seats), *write]
+
+
+@pytest.mark.parametrize("nothing_at, expected", [
+    (
+        {"0-cycle/1/0-atom", "3-atom"},
+        [
+            *_atom_places("0-cycle/1/0-atom", writes=False),
+            *_atom_places("1-atom"),
+            *_atom_places("2-atom"),
+            *_atom_places("3-atom", writes=False),
+            "4-commit",
+        ],
+    ),
+    (
+        {"0-cycle/2/0-atom", "3-atom"},
+        [
+            *_atom_places("0-cycle/1/0-atom"),
+            *_atom_places("0-cycle/2/0-atom", writes=False),
+            *_atom_places("1-atom"),
+            *_atom_places("2-atom"),
+            *_atom_places("3-atom", writes=False),
+            "4-commit",
+        ],
+    ),
+], ids=["the-first-outline-finds-nothing", "the-first-outline-writes"])
+def test_the_shipped_decompose_asks_the_outline_until_it_finds_nothing_then_each_later_step_once(
+    completion_env, monkeypatch, nothing_at, expected,
+):
+    env = completion_env
+    ran = []
+
+    _run_decompose(env, monkeypatch, nothing_at, ran)
+
+    assert ran == expected
+    _assert_completion(env, "SUCCESS")
+
+
+def test_the_shipped_decompose_ends_unconverged_before_the_docs_when_both_outlines_write(
+    completion_env, monkeypatch,
+):
+    env = completion_env
+    ran = []
+
+    with pytest.raises(SystemExit) as caught:
+        _run_decompose(env, monkeypatch, set(), ran)
+
+    assert caught.value.code == 0
+    assert ran == [*_atom_places("0-cycle/1/0-atom"), *_atom_places("0-cycle/2/0-atom")]
+    assert env.reports == [Outcome.UNCONVERGED]
+    _assert_completion(env, "FAIL")
+
+
+def test_the_shipped_decompose_hands_each_brief_its_step_that_steps_lens_and_the_target(
+    completion_env, monkeypatch,
+):
+    env = completion_env
+
+    backend = _run_decompose(env, monkeypatch, {"0-cycle/2/0-atom", "3-atom"}, [])
+
+    briefs = [call.prompt for call in backend.calls if call.exchange.endswith("-atom/0-builder")]
+    steps = ("roadmap-outline", *_DECOMPOSE_STEPS)
+    assert len(briefs) == len(steps)
+    for step, prompt in zip(steps, briefs):
+        assert f"The step to be thought through is `{step}`," in prompt
+        assert f"The lens {step}." in prompt
+        assert "the target `phase-12` of the roadmap `alice`" in prompt
 
 
 def test_a_called_role_step_may_name_what_stands_before_the_calls_up_the_chain(tmp_path):

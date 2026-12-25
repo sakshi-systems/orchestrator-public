@@ -6,5 +6,5 @@
     "code-reviewer": {"runtime": "claude", "model": "opus", "effort": "high", "session": "scenario"}
   },
   "teams": {},
-  "bounds": {"plan-review": 3, "build": 3}
+  "bounds": {"plan-review": 3, "build": 3, "outline": 2}
 }

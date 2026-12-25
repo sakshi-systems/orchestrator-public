@@ -5,7 +5,7 @@ A role returns its result as an answer, and what the answer ends with tells the 
 ## Completion signals
 
 A signal is the last line of a role's answer, and the engine reads it from the artifact it wrote:
-- `PLAN_REVIEW_PASS` ends a plan review that passes;
+- `PLAN_REVIEW_PASS` ends a plan review that passes, and a decision of [the atom](../scenario-engine/atom-scenario.md#the-write) that holds nothing to write;
 - `REVIEW_PASS` ends a code review that passes;
 - `TEST_PASS` ends a test run's output when the test command exits 0;
 - `ESCALATION` ends the answer of any role that stops on a decision outside its authority ([Escalation](escalation.md)), and so does the answer of a head a scenario calls.

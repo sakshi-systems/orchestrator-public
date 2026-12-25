@@ -1,6 +1,6 @@
 # Workflow
 
-The orchestrator executes; it does not plan. A roadmap is ready before a run starts: its tasks are atomic, precisely described and in order. This page follows a project's work from an empty roadmap to a pruned one.
+The orchestrator judges nothing about a roadmap itself. Before a run implements a phase, the phase is ready: its tasks are atomic, precisely described and in order. This page follows a project's work from an empty roadmap to a pruned one.
 
 A project also holds the version of the surface it is written for, and every command that takes it refuses until that matches the install's. A new project records it by `orchestrator adopt` before its first run; when the install moves to a release that asked something of projects, the project's head reads the public repository's `CHANGELOG.md` from the project's value, makes the steps marked the project's and runs `adopt` again ([A project at the install's surface](command-line.md#a-project-at-the-installs-surface)).
 
@@ -11,7 +11,7 @@ Work starts in conversation with the team's heads, through the skills of the pla
 - the docs step writes the governing spec each phase is built against;
 - `/roadmap-decompose` cuts a phase into atomic tasks, each a contract line in the roadmap and a task spec beside it.
 
-A task is decomposed precisely enough that the planner never guesses intent ([Target project](shared-services/reference/target-project.md#task-format)). A planning step can also be run through the team, the builder briefing it, the peers reading the brief apart and the builder writing only after it reconciles them ([The atom scenario](scenario-engine/atom-scenario.md)).
+A task is decomposed precisely enough that the planner never guesses intent ([Target project](shared-services/reference/target-project.md#task-format)). The whole of it can also be run through the team, from the question whether the phase is one capability to its tasks and their skeleton ([The decompose scenario](scenario-engine/decompose-scenario.md)), and so can one step alone, the builder briefing it, the peers reading the brief apart and the builder writing only after it reconciles them ([The atom scenario](scenario-engine/atom-scenario.md)).
 
 ## Running it
 

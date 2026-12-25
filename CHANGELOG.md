@@ -13,6 +13,29 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v1.2.0 — 2026-12-25
+
+A new scenario, `decompose`, has your team make a phase ready for a run. It takes a phase of the roadmap or a ticket, asks whether the phase is one capability, and then writes its docs, its tasks and their skeleton. `implement` can take it from there.
+
+**How far this was tried.** Once from end to end, on a toy project, with Claude Opus sessions as the builder, the razor and the architect: 22 calls in about 12 minutes, and it ended well. In that run the team kept a phase of three separate changes as one, since one page asked for all three. It has not yet run with long-lived heads, split a phase or taken a ticket.
+
+**What to do on upgrade**
+
+No project has a step to make for what it does today, and the surface stays `1.0.0`. The one exception is a project that calls the scenario `atom`, or has files of its own in its place: read the last two points below. A project that has not recorded `1.0.0` yet makes the steps of the entries below first.
+
+- **machine** — Let every run that is going end, then move the install. A stopped run of `atom` cannot go on under the new install, since `atom` now takes two more arguments: finish it before, or start it anew. Any other stopped run goes on from where it stands.
+
+**What changed**
+
+- **`decompose` is shipped.** Start it in the background, since it calls the very head that starts it: `orchestrator-launch run decompose /path/to/project --arg roadmap=ROADMAP --arg target=phase-12`. A ticket is `target=issue-45`. Its steps are the outline, the docs, the tasks and the skeleton. In each one the builder states the question, the razor and the architect read it apart, and only then is anything written. The scenario's last step commits the project's memory and pushes it. [Its page](docs/scenario-engine/decompose-scenario.md) has the whole of it.
+- **What it needs.** `builder`, `razor` and `architect` among the `roles` of your scenario settings: without them it is refused at its start. It also needs the skills `roadmap-outline`, `aif-docs`, `roadmap-decompose`, `roadmap-decompose-skeleton` and `roadmap-engine`, from [our skills](https://github.com/sakshi-systems/skills-public) or as texts of the project's own.
+- **It may change phases you did not name.** The outline reads the whole roadmap and takes out what contradicts the direction. In our trial it removed another phase, with its open task, because that phase went against the owner's words. Nobody is asked first. The change is in a commit, so look at the roadmap's diff after a run.
+- **It commits what you left uncommitted,** and so does `atom` when run alone, which it did not do before. Each step begins with the builder committing all that stands in the project and in its memory. Put away what you do not want committed before you start either.
+- **Run no `implement` in the same tree beside it.** `implement` commits everything in the tree with each task, a half-written decomposition included. Nothing refuses this for you.
+- **The outline has two attempts.** If the team still finds something to write after the second, the run ends as failed with the alert `task-fail`, before any doc or task is written. Read the last decision: it says whether the phase is still more than one capability or its note lacks something. Put the phase right and start again with `--from-start`. The number is the bound `outline` in the scenario settings, shipped as `2`.
+- **`atom` takes `roadmap` and `target` beside `step`.** A call with `step` alone, by hand or from a scenario of the project's own, is refused, and the refusal names what is missing.
+- **`atom` may end with nothing written.** Where what stands already answers the step's question, the builder's decision ends with `PLAN_REVIEW_PASS` and the write is passed over. If the project has its own `atom.yaml`, or its own `brief.md`, `reconcile.md` or `write.md` in `.ai-factory/scenarios/templates/`, compare it with the shipped one before you run `decompose`. The project's file is used in place of ours, and nothing warns you: an older `brief.md` does not tell the builder which phase to work on, and with an older `reconcile.md` or `atom.yaml` the outline never learns that it is done and ends as failed.
+
 ## v1.1.0 — 2026-12-24
 
 Sakshi has left the orchestrator: she is a product of her own in this repository, with her own install, version and [changelog](CHANGELOG-sakshi.md). A run now writes its log while it works, and learns how much of Claude's limit is spent from its own turns.

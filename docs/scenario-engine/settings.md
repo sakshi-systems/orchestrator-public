@@ -10,7 +10,7 @@ The file speaks the language of the scenarios: the roles they name, the calls th
 |---|---|---|
 | `roles` | the four roles of a task, each on `claude` | Who plays each role a scenario names ([Roles](#roles)) |
 | `teams` | none | Who comes with the role a call names ([Teams](#teams)) |
-| `bounds` | `plan-review` and `build`: `3` | How many passes each cycle may make ([Bounds](#bounds)) |
+| `bounds` | `plan-review` and `build`: `3`; `outline`: `2` | How many passes each cycle may make ([Bounds](#bounds)) |
 
 An example, with the implementer on Hermes and the builder and the razor as heads:
 
@@ -45,7 +45,7 @@ The shipped config plays every role on Claude, so these are its `model` and `eff
 | `implementer` | `sonnet`, `high` | `gpt-6.1-sol`, `high` |
 | `code-reviewer` | `opus`, `high` | `gpt-6.1-sol`, `high` |
 
-How each player is reached is in [A role and who plays it](../shared-services/agent-runtime.md). A role a scenario names that `roles` does not hold refuses the scenario at its start, naming the role and the file. The shipped config holds the four roles of a task and cannot hold `builder`, `razor` or `architect`, since a head needs an address only the person has. So the shipped `implement`, whose `rescue` and `close-phase` call `builder`, runs only with a person's file that adds it, `builder` alone being enough, and the shipped `atom` runs only with a file that adds all three.
+How each player is reached is in [A role and who plays it](../shared-services/agent-runtime.md). A role a scenario names that `roles` does not hold refuses the scenario at its start, naming the role and the file. The shipped config holds the four roles of a task and cannot hold `builder`, `razor` or `architect`, since a head needs an address only the person has. So the shipped `implement`, whose `rescue` and `close-phase` call `builder`, runs only with a person's file that adds it, `builder` alone being enough, and the shipped `atom` and `decompose` run only with a file that adds all three.
 
 ## Sessions
 
@@ -70,7 +70,7 @@ How a project's file is cut into scenarios sets this: a file that takes its task
 
 ## Bounds
 
-`bounds` is an object from a cycle's name to the number of passes it may make, an integer of at least 1 and never a boolean. A cycle names its bound with `bound`; a bound a scenario names that `bounds` does not hold refuses the scenario at its start, naming the bound and the file, and a cycle with no `bound` is unbounded. A cycle that reaches its bound without its outcome ends `exhausted` ([What the engine understands](scenario-engine.md#what-the-engine-understands)). The shipped scenarios name `plan-review` and `build`.
+`bounds` is an object from a cycle's name to the number of passes it may make, an integer of at least 1 and never a boolean. A cycle names its bound with `bound`; a bound a scenario names that `bounds` does not hold refuses the scenario at its start, naming the bound and the file, and a cycle with no `bound` is unbounded. A cycle that reaches its bound without its outcome ends `exhausted` ([What the engine understands](scenario-engine.md#what-the-engine-understands)). The shipped scenarios name `plan-review` and `build`, and `decompose` names `outline`.
 
 ## Layering and validation
 

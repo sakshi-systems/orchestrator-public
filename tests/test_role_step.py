@@ -9,11 +9,12 @@ import pytest
 from foundation.locator import HeadIdentity
 from orchestrator.errors import EmptyAnswerError, HaltError
 from orchestrator.exchange import answer_copy, exchange_paths
+from orchestrator.main import _SCENARIO_KINDS
 from orchestrator.ports import RoleSession, RoleSessionsProtocol, RoundKeeperProtocol, StepCall, StepResult
 from orchestrator.role_step import RoleStep
 from orchestrator.run_record import RunRecord
-from orchestrator.scenario_file import Scenario, Step
-from orchestrator.scenario_lookup import ResolvedText
+from orchestrator.scenario_file import Scenario, ScenarioCall, Step, load_scenario
+from orchestrator.scenario_lookup import SCENARIOS_DIR, TEMPLATES_DIR, ResolvedText
 from orchestrator.scenario_run import ScenarioEnd, resolve_position, run_scenario, top_of
 from tests.fakes import FakeAgentBackend
 
@@ -531,3 +532,68 @@ def test_a_step_with_no_keeps_neither_checks_nor_keeps(tmp_path):
     _call(step)
 
     assert rounds.events == []
+
+
+@pytest.mark.parametrize(("decision", "called", "mark"), [
+    (
+        "Nothing to write.\n\nPLAN_REVIEW_PASS\n",
+        ["builder", "razor", "architect", "builder"],
+        "PLAN_REVIEW_PASS",
+    ),
+    (
+        "Write the line.\n",
+        ["builder", "razor", "architect", "builder", "builder"],
+        "done",
+    ),
+], ids=["nothing-to-write", "something-to-write"])
+def test_the_shipped_atom_writes_only_a_decision_without_the_token(tmp_path, decision, called, mark):
+    path = SCENARIOS_DIR / "atom.yaml"
+    atom = load_scenario(path, _SCENARIO_KINDS)
+    # No template holds this roadmap's name, so finding it in a prompt proves it was filled.
+    arguments = {"step": "roadmap-outline", "roadmap": "sentinel-roadmap", "target": "phase-12"}
+    answers = iter(["The brief.\n", "One reading.\n", "Another reading.\n", decision, "The files.\n"])
+    backend = FakeAgentBackend(on_call=lambda call: next(answers))
+    record = _record(tmp_path)
+    record.calls = tmp_path / "calls"
+    step = RoleStep(
+        project_dir=tmp_path / "project",
+        templates={
+            name: TEMPLATES_DIR / name for name in ("brief.md", "reading.md", "reconcile.md", "write.md")
+        },
+        texts={
+            name: ResolvedText(name, tmp_path / f"{name}.md", "A lens.\n")
+            for name in ("roadmap-outline", "roadmap-engine")
+        },
+        player=backend,
+        team=(),
+        calls=tmp_path / "calls",
+        arguments=arguments,
+        sessions=record,
+        session_keys={},
+        rounds=None,
+    )
+    marked: list[str] = []
+
+    def mark_step(call: StepCall) -> StepResult:
+        marked.append(call.value)
+        return StepResult("ok")
+
+    top = Scenario(steps=(
+        Step(
+            "scenario", "atom",
+            call=ScenarioCall("atom", path, atom, arguments),
+            on={outcome: (Step("mark", outcome),) for outcome in ("PLAN_REVIEW_PASS", "done")},
+        ),
+    ))
+
+    end = run_scenario(top, {"role": step, "mark": mark_step}, record, top_of(top), lambda: False)
+
+    assert end is ScenarioEnd.FINISHED
+    assert [call.role for call in backend.calls] == called
+    assert marked == [mark]
+    # The brief is the first call, and the write, where it is made, the last.
+    told = [backend.calls[0], *backend.calls[4:]]
+    for call in told:
+        assert "of the roadmap `sentinel-roadmap`" in call.prompt
+        assert "`.ai-factory/roadmaps/sentinel-roadmap.md`" in call.prompt
+        assert "`phase-12`" in call.prompt

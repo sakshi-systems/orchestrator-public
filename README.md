@@ -2,9 +2,9 @@
 
 > Autonomous AI-agent orchestrator — it executes a project's finished roadmap, task by task.
 
-The orchestrator is a command-line tool that reads the pending tasks of a target project's roadmap and carries each one to a commit, on Claude or Codex. It holds two engines side by side, over shared services both use: the players of its roles, the alerts, the commit and a task's record. The script engine, `orchestrator implement` and `orchestrator test`, runs each task through five stages written in code — plan → plan review → implement → review → commit. A planner writes the plan, a plan reviewer checks it until it passes, an implementer writes the code, a reviewer checks the result until it passes, and the engine commits the work and marks the task done. The scenario engine, `orchestrator run`, runs a declared file of steps. It authors nothing on the roadmap: the roadmap arrives already decomposed, and the orchestrator only executes it. The script engine's stages are described in [The script engine](docs/script-engine/flow.md), and the files the agents exchange and the signals that end each stage in [What a role answers](docs/shared-services/signals.md).
+The orchestrator is a command-line tool that reads the pending tasks of a target project's roadmap and carries each one to a commit, on Claude or Codex. It holds two engines side by side, over shared services both use: the players of its roles, the alerts, the commit and a task's record. The script engine, `orchestrator implement` and `orchestrator test`, runs each task through five stages written in code — plan → plan review → implement → review → commit. A planner writes the plan, a plan reviewer checks it until it passes, an implementer writes the code, a reviewer checks the result until it passes, and the engine commits the work and marks the task done. The scenario engine, `orchestrator run`, runs a declared file of steps, and the shipped ones do two kinds of work: `implement` and `test` execute a roadmap that is already decomposed, and `decompose` has a team of three roles make one phase of it ready, from the question whether it is one capability to its tasks. What a phase or a task has to be is never the orchestrator's own judgment: it stands in the skills the roles are given. The script engine's stages are described in [The script engine](docs/script-engine/flow.md), and the files the agents exchange and the signals that end each stage in [What a role answers](docs/shared-services/signals.md).
 
-This repository holds a second product, [Sakshi](packages/sakshi/README.md), the process that holds a person's long-lived Claude sessions and shows them in Zed, installed apart from the orchestrator.
+This repository holds a second product, [Sakshi](packages/sakshi/README.md), the process that holds a person's long-lived Claude, Codex and Hermes sessions and shows them in Zed, installed apart from the orchestrator.
 
 ## What a target project provides
 
@@ -46,6 +46,9 @@ Start with [Workflow](docs/workflow.md), the working pattern from filling a road
 | [A role and who plays it](docs/shared-services/agent-runtime.md) | What a role's call carries and how each player is reached |
 | [Named roadmaps](docs/shared-services/named-roadmaps.md) | Per-developer roadmaps and where their artifacts go |
 | [The scenario engine](docs/scenario-engine/scenario-engine.md) | What a scenario is, what its steps call, how it ends |
+| [The implement scenario](docs/scenario-engine/implement-scenario.md) | Implement written as a full scenario, with its settings |
+| [The decompose scenario](docs/scenario-engine/decompose-scenario.md) | One phase or ticket made ready for a run by the team |
+| [The atom scenario](docs/scenario-engine/atom-scenario.md) | One step of a cycle thought through by the team before it is written |
 | [Test mode](docs/script-engine/test-mode.md) | Writing tests through the orchestrator |
 | [Usage limits](docs/shared-services/usage-limits.md) | Session and weekly usage thresholds |
 | [A task's record and its resume](docs/shared-services/resume.md) | What a task's record holds and how a run resumes from it |
