@@ -1,6 +1,5 @@
 # prune: the builder names the features, and what is closed leaves the memory
 steps:
-  - command: commit                     # the memory as it stands, so that all that goes stands in git
   - role: builder
     template: prune.md
-  - command: prune
+  - command: prune                      # commits the memory as it stands, then removes

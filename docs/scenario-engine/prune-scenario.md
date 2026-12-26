@@ -7,10 +7,9 @@ A prune takes out of a project's memory what has done its work. The builder says
 ```yaml
 # prune: the builder names the features, and what is closed leaves the memory
 steps:
-  - command: commit                     # the memory as it stands, so that all that goes stands in git
   - role: builder
     template: prune.md
-  - command: prune
+  - command: prune                      # commits the memory as it stands, then removes
 ```
 
 It is run as
@@ -43,13 +42,13 @@ It lies in `.ai-factory/FEATURES.md`, under the heading `## Features`:
 
 A domain is a bold row with an empty second cell. The second cell holds commits and phases separated by spaces, the earliest first, so what extends a feature is written at its end.
 
-**`Roadmap drop history` is the index of the prunes,** the table's last row, under **Internal**. For each prune it holds the last commit in which the memory still stood whole, the newest at the end, separated by commas. `git -C .ai-factory show <commit>:./<roadmap>` opens any roadmap as it was before that prune, and every note, snapshot and report that went with it the same way. The command writes it, and no head does; where the row or the table is missing, it makes it.
+**`Roadmap drop history` is the index of the prunes,** the table's last row, under **Internal**. For each prune it holds the commit the command made just before it removed anything, the newest at the end, separated by commas. `git -C .ai-factory show <commit>:./<roadmap>` opens any roadmap as it was before that prune, and every note, snapshot and report that went with it the same way. The command writes it, and no head does; where the row or the table is missing, it makes it.
 
 A head writes into the table where it stands, or into a new `FEATURES.md` where there is none. While a project has no such file, `prune` first moves there whole the table that stands in `ARCHITECTURE.md` under `## Features`, and leaves a link in its place.
 
 ## What the command does
 
-In the place of each `<roadmap>/<N>` in the table it puts the commit that marked that phase's last task done, and to `Roadmap drop history` it adds the memory's last commit; a prune in which nothing goes adds none. Then it removes what stands below, and only what that commit holds, so what a head writes meanwhile stays:
+It commits the memory as it stands: the retrospective, the features, and the builder's removal of the handoffs and the notes. In the place of each `<roadmap>/<N>` in the table it puts the commit that marked that phase's last task done, and to `Roadmap drop history` it adds that first commit; a prune in which nothing goes adds none. Then it removes:
 
 1. **Every closed phase of every roadmap** ([What is closed](../shared-services/run-data.md#what-is-closed)): what [`sweep`](../shared-services/run-data.md#sweeping-a-phase) removes of it, its note and its specs, and its lines, all from its heading to the next one. Of these a `---STOP---` and a `---WON'T FIX---`, with the lines directly beneath them, and a `---RELEASE---` with nothing beneath it, a release still open, stay where they stand. The roadmap's highest pruned phase is raised, and a direction goes with its last phase.
 2. **The rescue reports** of a phase that stands in no roadmap any more.

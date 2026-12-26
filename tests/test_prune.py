@@ -7,6 +7,7 @@ import os
 import pytest
 
 from orchestrator import prune as prune_module
+from orchestrator.commands import COMMANDS, CommandCall
 from orchestrator.errors import HaltError
 from orchestrator.prune import prune_memory
 from tests.conftest import git_in
@@ -211,7 +212,6 @@ def test_every_file_the_prune_leaves_is_the_one_expected(tmp_path):
         "roadmaps/alice.md": "### Phase 1 — Alice closed\n\n- [x] **1.1 — Alice task** — done\n",
         "plans/alice/01-1-1-alice-task.md": "Alice's plan.\n",
         "plans/alice/01-1-1-alice-task.json": '{"step": "done"}\n',
-        "chronicle/amy.md": f"{chronicle}- The third.\n",
         "architects/amy/01/11-latest.md": "The latest.\n",
         "architects/amy/01/editor/8-late.md": "Written late.\n",
     }
@@ -227,7 +227,7 @@ def test_every_file_the_prune_leaves_is_the_one_expected(tmp_path):
         "ROADMAP.md": _PRUNED_ROADMAP,
         "roadmaps/7-team.md": "> Highest pruned phase: 1\n",
         "FEATURES.md": _features(f"{closing} {closing}", f"1111111, {head}"),
-        "chronicle/amy.md": "What amy did.\n\n- The third.\n",
+        "chronicle/amy.md": "What amy did.\n\n",
     }
     assert _files(factory) == {name: text.encode("utf-8") for name, text in expected.items()}
     assert removed == ("7-team/1", "ROADMAP/2", "ROADMAP/3")
@@ -355,7 +355,7 @@ def test_the_drop_history_is_made_where_it_is_missing(tmp_path, standing, expect
     assert (project / ".ai-factory" / "FEATURES.md").read_text() == expected.replace("HEAD", head)
 
 
-def test_the_drop_history_gets_an_entry_only_where_something_goes(tmp_path):
+def test_a_prune_in_which_nothing_goes_adds_no_entry(tmp_path):
     project = _project(tmp_path, {
         "ROADMAP.md": "### Phase 1 — First\n\n- [ ] **1.1 — Alpha** — open\n",
         "handoffs/01-spent.md": "Spent.\n",
@@ -364,14 +364,6 @@ def test_the_drop_history_gets_an_entry_only_where_something_goes(tmp_path):
 
     assert prune_memory(project) == ()
     assert not features.exists()
-
-    head = _short_head(project)
-    (project / ".ai-factory" / "handoffs" / "01-spent.md").unlink()
-
-    assert prune_memory(project) == ()
-    assert features.read_text() == (
-        f"## Features\n\n{_HEAD_OF_TABLE}| **Internal** | |\n| Roadmap drop history | {head} |\n"
-    )
 
 
 def test_a_prune_that_takes_only_old_snapshots_gets_its_entry(tmp_path):
@@ -392,29 +384,27 @@ def test_a_prune_that_takes_only_old_snapshots_gets_its_entry(tmp_path):
     )
 
 
-def test_a_file_written_on_since_the_commit_stays(tmp_path):
+def test_the_command_commits_the_memory_before_it_removes(tmp_path):
     project = _project(tmp_path, {
-        "ROADMAP.md": (
-            "### Phase 1 — First\n\nPhase note: [One](.ai-factory/specs/01-one.md)\n\n"
-            "- [x] **1.1 — Alpha** — done. Spec: `.ai-factory/specs/02-two.md`.\n"
-        ),
+        "ROADMAP.md": "### Phase 1 — First\n\n- [x] **1.1 — Alpha** — done. Spec: `.ai-factory/specs/01-one.md`.\n",
         "specs/01-one.md": "One.\n",
-        "specs/02-two.md": "Two.\n",
-        "architects/amy/01/01-first.md": "The first.\n",
-        "architects/amy/01/02-second.md": "The second.\n",
-        "architects/amy/01/03-third.md": "The third.\n",
+        "handoffs/01-spent.md": "Spent.\n",
+        "chronicle/amy.md": "What amy did.\n",
     })
     factory = project / ".ai-factory"
     (factory / "specs" / "01-one.md").write_text("One, and more.\n")
-    (factory / "architects" / "amy" / "01" / "01-first.md").write_text("The first, and more.\n")
+    (factory / "chronicle" / "amy.md").write_text("What amy did.\n- The first.\n")
+    (factory / "handoffs" / "01-spent.md").unlink()
 
-    prune_memory(project)
+    COMMANDS["prune"].run(CommandCall(project, {}, None, ()))
 
-    assert (factory / "specs" / "01-one.md").read_text() == "One, and more.\n"
-    assert not (factory / "specs" / "02-two.md").exists()
-    snapshots = factory / "architects" / "amy" / "01"
-    assert sorted(path.name for path in snapshots.iterdir()) == ["01-first.md", "03-third.md"]
-    assert "Phase 1" not in (factory / "ROADMAP.md").read_text()
+    assert git_in(project, "log", "-2", "--format=%s") == "Roadmap prune\nThe project's memory\n"
+    named = git_in(project, "rev-parse", "--short", "HEAD~1").strip()
+    assert f"| Roadmap drop history | {named} |" in (factory / "FEATURES.md").read_text()
+    assert git_in(project, "show", f"{named}:.ai-factory/specs/01-one.md") == "One, and more.\n"
+    assert git_in(project, "show", f"{named}:.ai-factory/chronicle/amy.md") == "What amy did.\n- The first.\n"
+    assert not (factory / "specs" / "01-one.md").exists()
+    assert git_in(project, "status", "--porcelain") == ""
 
 
 class _Cut(Exception):

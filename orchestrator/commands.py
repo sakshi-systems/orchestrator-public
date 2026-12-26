@@ -265,8 +265,10 @@ def _prune(call: CommandCall) -> CommandResult:
     """Prune the project's memory: every closed phase of every roadmap leaves
     it, with the rescue reports of phases that are gone, the chronicle's entries
     and every head's snapshots but the latest; the features table takes the
-    commits that closed the phases and the memory is committed. The account
-    names each phase removed."""
+    commits that closed the phases and the memory is committed. The memory is
+    committed first too, so that all that goes stands in the commit the drop
+    history names. The account names each phase removed."""
+    _commit(call)
     phases = prune_memory(call.project_dir)
     if not phases:
         return CommandResult(PRUNED, "No phase was removed.")

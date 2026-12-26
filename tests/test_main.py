@@ -2911,9 +2911,8 @@ def test_the_shipped_retrospective_calls_each_head_once_measures_after_them_and_
         *heads,
         "3-measure",
         "4-builder",
-        "5-prune/0-commit",
-        "5-prune/1-builder",
-        "5-prune/2-prune",
+        "5-prune/0-builder",
+        "5-prune/1-prune",
     ]
     _assert_completion(env, "SUCCESS")
 
@@ -2925,17 +2924,17 @@ def test_the_shipped_retrospective_calls_each_head_once_measures_after_them_and_
         assert closed in call.prompt, call.exchange
 
 
-def test_the_shipped_prune_commits_asks_the_builder_and_prunes(completion_env, monkeypatch):
+def test_the_shipped_prune_asks_the_builder_and_prunes(completion_env, monkeypatch):
     env = completion_env
     ran = []
 
     _run_over_stand_ins(
         env, monkeypatch, "prune", [], ran,
         lambda call: "A plain answer.",
-        lambda call: {"commit": "committed", "prune": "pruned"}[call.value],
+        lambda call: {"prune": "pruned"}[call.value],
     )
 
-    assert ran == ["0-commit", "1-builder", "2-prune"]
+    assert ran == ["0-builder", "1-prune"]
     _assert_completion(env, "SUCCESS")
 
 

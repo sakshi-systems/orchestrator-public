@@ -101,9 +101,6 @@ def _plan(project_dir: Path) -> _PrunePlan:
     head = _ask_git(["rev-parse", "--short", "HEAD"], factory).strip()
     listing = _ask_git(["ls-tree", "-r", "-z", "--name-only", head], factory)
     held = set(os.fsdecode(as_bytes(listing)).split("\0")) - {""}
-    differing = _ask_git(["diff", "--name-only", "-z", "--relative", "--no-renames", head, "--", "."], factory)
-    # Written on since the commit: what was added there no commit holds.
-    changed = {factory / name for name in os.fsdecode(as_bytes(differing)).split("\0") if name}
 
     roadmaps: list[tuple[Path, str]] = []
     texts: list[str] = []
@@ -128,19 +125,18 @@ def _plan(project_dir: Path) -> _PrunePlan:
         for phase in closed_phases(path):
             closed[f"{name}/{phase.number}"] = (relpath, tasks[phase.number])
 
-    files = tuple(path for path in (
+    files = (
         *_files_that_go(factory, held, gone, texts, paths),
         *_reports_that_go(factory, held, texts),
         *_snapshots_that_go(factory, held),
-    ) if path not in changed)
-    chronicles = _chronicles_without_entries(factory, held, head)
+    )
+    chronicles = _chronicles_without_entries(factory, held)
     groups: list[tuple[str, Path]] = []
     for address in phases:
         relpath, tasks_of_phase = closed[address]
         groups += [(relpath, plan) for plan in finished_groups(project_dir, relpath, tasks_of_phase)]
 
-    # Also due where someone has already removed a file the last commit holds.
-    due = bool(phases or files or chronicles) or any(not os.path.lexists(factory / name) for name in held)
+    due = bool(phases or files or chronicles)
 
     def commit_of(address: str, row: str) -> str:
         if address not in closed:
@@ -296,24 +292,17 @@ def _snapshots_that_go(factory: Path, held: set[str]) -> tuple[Path, ...]:
     return tuple(gone)
 
 
-def _chronicles_without_entries(factory: Path, held: set[str], head: str) -> tuple[tuple[Path, bytes], ...]:
+def _chronicles_without_entries(factory: Path, held: set[str]) -> tuple[tuple[Path, bytes], ...]:
     """The chronicle files that lose entries, each with its new bytes: the
-    file on the disk without the lines beginning with `- ` that `head` holds
-    in it."""
+    file without the lines beginning with `- `."""
     writes: list[tuple[Path, bytes]] = []
     for name in held:
         folder, _, file_name = name.rpartition("/")
         path = factory / name
         if folder != "chronicle" or not file_name.endswith(".md") or not path.is_file():
             continue
-        # `./` reads the name from the memory's folder, not the repository's.
-        committed = as_bytes(_ask_git(["cat-file", "blob", f"{head}:./{name}"], factory))
-        entries = set(committed.splitlines())
         standing = path.read_bytes()
-        left = b"".join(
-            line for line in standing.splitlines(keepends=True)
-            if not (line.startswith(b"- ") and line.rstrip(b"\r\n") in entries)
-        )
+        left = b"".join(line for line in standing.splitlines(keepends=True) if not line.startswith(b"- "))
         if left != standing:
             writes.append((path, left))
     return tuple(writes)
