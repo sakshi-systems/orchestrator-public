@@ -49,6 +49,7 @@ A project has no step to make, and the surface stays `1.0.0`: until you start on
 - **Name the roles** in your scenario settings. `prune` needs `builder`; where you have no head for it, a model can play it. `retrospective` needs `builder`, `razor`, `architect` and `refactorer`, and is refused at its start without one of them. If your team is another one, put a `retro-heads.yaml` of your own into `.ai-factory/scenarios/`.
 - **Keep `.ai-factory` in git.** Only what its last commit holds is removed, so all that goes can be read again. In a memory that git ignores the command removes nothing, but the handoffs and notes the builder removes are gone for good.
 - **Know what goes.** The memory is pruned whole, every person's roadmap in it: each phase whose tasks are all done with its note, its specs and what its runs left, the rescue reports of phases that are gone, the entries of the chronicle, and every head's snapshots but the latest. The first prune of an old project can remove a great deal. It asks nobody first, commits and pushes.
+- **One person prunes, on the development branch and after the merges,** since the features table and everybody's roadmaps are written in one commit.
 - **Let everybody push first.** A team that works on the same memory from another clone should have no run going, since the lock guards one clone.
 - **The features table moves by itself.** The first prune takes it out of `ARCHITECTURE.md` into `.ai-factory/FEATURES.md` and leaves a link. If a script of yours reads the table, point it there.
 
