@@ -7,7 +7,8 @@ prints the head's line without asking any process whether the session is held,
 and nothing where `SAKSHI_HEAD` names no head's folder. The root holds a head
 on `claude`, on `codex` and on `hermes`. For a service a
 refused start ends with 0 and is reported. `setup` refuses another system
-and root, and hands the machine in to the acts, which no test here calls.
+and root, hands the machine in to the acts, and exercises both removal calls
+with a subprocess double.
 The root looks at the tickets of each project its settings list and at none
 where they list none, the stop cuts a look under way before the doors close,
 and a look that ends by an error leaves Sakshi running. He looks at the memory
@@ -17,7 +18,10 @@ cuts such a look before the doors close. With a GitHub App
 named the root lays its token in `gh`'s sign-in, also with no project listed,
 its looks wait for the first asking and go on after one that failed, and the
 stop ends a request under way before the runtime is closed. With none named
-it starts and looks without importing the App's module.
+it starts and looks without importing the App's module. The `git-credential`
+command answers git's `get` with the App's token of the owner in the path or
+with `quit=1` and one line that says why, and at any other operation reads and
+prints nothing.
 
 Every test that starts Sakshi uses a short directory under /tmp: on
 macOS a socket path of 104 bytes or more does not bind, and /tmp
@@ -27,6 +31,9 @@ resolves to /private/tmp, so pytest's tmp_path is too long there.
 import argparse
 import asyncio
 import contextlib
+import errno
+import fcntl
+import io
 import json
 import os
 import selectors
@@ -40,6 +47,7 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
+from pwd import struct_passwd
 
 import pytest
 
@@ -47,6 +55,7 @@ from foundation import alert_send
 from foundation.locator import HeadIdentity, LocatorFault, read_address
 from foundation.outside_call import OutsideResult
 from sakshi import github_app as github_app_module
+from sakshi import machine_setup as machine_setup_module
 from sakshi import sakshi as sakshi_module
 from sakshi.adapter import CODEX
 from sakshi.agent_session import PAGE_BOUNDS
@@ -57,7 +66,7 @@ from sakshi.heads_door import (
     ask_heads,
     serve_heads,
 )
-from sakshi.machine_setup import run_command
+from sakshi.login_service import LoginService
 from sakshi.memory_word import Said, read_said
 from sakshi.review_door import ask
 from sakshi.review_intake import ReviewIntake
@@ -65,6 +74,8 @@ from sakshi.reviews import ReviewRequest
 from sakshi.sakshi import DoorFault, _run_for_a_service, _stay
 from sakshi.sakshi_settings import PARENT_SESSION_NAMES
 from sakshi.seeds import SeedFault
+from sakshi.system_daemon import SystemDaemon
+from sakshi.systemd_service import SystemdService
 from sakshi.ticket_state import ProjectState, read_record
 
 from tests.held_fakes import ENTRY, FOLDER, FakeClock, FakeOpener
@@ -226,6 +237,21 @@ def test_a_refused_start_by_a_service_ends_with_0(sakshi):
     assert second.returncode == 0
     assert str(state / "sakshi.lock") in second.stderr.decode()
     assert first.poll() is None
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize(("options", "status"), [([], 0), (["--service"], 75)])
+def test_a_completed_signal_stop_exits_and_releases_the_lock(
+        sakshi, sig, options, status):
+    state = _short("state")
+    process = sakshi(["--state-dir", str(state), *options])
+    _wait_for_startup(process, state)
+    assert sakshi_module._is_living(state)
+
+    process.send_signal(sig)
+
+    assert _wait_exit(process) == status
+    assert not sakshi_module._is_living(state)
 
 
 def test_after_sigkill_a_new_start_takes_the_lock(sakshi):
@@ -465,8 +491,18 @@ def _stop_fixture(git_stand) -> Path:
     return state
 
 
-def test_a_door_that_fails_stops_sakshi_and_runs_the_stop(
-        tmp_path, git_stand, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("signal_arrives", "door_fails", "teardown_fails", "fault", "message"),
+    [
+        (False, True, False, DoorFault, "The review door stopped: boom"),
+        (True, True, True, DoorFault, "The review door stopped: boom"),
+        (True, False, True, OSError, "teardown failed"),
+    ],
+    ids=["door-fault", "door-fault-takes-precedence", "teardown-failure"],
+)
+def test_a_fault_surfaces_after_the_stop(
+        git_stand, monkeypatch, signal_arrives, door_fails, teardown_fails,
+        fault, message) -> None:
     order: list[str] = []
     state = _stop_fixture(git_stand)
     socket_path = state / "review.sock"
@@ -477,21 +513,29 @@ def test_a_door_that_fails_stops_sakshi_and_runs_the_stop(
             order.append("intake")
             super().stop()
 
-    class BoomDoor:
+    handlers = {}
+
+    class EndingDoor:
         async def serve(self) -> None:
-            raise OSError("boom")
+            if signal_arrives:
+                handlers[signal.SIGTERM]()
+                await asyncio.sleep(0)
+            if door_fails:
+                raise OSError("boom")
 
         def aclose(self) -> None:
             order.append("door")
             listener.close()
             socket_path.unlink()
+            if teardown_fails:
+                raise OSError("teardown failed")
 
         def close_connections(self) -> None:
             pass
 
-    def boom_serve(directory, intake):
+    def ending_serve(directory, intake):
         listener.bind(str(socket_path))
-        return BoomDoor()
+        return EndingDoor()
 
     class RecordingRuntime(FakeRuntime):
         async def aclose(self) -> None:
@@ -499,28 +543,96 @@ def test_a_door_that_fails_stops_sakshi_and_runs_the_stop(
 
     runtime = RecordingRuntime({})
     monkeypatch.setattr(sakshi_module, "ReviewIntake", RecordingIntake)
-    monkeypatch.setattr(sakshi_module, "serve", boom_serve)
+    monkeypatch.setattr(sakshi_module, "serve", ending_serve)
     monkeypatch.setattr(sakshi_module, "ClaudeHeadRuntime",
                         lambda **kwargs: runtime)
-    staying: dict = {}
 
-    async def scenario():
-        staying["task"] = asyncio.ensure_future(_stay(state))
-        done, pending = await asyncio.wait({staying["task"]},
-                                           timeout=TIMEOUT)
-        assert not pending
+    async def scenario() -> None:
+        def register(sig, handler) -> None:
+            handlers[sig] = handler
 
-    try:
-        asyncio.run(scenario())
-    except SystemExit as ended:
-        error = ended
-    else:
-        raise AssertionError("_stay ended without a SystemExit")
-    staying["task"].exception()
-    assert isinstance(error, DoorFault)
-    assert str(error) == "The review door stopped: boom"
+        monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler",
+                            register)
+        async with asyncio.timeout(TIMEOUT):
+            with pytest.raises(fault) as raised:
+                await _stay(state)
+        assert str(raised.value) == message
+
+    asyncio.run(scenario())
     assert order == ["intake", "door", "runtime"]
     assert not socket_path.exists()
+
+
+@pytest.mark.parametrize("cancel_waiter", [False, True], ids=["pending", "cancelled"])
+def test_a_clean_door_end_without_a_completed_signal(cancel_waiter, monkeypatch):
+    state = _short("state")
+    real_serve = sakshi_module.serve
+    real_wait = asyncio.wait
+
+    async def end() -> None:
+        pass
+
+    def ending_serve(directory, intake):
+        door = real_serve(directory, intake)
+        door.serve = end
+        return door
+
+    async def wait_for_stop(tasks, **kwargs):
+        (waiter,) = (task for task in tasks
+                     if task.get_coro().__qualname__ == "Event.wait")
+        if cancel_waiter:
+            waiter.cancel()
+        done, pending = await real_wait(tasks, **kwargs)
+        assert waiter in (done if cancel_waiter else pending)
+        return done, pending
+
+    monkeypatch.setattr(sakshi_module, "serve", ending_serve)
+    monkeypatch.setattr(asyncio, "wait", wait_for_stop)
+
+    assert _run_for_a_service(state) == 0
+    assert not sakshi_module._is_living(state)
+
+
+def test_cancellation_during_the_drain_surfaces_after_cleanup(monkeypatch):
+    state = _short("state")
+    real_stop = sakshi_module.HeldHeads.stop
+
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        signal_handler = loop.create_future()
+        draining = asyncio.Event()
+        finish = asyncio.Event()
+        heads_stopped = asyncio.Event()
+
+        def register(sig, handler) -> None:
+            if sig == signal.SIGTERM:
+                signal_handler.set_result(handler)
+
+        async def stop_heads(held) -> None:
+            draining.set()
+            await finish.wait()
+            await real_stop(held)
+            heads_stopped.set()
+
+        monkeypatch.setattr(loop, "add_signal_handler", register)
+        monkeypatch.setattr(sakshi_module.HeldHeads, "stop", stop_heads)
+        staying = asyncio.create_task(_stay(state))
+        try:
+            async with asyncio.timeout(TIMEOUT):
+                request_stop = await signal_handler
+                request_stop()
+                await draining.wait()
+                staying.cancel()
+                await asyncio.sleep(0)
+                assert not staying.done()
+        finally:
+            finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(staying, TIMEOUT)
+        assert heads_stopped.is_set()
+        assert not _ready(state)
+
+    asyncio.run(scenario())
 
 
 def test_a_review_admitted_inside_the_stop_is_cut_by_it(
@@ -606,7 +718,7 @@ def test_a_refused_list_of_heads_is_printed_and_reported_for_a_service(
     heads = state / "heads.json"
     heads.write_text("not json", encoding="utf-8")
 
-    _run_for_a_service(state)
+    assert _run_for_a_service(state) == 0
 
     assert str(heads) in capsys.readouterr().err
     assert sent == [f"\U0001f7e1 Sakshi did not start\n"
@@ -620,7 +732,7 @@ def test_a_refused_settings_file_is_printed_and_not_reported_for_a_service(
     settings = state / "sakshi.json"
     settings.write_text("not json", encoding="utf-8")
 
-    _run_for_a_service(state)
+    assert _run_for_a_service(state) == 0
 
     assert str(settings) in capsys.readouterr().err
     assert sent == []
@@ -632,7 +744,7 @@ def test_a_state_directory_that_cannot_be_made_is_a_refusal_for_a_service(
     (tmp_path / "file").write_text("", encoding="utf-8")
     state = tmp_path / "file" / "state"
 
-    _run_for_a_service(state)
+    assert _run_for_a_service(state) == 0
 
     assert str(state) in capsys.readouterr().err
 
@@ -1691,20 +1803,77 @@ def test_whether_a_sakshi_lives_is_asked_of_her_lock() -> None:
     os.close(sakshi_module._claim(state))
 
 
+@pytest.mark.parametrize("probe_error, living", [
+    (None, False),
+    (errno.EWOULDBLOCK, True),
+    (errno.EAGAIN, True),
+    (errno.ENOLCK, None),
+], ids=["acquired", "would-block", "again", "no-locks"])
+def test_lock_probe_closes_the_descriptor(
+        tmp_path, monkeypatch, probe_error, living) -> None:
+    lock = tmp_path / sakshi_module.LOCK_NAME
+    opened = []
+    probed = []
+    closed = []
+    descriptor = 123
+
+    def open_lock(path, flags):
+        opened.append((path, flags))
+        return descriptor
+
+    def probe(fd, flags):
+        probed.append((fd, flags))
+        if probe_error is not None:
+            raise OSError(probe_error, os.strerror(probe_error))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_lock)
+        patch.setattr(fcntl, "flock", probe)
+        patch.setattr(os, "close", closed.append)
+        if living is None:
+            with pytest.raises(SystemExit, match="Cannot probe") as failed:
+                sakshi_module._is_living(tmp_path)
+        else:
+            assert sakshi_module._is_living(tmp_path) is living
+
+    if living is None:
+        assert str(lock) in str(failed.value)
+    assert opened == [(lock, os.O_RDWR | os.O_CLOEXEC)]
+    assert probed == [(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)]
+    assert closed == [descriptor]
+
+
+def test_an_unexpected_lock_open_error_names_the_path(tmp_path, monkeypatch) -> None:
+    lock = tmp_path / sakshi_module.LOCK_NAME
+
+    def open_lock(path, flags):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_lock)
+        with pytest.raises(SystemExit, match="Cannot open") as failed:
+            sakshi_module._is_living(tmp_path)
+
+    assert str(lock) in str(failed.value)
+
+
 @pytest.mark.parametrize("act", ["set_up", "start_anew", "take_away"])
 @pytest.mark.parametrize("platform, user, word", [
-    ("linux", 501, "macOS"),
+    ("freebsd", 501, "macOS and Linux"),
     ("darwin", 0, "sudo"),
+    ("linux", 0, "sudo"),
 ])
 def test_setup_refuses_another_system_and_root(
         tmp_path, monkeypatch, act, platform, user, word) -> None:
     home = tmp_path / "home"
     home.mkdir()
 
-    def reached(machine) -> None:
+    def reached(*args) -> None:
         raise AssertionError("a refused call reached the machine")
 
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sakshi_module.pwd, "getpwuid", reached)
+    monkeypatch.setattr(sakshi_module, "LoginService", reached)
     monkeypatch.setattr(sakshi_module, "set_up", reached)
     monkeypatch.setattr(sakshi_module, "start_anew", reached)
     monkeypatch.setattr(sakshi_module, "take_away", reached)
@@ -1713,42 +1882,168 @@ def test_setup_refuses_another_system_and_root(
 
     with pytest.raises(SystemExit) as refused:
         sakshi_module._setup(argparse.Namespace(
-            remove=act == "take_away", restart=act == "start_anew"))
+            remove=act == "take_away", restart=act == "start_anew",
+            without_login=False))
 
     assert word in str(refused.value)
     assert list(home.iterdir()) == []
 
 
+@pytest.fixture
+def setup_homes(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "account"
+    caller = tmp_path / "caller"
+    daemons = tmp_path / "daemons"
+    for directory in (home, caller, daemons):
+        directory.mkdir()
+    account = struct_passwd(("person", "", 501, 20, "", str(home), "/bin/zsh"))
+
+    def lookup(uid):
+        assert uid == 501
+        return account
+
+    monkeypatch.setenv("HOME", str(caller))
+    monkeypatch.setenv("PATH", "/caller's/bin")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("SAKSHI_HEAD", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "getuid", lambda: 501)
+    monkeypatch.setattr(sakshi_module.pwd, "getpwuid", lookup)
+    monkeypatch.setattr(sakshi_module, "DAEMON_DIRECTORY", daemons)
+    return home, caller, daemons / "sakshi-systems.sakshi.person.plist"
+
+
 @pytest.mark.parametrize("act", ["set_up", "start_anew", "take_away"])
-def test_setup_hands_the_machine_in(
-        tmp_path, monkeypatch, capsys, act) -> None:
-    # capsys gives every form an output of its own, not line-buffered yet
-    home = tmp_path / "home"
-    home.mkdir()
+@pytest.mark.parametrize("runtime_dir", [None, "/custom/run/user"])
+def test_linux_setup_hands_the_machine_to_systemd(
+        setup_homes, monkeypatch, act, runtime_dir) -> None:
+    home, caller, _ = setup_homes
+    monkeypatch.setattr(sys, "platform", "linux")
+    if runtime_dir is None:
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    else:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime_dir)
+
+    def daemon_file(*args):
+        pytest.fail("Linux setup checked the macOS daemon plist")
+
+    environments = []
+
+    def run(argv, *, env):
+        environments.append(env)
+        return 0, ""
+
     called = []
-    monkeypatch.setenv("HOME", str(home))
+    for name in ("set_up", "start_anew", "take_away"):
+        monkeypatch.setattr(sakshi_module, name,
+                            lambda machine, name=name: called.append((name, machine)))
+    monkeypatch.setattr(sakshi_module, "daemon_file", daemon_file)
+    monkeypatch.setattr(sakshi_module, "run_command", run)
+
+    assert sakshi_module._setup(argparse.Namespace(
+        remove=act == "take_away", restart=act == "start_anew",
+        without_login=False)) == 0
+
+    [(name, machine)] = called
+    assert name == act
+    assert isinstance(machine.service, SystemdService)
+    assert machine.service.path == home / ".config/systemd/user/sakshi.service"
+    assert machine.log == (home / ".local/state/sakshi").resolve() / "sakshi.log"
+    machine.run(["systemctl", "--user", "daemon-reload"])
+    assert environments == [{
+        **os.environ, "HOME": str(home),
+        "XDG_RUNTIME_DIR": runtime_dir or "/run/user/501",
+    }]
+    assert os.environ["HOME"] == str(caller)
+    assert os.environ.get("XDG_RUNTIME_DIR") == runtime_dir
+
+
+def test_linux_setup_refuses_without_login(setup_homes, monkeypatch) -> None:
+    home, _, _ = setup_homes
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    with pytest.raises(SystemExit, match="--without-login is macOS-only"):
+        sakshi_module._setup(argparse.Namespace(
+            remove=False, restart=False, without_login=True))
+
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("act, daemon_entry, without_login", [
+    ("set_up", False, False),
+    ("set_up", False, True),
+    ("start_anew", False, False),
+    ("start_anew", True, False),
+    ("take_away", False, False),
+    ("take_away", True, False),
+])
+@pytest.mark.parametrize("explicit_hermes", [False, True])
+def test_setup_hands_the_machine_in(
+        setup_homes, monkeypatch, act, daemon_entry, without_login,
+        explicit_hermes) -> None:
+    home, caller, daemon = setup_homes
+    if daemon_entry:
+        daemon.symlink_to(daemon.with_name("absent"))
+    hermes_home = str(caller / "explicit-hermes")
+    if explicit_hermes:
+        monkeypatch.setenv("HERMES_HOME", hermes_home)
+    parent = dict(os.environ)
+    called = []
     for name in ("set_up", "start_anew", "take_away"):
         monkeypatch.setattr(
             sakshi_module, name,
             lambda machine, name=name: called.append(
                 (name, machine, sys.stdout.line_buffering)))
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(os, "getuid", lambda: 501)
-
     assert sakshi_module._setup(argparse.Namespace(
-        remove=act == "take_away", restart=act == "start_anew")) == 0
+        remove=act == "take_away", restart=act == "start_anew",
+        without_login=without_login)) == 0
 
     assert [name for name, _, _ in called] == [act]
     _, machine, line_buffering = called[0]
     assert line_buffering is True
     state = (home / ".local/state/sakshi").resolve()
     assert machine.home == home
-    assert machine.user == 501
+    if daemon_entry or without_login:
+        assert isinstance(machine.service, SystemDaemon)
+        assert machine.service.path == daemon
+    else:
+        assert isinstance(machine.service, LoginService)
+        assert machine.service.path == (
+            home / "Library/LaunchAgents/sakshi-systems.sakshi.plist")
     assert machine.environment is os.environ
     assert machine.state == state
     assert machine.log == state / "sakshi.log"
-    assert machine.run is run_command
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if kwargs["timeout"] == 1:
+            raise subprocess.TimeoutExpired(argv, 1)
+        if argv[0] == "absent":
+            raise FileNotFoundError("command missing")
+        return subprocess.CompletedProcess(argv, 0, stdout=b"notice\nfalse\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert machine_setup_module._lay_profile(machine) == "stood"
+    assert len(calls) == 3
+    for argv, kwargs in calls:
+        assert argv[:5] == ["hermes", "-p", "sakshi-heads", "config", "get"]
+        assert kwargs == {
+            "check": False, "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT,
+            "timeout": None, "env": {**parent, "HOME": str(home)},
+        }
+    machine.service.observe(timeout=2)
+    assert calls[-1][0][:2] == ["launchctl", "print"]
+    assert calls[-1][1]["timeout"] == 2
+    assert calls[-1][1]["env"] is calls[0][1]["env"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        machine.run(["hermes"], timeout=1)
+    assert machine.run(["absent"]) == (127, "command missing")
+    assert dict(os.environ) == parent
+    assert list(caller.iterdir()) == []
     assert machine.sleep is time.sleep
+    assert machine.monotonic is time.monotonic
     assert machine.living() is False
     if act == "take_away":
         assert not state.exists()
@@ -1759,3 +2054,173 @@ def test_setup_hands_the_machine_in(
         assert machine.living() is True
     finally:
         os.close(claim)
+
+
+@pytest.mark.parametrize("args", [
+    ["--restart", "--without-login"],
+    ["--remove", "--without-login"],
+])
+def test_setup_without_login_is_exclusive(monkeypatch, args):
+    monkeypatch.setattr(sys, "argv", ["sakshi", "setup", *args])
+    with pytest.raises(SystemExit) as failure:
+        sakshi_module.cli()
+    assert failure.value.code == 2
+
+
+@pytest.mark.parametrize("args", ["--restart", "--remove"])
+@pytest.mark.parametrize("variable, value", [
+    ("SAKSHI_HEAD", ""),
+    ("HERMES_HOME", "/explicit/profiles/sakshi-heads"),
+])
+def test_setup_refuses_to_end_the_calling_head(
+        setup_homes, monkeypatch, args, variable, value):
+    monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(sys, "argv", ["sakshi", "setup", args])
+    monkeypatch.setattr(subprocess, "run", pytest.fail)
+    with pytest.raises(SystemExit, match="would end the head"):
+        sakshi_module.cli()
+
+
+def test_setup_removes_the_daemon_then_cleans_the_account_home(
+        setup_homes, monkeypatch, capsys):
+    home, caller, daemon = setup_homes
+    daemon.touch()
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(machine_setup_module.with_line('{"model":"opus"}'))
+    state = home / ".local/state/sakshi"
+    state.mkdir(mode=0o700, parents=True)
+    (state / "adapter").mkdir()
+    (state / "codex-adapter").mkdir()
+    monkeypatch.setattr(sys, "argv", ["sakshi", "setup", "--remove"])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs["env"]["HOME"] == str(home)
+        return subprocess.CompletedProcess(argv, 125, stdout=b"No login domain")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit, match="keeper must remove"):
+        sakshi_module.cli()
+    assert f"Service: root's act is owed, {daemon}" in capsys.readouterr().out
+    assert calls == []
+    assert "SessionStart" in settings.read_text()
+    assert (state / "adapter").is_dir()
+    assert (state / "codex-adapter").is_dir()
+
+    daemon.unlink()
+    with pytest.raises(SystemExit) as ended:
+        sakshi_module.cli()
+
+    assert ended.value.code == 0
+    assert calls == [["launchctl", "bootout", "gui/501/sakshi-systems.sakshi"]]
+    assert json.loads(settings.read_text()) == {"model": "opus"}
+    assert not (state / "adapter").exists()
+    assert not (state / "codex-adapter").exists()
+    assert list(caller.iterdir()) == []
+
+
+_ASKED = b"protocol=https\nhost=github.com\npath=Own/repo.git\n"
+
+
+def _git_credential(monkeypatch, capfd, state: Path,
+                    operation: str) -> tuple[int, str, str, io.BytesIO]:
+    """One call of `sakshi git-credential` in the test's own process, git's
+    question on its standard input: the exit status, both outputs and the
+    input's bytes as the command left them."""
+    given = io.BytesIO(_ASKED)
+    monkeypatch.setattr(sys, "argv", [
+        "sakshi", "--state-dir", str(state), "git-credential", operation])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(given))
+    with pytest.raises(SystemExit) as ended:
+        sakshi_module.cli()
+    captured = capfd.readouterr()
+    return ended.value.code, captured.out, captured.err, given
+
+
+def test_git_is_given_the_token_of_the_owner_in_the_path(
+        tmp_path, monkeypatch, capfd) -> None:
+    (tmp_path / "sakshi.json").write_text(
+        json.dumps({"github_app": _GITHUB_APP}), encoding="utf-8")
+    made: list[_StandInApp] = []
+
+    class AnsweringApp(_StandInApp):
+        def __init__(self, **keywords) -> None:
+            super().__init__(**keywords)
+            made.append(self)
+
+        async def installation(self):
+            return github_app_module.Installation(77, "sakshi-app")
+
+        async def token(self, installation_id):
+            return f"token-of-{installation_id}"
+
+    monkeypatch.setattr(github_app_module, "GitHubApp", AnsweringApp)
+
+    status, out, err, _given = _git_credential(
+        monkeypatch, capfd, tmp_path, "get")
+
+    assert (status, out, err) == (
+        0, "username=x-access-token\npassword=token-of-77\n", "")
+    [app] = made
+    assert (app.app_id, app.key, app.owner) == (
+        4242, Path("/nowhere/app.pem"), "Own")
+
+
+def _raising_app(error: Exception) -> type[_StandInApp]:
+    """A stand-in App whose first question ends in ``error``."""
+
+    class RaisingApp(_StandInApp):
+        async def installation(self):
+            raise error
+
+    return RaisingApp
+
+
+@pytest.mark.parametrize("settings, app_error, cause", [
+    (None, None, "no github_app is named"),
+    ("{}", None, "no github_app is named"),
+    ("{", None, "not valid JSON"),
+    (json.dumps({"github_app": _GITHUB_APP}),
+     github_app_module.GitHubAppError("GitHub refused\nthe installation"),
+     "GitHub refused the installation"),
+    (json.dumps({"github_app": _GITHUB_APP}),
+     RuntimeError("the request broke"), "the request broke"),
+    (json.dumps({"github_app": _GITHUB_APP}), None, "sakshi.github_app"),
+], ids=["no-settings-file", "no-app-named", "settings-no-json",
+        "app-refused", "app-broke", "module-not-imported"])
+def test_git_is_told_to_quit_where_no_token_can_be_given(
+        tmp_path, monkeypatch, capfd, settings, app_error, cause) -> None:
+    state = tmp_path / "state"
+    if settings is not None:
+        state.mkdir()
+        (state / "sakshi.json").write_text(settings, encoding="utf-8")
+    if app_error is not None:
+        monkeypatch.setattr(
+            github_app_module, "GitHubApp", _raising_app(app_error))
+    elif cause == "sakshi.github_app":
+        # an import of the module now fails
+        monkeypatch.setitem(sys.modules, "sakshi.github_app", None)
+
+    status, out, err, _given = _git_credential(
+        monkeypatch, capfd, state, "get")
+
+    assert (status, out) == (0, "quit=1\n")
+    [line] = err.splitlines()
+    assert line.startswith("sakshi git-credential: ")
+    assert cause in line
+    # the state directory is read and never made
+    assert state.exists() is (settings is not None)
+
+
+@pytest.mark.parametrize("operation", ["store", "erase", "frobnicate"])
+def test_any_other_operation_of_git_reads_and_prints_nothing(
+        tmp_path, monkeypatch, capfd, operation) -> None:
+    (tmp_path / "sakshi.json").write_text("{", encoding="utf-8")
+
+    status, out, err, given = _git_credential(
+        monkeypatch, capfd, tmp_path, operation)
+
+    assert (status, out, err) == (0, "", "")
+    assert given.tell() == 0

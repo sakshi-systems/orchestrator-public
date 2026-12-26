@@ -2,6 +2,39 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.6.0 — 2026-12-26
+
+Sakshi can now live on a machine that is there for him alone. `sakshi setup` works on Linux too, and on a Mac it can set him up for a user who never logs in. The administrator helps once, and that user then updates and restarts him without a password. Under a GitHub App, git now reaches the repositories of every owner the App is installed on, so a project and its memory may belong to two.
+
+**How far this was tried.** On Linux the whole way, on Ubuntu 24.04 with systemd 255, for a new user who never logs in: set-up, restart, removal, set-up again, and a restart of the machine, after which he ran with nobody logged in. No head was held there under this set-up, and no other distribution was tried. On a Mac the restart was tried on login agents made for the trial. The set-up for a Mac user who never logs in has been built and read, and nobody has yet run its administrator's commands: read them before you do. git's token was tried live by a push to a private repository.
+
+**What to do on upgrade**
+
+- **machine** — If you started him by hand on Linux, end him first. The set-up starts no second one beside him. If a systemd service of your own starts him, take it away, unless it is `~/.config/systemd/user/sakshi.service`, which the set-up writes anew.
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, call `sakshi setup`, and then `sakshi setup --restart` in a terminal. If he runs as your own user on a Mac, that is all.
+- **machine** — On Linux, if the set-up prints `sudo loginctl enable-linger <user>`, have the administrator run it. Where the set-up ended with it, call `sakshi setup` again afterwards; where it only advised it, Sakshi runs already and would end with your last logout.
+
+For a Mac user who never logs in:
+
+- **machine** — As that user call `sakshi setup --without-login`, and have the administrator run the commands it prints. A daemon you made by hand is told by its file: `/Library/LaunchDaemons/sakshi-systems.sakshi.<user>.plist` is written anew by those commands. One under another name you take away first. The new one gives him no `LANG`; if your Claude heads need it, set it under `env` in that user's `~/.claude/settings.json`.
+
+If he works as a GitHub App and git has to reach a second owner's repositories:
+
+- **machine** — Install the App on that owner too. GitHub allows this only for a public App.
+- **machine** — Call the three `git config` lines of [the README](packages/sakshi/README.md#a-github-app) once, as his user. Without them git goes on asking `gh`, for the one owner, as before.
+
+If you ever go back to `sakshi-v0.5.0`, call `sakshi setup --remove` first on Linux and for a Mac user who never logs in, since the older one knows neither service. If git asks him for its token, give it back to `gh` by `gh auth setup-git --hostname github.com --force`.
+
+**What changed**
+
+- **`sakshi setup` works on Linux,** with `--restart` and `--remove`, by a systemd service of your user. No part of it runs as root. A run he started goes on when he is restarted.
+- **`sakshi setup --without-login`** sets him up on a Mac for a user who never logs in, as a system daemon that runs as that user. What needs root is printed for the administrator and never done by him. Afterwards the restart needs no root. It is needed again to change the daemon's `PATH`, to start him after a start he refused, and to take the daemon away.
+- **A signal no longer keeps him down.** Where a service started him, `kill` now makes the service start him again. To end him, take the service away by `sakshi setup --remove`.
+- **`sakshi setup --restart` waits until he is back,** for up to two minutes, and says so if he is not. Before, it answered as soon as the start was asked for.
+- **git asks him for its token,** by the new command `sakshi git-credential`. It takes the owner from the repository's address and gives a fresh token each time, also while Sakshi is down. Nothing is stored. `gh` still works for one owner, the one in the settings, so the projects whose issues he takes belong to that one.
+
+What he does not do yet: read mentions in pull requests, or begin a head from Zed.
+
 ## sakshi-v0.5.0 — 2026-12-26
 
 Sakshi now looks after what his heads remember. He tells them when a project's memory has grown so far that it is time for a retrospective, and he has a head that nobody has touched for a long time write down what it knows.

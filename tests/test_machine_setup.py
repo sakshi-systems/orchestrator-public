@@ -24,6 +24,7 @@ from sakshi.adapter import (
 )
 from sakshi.hermes_profile import KEYS, ask, make, switch_off
 from sakshi.login_service import (
+    LoginService,
     bootout,
     bootstrap,
     service_file,
@@ -38,6 +39,8 @@ from sakshi.machine_setup import (
 )
 
 USER = 501
+TARGET = "gui/501/sakshi-systems.sakshi"
+OBSERVE = ["launchctl", "print", TARGET]
 SLEEP = "sleep"
 ENDING = "Ending the service, which can take a minute"
 INSTALLING = "Installing the adapter, which can take some minutes"
@@ -86,6 +89,14 @@ class StandIn:
         self.living = False
         self.by_hand = False
         self.loaded = False
+        self.pid: int | None = None
+        self.now = 0.0
+        self.observation_timeouts: list[float | None] = []
+        # Timed observations sample registration, PID, lock and command cost.
+        self.samples: list[tuple[bool, int | None, bool, float]] | None = None
+        self.initial_observation_error: tuple[int, str] | None = None
+        self.lock_answers: list[bool | SystemExit] = []
+        self.lock_after_unload = False
         self.events: list[object] = []
         # the answers of `bootout` laid one by one, given before the played ones
         self.bootout_answers: list[tuple[int, str]] = []
@@ -139,18 +150,29 @@ class StandIn:
 
     def machine(self) -> Machine:
         return Machine(
-            home=self.home, user=USER, environment=self.environment,
+            home=self.home, environment=self.environment,
             state=self.state, log=self.log,
-            living=lambda: self.living or self.by_hand,
+            living=self.probe_lock,
             runtimes=("claude",),
-            run=self.run, sleep=self.sleep)
+            run=self.run,
+            service=LoginService(self.home, USER, self.log, self.run, self.sleep),
+            monotonic=lambda: self.now, sleep=self.sleep)
+
+    def probe_lock(self) -> bool:
+        if self.lock_answers:
+            answer = self.lock_answers.pop(0)
+            if isinstance(answer, SystemExit):
+                raise answer
+            return answer
+        return self.living or self.by_hand
 
     def sleep(self, seconds: float) -> None:
         self.events.append(SLEEP)
-        if self.events.count(SLEEP) > 5:
-            raise AssertionError("the unloading never ended")
+        self.now += seconds
+        if self.events.count(SLEEP) > 125:
+            raise AssertionError("the wait never ended")
 
-    def run(self, argv) -> tuple[int, str]:
+    def run(self, argv, *, timeout=None) -> tuple[int, str]:
         argv = list(argv)
         self.events.append(argv)
         if argv == install(CLAUDE, self.adapter):
@@ -173,13 +195,31 @@ class StandIn:
             if self.codex:
                 return 0, "codex-cli 1.2.3"
             return 1, "the Codex of this platform is missing"
+        if argv == OBSERVE:
+            self.observation_timeouts.append(timeout)
+            if timeout is None and self.initial_observation_error is not None:
+                return self.initial_observation_error
+            if timeout is not None:
+                if self.samples is not None:
+                    self.loaded, self.pid, self.living, cost = self.samples.pop(0)
+                    self.now += cost
+                else:
+                    self.pid, self.living = 200, True
+            if not self.loaded:
+                return 113, (
+                    'Could not find service "sakshi-systems.sakshi" '
+                    'in domain for user gui: 501')
+            state = ("state = waiting" if self.pid is None else
+                     f"state = running\n\tpid = {self.pid}")
+            return 0, f"{TARGET} = {{\n\t{state}\n}}"
         if argv == bootout(USER):
             if self.bootout_answers:
                 return self.bootout_answers.pop(0)
             if not self.loaded:
                 return 3, "Boot-out failed: 3: No such process"
             self.loaded = False
-            self.living = False
+            self.pid = None
+            self.living = self.lock_after_unload
             return 0, ""
         if argv == bootstrap(USER, self.file):
             if self.bootstrap_answer is not None:
@@ -381,6 +421,7 @@ def test_a_file_in_the_place_of_the_agents_folder_is_told(stand) -> None:
 def test_a_living_sakshi_is_started_anew(stand, capsys) -> None:
     set_up(stand.machine())
     stand.living = True
+    stand.pid = 100
     files = (stand.file, stand.settings, stand.adapter / "package.json")
     standing = [file.read_bytes() for file in files]
     stand.events.clear()
@@ -389,10 +430,11 @@ def test_a_living_sakshi_is_started_anew(stand, capsys) -> None:
     start_anew(stand.machine())
 
     assert stand.events == [
-        bootout(USER), SLEEP, bootout(USER), bootstrap(USER, stand.file)]
+        OBSERVE, bootout(USER), SLEEP, bootout(USER),
+        bootstrap(USER, stand.file), OBSERVE]
     assert stand.loaded
     assert capsys.readouterr().out.splitlines() == [
-        ENDING, f"Sakshi is starting. His log is {stand.log}"]
+        ENDING, f"Sakshi was started anew. His log is {stand.log}"]
     assert [file.read_bytes() for file in files] == standing
 
 
@@ -434,16 +476,135 @@ def test_no_sakshi_is_started_beside_one_started_by_hand(
 
     assert "still running" in str(stopped.value)
     assert "sakshi setup --restart" in str(stopped.value)
-    assert bootstrap(USER, stand.file) not in stand.events
-    assert "Sakshi is starting" not in capsys.readouterr().out
+    assert stand.events == [OBSERVE]
+    assert capsys.readouterr().out == ""
 
     stand.by_hand = False
     stand.events.clear()
     start_anew(stand.machine())
 
-    assert stand.events == [bootout(USER), bootstrap(USER, stand.file)]
+    assert stand.events == [
+        OBSERVE, bootout(USER), SLEEP, bootout(USER),
+        bootstrap(USER, stand.file), OBSERVE]
     assert capsys.readouterr().out.splitlines() == [
-        f"Sakshi is starting. His log is {stand.log}"]
+        f"Sakshi was started anew. His log is {stand.log}"]
+
+
+def test_restart_checks_the_lock_again_after_unload(stand, capsys) -> None:
+    set_up(stand.machine())
+    stand.events.clear()
+    capsys.readouterr()
+    stand.pid = 100
+    stand.living = True
+    stand.lock_after_unload = True
+
+    with pytest.raises(SystemExit, match="still running although the service is gone"):
+        start_anew(stand.machine())
+
+    assert stand.events == [OBSERVE, bootout(USER), SLEEP, bootout(USER)]
+    assert capsys.readouterr().out.splitlines() == [ENDING]
+
+
+def test_restart_reports_failed_initial_observation_before_unload(stand) -> None:
+    set_up(stand.machine())
+    stand.events.clear()
+    stand.initial_observation_error = (112, "Could not find domain for user gui: 501")
+
+    with pytest.raises(SystemExit, match="Could not find domain") as failed:
+        start_anew(stand.machine())
+
+    assert str(stand.log) in str(failed.value)
+    assert stand.events == [OBSERVE]
+
+
+@pytest.mark.parametrize("probes_before_failure", [0, 1, 2],
+                         ids=["before-unload", "before-bootstrap", "polling"])
+def test_restart_reports_failed_lock_probe(
+        stand, capsys, probes_before_failure) -> None:
+    set_up(stand.machine())
+    stand.events.clear()
+    capsys.readouterr()
+    stand.pid = 100
+    stand.samples = [(True, 200, True, 0)]
+    lock = stand.state / "sakshi.lock"
+    stand.lock_answers = [
+        *[True, False][:probes_before_failure],
+        SystemExit(f"Cannot probe Sakshi's lock file {lock}: No locks available"),
+    ]
+
+    with pytest.raises(SystemExit, match="No locks available") as failed:
+        start_anew(stand.machine())
+
+    assert str(lock) in str(failed.value)
+    assert str(stand.log) in str(failed.value)
+    expected_events = [OBSERVE]
+    if probes_before_failure >= 1:
+        expected_events.extend([bootout(USER), SLEEP, bootout(USER)])
+    if probes_before_failure == 2:
+        expected_events.extend([bootstrap(USER, stand.file), OBSERVE])
+    assert stand.events == expected_events
+    assert capsys.readouterr().out.splitlines() == (
+        [ENDING] if probes_before_failure else [])
+
+
+def test_restart_waits_for_a_new_pid_with_the_lock(stand, capsys) -> None:
+    set_up(stand.machine())
+    stand.events.clear()
+    capsys.readouterr()
+    stand.pid = 100
+    stand.living = True
+    stand.samples = [
+        (False, None, False, 0),
+        (True, None, False, 0.5),
+        (True, 100, True, 0),
+        (True, 200, False, 0),
+        (True, 200, True, 0),
+    ]
+
+    start_anew(stand.machine())
+
+    assert stand.events == [
+        OBSERVE, bootout(USER), SLEEP, bootout(USER), bootstrap(USER, stand.file),
+        OBSERVE, SLEEP, OBSERVE, SLEEP, OBSERVE, SLEEP, OBSERVE, SLEEP, OBSERVE]
+    assert stand.observation_timeouts == [None, 120, 119, 117.5, 116.5, 115.5]
+    assert capsys.readouterr().out.splitlines() == [
+        ENDING, f"Sakshi was started anew. His log is {stand.log}"]
+
+
+def test_a_pid_seen_with_a_free_lock_is_not_a_prior_holder(stand, capsys) -> None:
+    set_up(stand.machine())
+    capsys.readouterr()
+    stand.pid = 200
+    stand.samples = [(True, 200, False, 0), (True, 200, True, 0)]
+
+    start_anew(stand.machine())
+
+    assert stand.observation_timeouts == [None, 120, 119]
+    assert capsys.readouterr().out.splitlines() == [
+        f"Sakshi was started anew. His log is {stand.log}"]
+
+
+@pytest.mark.parametrize("pid, living, cost", [
+    (None, False, 119.5),
+    (200, True, 120),
+])
+def test_restart_rejects_startup_at_the_deadline(
+        stand, capsys, pid, living, cost) -> None:
+    set_up(stand.machine())
+    stand.events.clear()
+    capsys.readouterr()
+    stand.samples = [(True, pid, living, cost)]
+
+    with pytest.raises(SystemExit, match="120 seconds") as expired:
+        start_anew(stand.machine())
+
+    assert str(stand.log) in str(expired.value)
+    assert stand.observation_timeouts == [None, 120]
+    assert stand.now == 121
+    assert stand.events == [
+        OBSERVE, bootout(USER), SLEEP, bootout(USER), bootstrap(USER, stand.file),
+        OBSERVE, *([SLEEP] if cost < 120 else [])]
+    assert capsys.readouterr().out == ""
 
 
 def test_a_restart_loads_nothing_where_the_unloading_fails(stand) -> None:
@@ -483,6 +644,30 @@ def test_the_way_back_unloads_the_service_and_removes_its_file(
         f"Head's line: not there, {stand.settings}",
         f"Adapter: not there, {stand.adapter}",
         f"Codex's adapter: not there, {stand.codex_adapter}"]
+
+
+@pytest.mark.parametrize("login_file", [False, True])
+def test_the_way_back_finishes_without_a_login_domain(stand, capsys, login_file):
+    stand.lay_settings(STANDING.encode())
+    stand.adapter.mkdir()
+    if login_file:
+        stand.file.parent.mkdir(parents=True)
+        stand.file.write_text(stand.text())
+    stand.bootout_answers = [(125, "Domain does not support specified action")]
+
+    take_away(stand.machine())
+
+    done = "taken away" if login_file else "not there"
+    assert capsys.readouterr().out.splitlines() == [
+        f"Service: {done}, {stand.file}",
+        f"Head's line: taken away, {stand.settings}",
+        f"Adapter: taken away, {stand.adapter}",
+        f"Codex's adapter: not there, {stand.codex_adapter}",
+    ]
+    assert stand.events == [bootout(USER)]
+    assert not stand.file.exists()
+    assert not stand.adapter.exists()
+    assert json.loads(stand.settings.read_text()) == {"model": "opus"}
 
 
 def test_the_way_back_keeps_the_file_of_a_service_that_may_be_loaded(

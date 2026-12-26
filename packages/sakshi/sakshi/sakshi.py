@@ -6,10 +6,11 @@ list for it, and keeps the token of the GitHub App they name, where they name
 one.  Its commands send a review request, a hold and a release to the running
 process, and `window` joins its standard streams to it; `team` reads a
 repository's heads without it, and `hook` prints a moment's line for the
-provider's hook, without it too.  `setup` lays what Sakshi needs of a
-person's machine, the service that starts him with it among it, starts him
-anew by that service, and takes away what it laid, and needs no running
-process.
+provider's hook, without it too.  `git-credential` gives git the App's token
+of the owner in the repository's path, without the running process.  `setup`
+lays what Sakshi needs of a person's machine, the service that starts him with
+it among it, starts him anew by that service, and takes away what it laid, and
+needs no running process.
 With `--service`, as a service starts it, a start it refuses ends with 0 and
 is reported."""
 
@@ -17,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import fcntl
 import os
+import pwd
 import signal
 import stat
 import sys
@@ -49,12 +52,15 @@ from .alerts import (
 from .claude_head import ClaudeHeadRuntime
 from .claude_runtime import ClaudeRuntime
 from .codex_runtime import CodexRuntime
+from .failures import say, words_of
 from .gh_sign_in import GhSignIn, hosts_file
+from .git_credential import GitCredentialError, answer_to
 from .held_heads import HeldHeads
 from .held_list import LIST_NAME, HeldList
 from .held_runtime import HeldRuntimeProtocol
 from .heads_door import HeadsDoorUnavailable, ask_heads, serve_heads
 from .hermes_runtime import HermesRuntime
+from .login_service import LoginService
 from .machine_setup import Machine, run_command, set_up, start_anew, take_away
 from .memory_look import MemoryLook
 from .moments import read_process, session_start_line, session_start_text
@@ -62,18 +68,26 @@ from .review_door import ReviewDoorUnavailable, ask, serve
 from .review_intake import AcceptedReview, ReviewIntake
 from .review_run import ReviewRun
 from .review_workspace import ReviewWorkspaces
-from .sakshi_settings import SETTINGS_NAME, load_sakshi_settings
+from .sakshi_settings import (
+    SETTINGS_NAME,
+    GitHubAppSettings,
+    load_sakshi_settings,
+)
 from .seeds import SeedFault, lay_seeds
+from .service import ServiceProtocol
+from .system_daemon import SystemDaemon, daemon_file
+from .systemd_service import SystemdService
 from .team_heads import TeamHead, heads_of
 from .team_record import TeamRecordFault
 from .tickets import TicketLook
-from .token_renewal import TokenRenewal
+from .token_renewal import AppProtocol, TokenRenewal
 from .waiting import wait_out
 from .window import WINDOW_SOCKET_NAME, serve_window
 from .window_pipe import WindowUnavailable, join_window
 
 LOCK_NAME = "sakshi.lock"
 LOG_NAME = "sakshi.log"
+DAEMON_DIRECTORY = Path("/Library/LaunchDaemons")
 
 #: The runtimes a held head can have, each name with what makes its
 #: implementation from the state directory.
@@ -84,12 +98,12 @@ _HELD_RUNTIMES: Mapping[str, Callable[[Path], HeldRuntimeProtocol]] = {
 }
 
 
-def _state_dir(given: str | None) -> Path:
+def _state_dir(given: str | None, *, home: Path | None = None) -> Path:
     """The state directory resolved to its absolute path, symlinks included, whatever form
     the argument took; the default is resolved here, never at import time."""
     if given is not None:
         return Path(given).expanduser().resolve()
-    return (Path.home() / ".local/state/sakshi").resolve()
+    return ((Path.home() if home is None else home) / ".local/state/sakshi").resolve()
 
 
 def _prepare(directory: Path) -> None:
@@ -147,11 +161,23 @@ def _is_living(directory: Path) -> bool:
         raise SystemExit(f"Cannot open Sakshi's lock file {lock_path}: {exc}")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return True
+    except OSError as exc:
+        if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            return True
+        raise SystemExit(f"Cannot probe Sakshi's lock file {lock_path}: {exc}") from None
     finally:
         os.close(fd)
     return False
+
+
+def _github_app(named: GitHubAppSettings, owner: str) -> AppProtocol:
+    """The named App as it stands on ``owner``."""
+    # imported here alone: without a named App nothing of Sakshi rests on the
+    # libraries this module brings
+    from .github_app import GitHubApp
+
+    return GitHubApp(app_id=named.id, key=named.key, owner=owner,
+                     now=time.time, transport=None)
 
 
 class DoorFault(SystemExit):
@@ -175,7 +201,7 @@ class DoorProtocol(Protocol):
         still has to finish is waited for in serve()."""
 
 
-async def _stay(directory: Path) -> None:
+async def _stay(directory: Path) -> bool:
     """Load the settings, bind its doors, hold the listed heads, run
     the reviews it accepts, keep the named GitHub App's token, look at
     the listed projects' tickets and the listed repositories' memory
@@ -220,7 +246,8 @@ async def _stay(directory: Path) -> None:
     the failure and reporting it. A hold the stop ends is answered
     before the heads' door's task ends. A listener that ends with an
     error stops Sakshi by a DoorFault naming its door and the error,
-    the first of the list where several did.
+    the first of the list where several did. A clean stop returns
+    whether the signal waiter completed before the drain.
     """
     settings = load_sakshi_settings(directory / SETTINGS_NAME)
     await lay_seeds(settings)
@@ -360,13 +387,8 @@ async def _stay(directory: Path) -> None:
         renewal: TokenRenewal | None = None
         named = settings.github_app
         if named is not None:
-            # imported here alone: without a named App nothing of
-            # Sakshi rests on the libraries this module brings
-            from .github_app import GitHubApp
             renewal = TokenRenewal(
-                app=GitHubApp(app_id=named.id, key=named.key,
-                              owner=named.owner, now=time.time,
-                              transport=None),
+                app=_github_app(named, named.owner),
                 sign_in=GhSignIn(hosts_file(os.environ, Path.home())),
                 app_id=named.id,
                 report=partial(report_token_not_renewed, settings,
@@ -409,8 +431,11 @@ async def _stay(directory: Path) -> None:
             # not after the App's first asking: this look asks GitHub
             # nothing
             ended_first.append(asyncio.ensure_future(memory_look.run()))
-        await asyncio.wait({signal_wait, *door_tasks},
-                           return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({signal_wait, *door_tasks},
+                                     return_when=asyncio.FIRST_COMPLETED)
+        stopped_by_signal = (signal_wait in done
+                             and not signal_wait.cancelled()
+                             and signal_wait.exception() is None)
     except BaseException:
         # the stop runs on every way out, waited out; what was raised
         # surfaces once the stop has ended
@@ -430,28 +455,29 @@ async def _stay(directory: Path) -> None:
         raise listener_error
     if step_error is not None:
         raise step_error
+    return stopped_by_signal
 
 
-def _run(directory: Path) -> None:
-    """Stay until a signal once the claim is held, then release the lock on every way out."""
+def _run(directory: Path) -> bool:
+    """Return the signal stop result after releasing the lock."""
     fd = _claim(directory)
     try:
-        asyncio.run(_stay(directory))
+        return asyncio.run(_stay(directory))
     finally:
         os.close(fd)
 
 
-def _run_for_a_service(directory: Path) -> None:
-    """Prepare and stay as the bare call does, a refused start ending as no fault.
+def _run_for_a_service(directory: Path) -> int:
+    """Return the service exit status after a clean stop or a reported refusal.
 
     A refused start is what a person has to mend, so it is printed, reported and returned
-    from, and a service starts nothing after it. A fault goes on up, so that the service
-    starts him again. A refusal for the settings file itself is not reported, since the
-    alerts' keys lie in it.
+    from, and a service starts nothing after it. A completed signal stop returns 75 so
+    that the service starts him again. A fault goes on up. A refusal for the settings
+    file itself is not reported, since the alerts' keys lie in it.
     """
     try:
         _prepare(directory)
-        _run(directory)
+        return 75 if _run(directory) else 0
     except (SeedFault, DoorFault):
         raise
     except SystemExit as refusal:
@@ -459,8 +485,9 @@ def _run_for_a_service(directory: Path) -> None:
         try:
             settings = load_sakshi_settings(directory / SETTINGS_NAME)
         except SystemExit:
-            return
+            return 0
         report_start_refused(settings, directory / LOG_NAME)
+        return 0
 
 
 def _review(args: argparse.Namespace) -> int:
@@ -588,29 +615,83 @@ def _hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _git_credential(args: argparse.Namespace) -> int:
+    """Answer git's question for a credential, as its credential helper."""
+    # No token is kept, so there is none to store or to forget.
+    if args.operation != "get":
+        return 0
+
+    def app_for(owner: str) -> AppProtocol:
+        path = _state_dir(args.state_dir) / SETTINGS_NAME
+        named = load_sakshi_settings(path).github_app
+        if named is None:
+            raise GitCredentialError(f"no github_app is named in {path}")
+        return _github_app(named, owner)
+
+    # Every fault is caught: a helper that fails with no answer has git ask at
+    # the terminal, where a head's session would stand.
+    try:
+        asked = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        answer = asyncio.run(answer_to(asked, app_for))
+    except (SystemExit, Exception) as fault:
+        words = str(fault) if isinstance(fault, SystemExit) else words_of(fault)
+        say(f"sakshi git-credential: {' '.join(words.split())}")
+        answer = "quit=1\n"
+    os.write(sys.stdout.fileno(), answer.encode())
+    return 0
+
+
 def _setup(args: argparse.Namespace) -> int:
-    """Lay what Sakshi needs of this Mac, start him anew by his service, or take
-    away what was laid."""
-    if sys.platform != "darwin":
-        raise SystemExit("sakshi setup works on macOS alone")
-    if os.getuid() == 0:
+    """Lay, restart or remove Sakshi's service on macOS or Linux.
+
+    The without-login option is macOS-only.
+    """
+    linux = sys.platform.startswith("linux")
+    if not linux and sys.platform != "darwin":
+        raise SystemExit("sakshi setup works on macOS and Linux")
+    user = os.getuid()
+    if user == 0:
         # What root lays in the person's home would be closed to that person.
         raise SystemExit("Call sakshi setup as yourself, without sudo")
+    if linux and args.without_login:
+        raise SystemExit("sakshi setup --without-login is macOS-only")
     # A step can take minutes, so each line is written out when it is printed,
     # into a pipe too.
     sys.stdout.reconfigure(line_buffering=True)
-    directory = _state_dir(None)
+    try:
+        account = pwd.getpwuid(user)
+    except KeyError:
+        raise SystemExit(f"Cannot find the account for UID {user}") from None
+    home = Path(account.pw_dir)
+    directory = _state_dir(None, home=home)
     if not args.remove:
         _prepare(directory)
+    log = directory / LOG_NAME
+    living = partial(_is_living, directory)
+    environment = {**os.environ, "HOME": str(home)}
+    if linux:
+        environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{user}")
+    run = partial(run_command, env=environment)
+    service: ServiceProtocol
+    if linux:
+        service = SystemdService(account, log, run, living)
+    elif args.without_login or os.path.lexists(
+        daemon_file(DAEMON_DIRECTORY, account.pw_name)
+    ):
+        service = SystemDaemon(account, log, run, living, args.without_login,
+                               DAEMON_DIRECTORY, os.kill)
+    else:
+        service = LoginService(home, user, log, run, time.sleep)
     machine = Machine(
-        home=Path.home(),
-        user=os.getuid(),
+        home=home,
         environment=os.environ,
         state=directory,
-        log=directory / LOG_NAME,
-        living=partial(_is_living, directory),
+        log=log,
+        living=living,
         runtimes=_HELD_RUNTIMES.keys(),
-        run=run_command,
+        run=run,
+        service=service,
+        monotonic=time.monotonic,
         sleep=time.sleep)
     if args.remove:
         take_away(machine)
@@ -667,18 +748,23 @@ def cli() -> None:
     hook.add_argument("--held", action="store_true",
                       help="the caller knows the session to be held, so no "
                            "process is asked about")
+    git_credential = commands.add_parser(
+        "git-credential", help="give git the App's token, as its credential helper")
+    git_credential.add_argument("operation", help="the operation git names")
     setup = commands.add_parser(
-        "setup", help="lay what Sakshi needs of this Mac, and start him with it")
+        "setup", help="lay what Sakshi needs on macOS or Linux and start him")
     act = setup.add_mutually_exclusive_group()
     act.add_argument("--remove", action="store_true",
                      help="take away what setup laid, which ends Sakshi; "
                           "the heads' Hermes profile stays")
     act.add_argument("--restart", action="store_true",
                      help="start Sakshi anew by his service")
+    act.add_argument("--without-login", action="store_true",
+                     help="set up a system daemon for an account without a login (macOS only)")
     args = parser.parse_args()
     handlers = {"review": _review, "hold": _hold, "release": _release,
                 "window": _window, "team": _team, "hook": _hook,
-                "setup": _setup}
+                "git-credential": _git_credential, "setup": _setup}
     if args.command in handlers:
         raise SystemExit(handlers[args.command](args))
     # The log of the process that stays is read while it works, so each line
@@ -686,7 +772,7 @@ def cli() -> None:
     sys.stdout.reconfigure(line_buffering=True)
     directory = _state_dir(args.state_dir)
     if args.service:
-        _run_for_a_service(directory)
+        raise SystemExit(_run_for_a_service(directory))
     else:
         _prepare(directory)
         _run(directory)
