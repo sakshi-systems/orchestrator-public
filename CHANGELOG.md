@@ -13,6 +13,50 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v1.3.0 — 2026-12-26
+
+A project's memory can now be read, distilled and cleaned by the team that made it. The scenario `retrospective` has each head read what is finished, writes down what the project has become, and then clears away what was read. The clearing is a scenario of its own, `prune`, and can be run alone.
+
+**How far this was tried.** The retrospective ran whole on a small made-up project with two people's roadmaps, every role played by Claude Sonnet, in about seven minutes, and the prune alone on another copy of it. In both, only what was finished went, and the last row of the table opened the roadmap as it had been. No real project's memory has been read or pruned by it yet: look at what your first one does.
+
+**What to do on upgrade**
+
+A project has no step to make, and the surface stays `1.0.0`: until you start one of the two new scenarios, nothing in a project changes. Before you start one, read "Before the first retrospective or prune of a project" below. A file of yours in `.ai-factory/scenarios/` named `retrospective.yaml`, `retro-heads.yaml` or `prune.yaml` runs in place of ours.
+
+- **machine** — Move the install when no run is going. A stopped run goes on under the new one from where it stands.
+- **machine** — Before you start `retrospective` or `prune`, install [our skills](https://github.com/sakshi-systems/skills-public) v0.17.0 or newer for every runtime that plays a role in them. Nothing checks that the skills are there: without them the run goes on, and the role answers without them.
+- **machine** — If you prune by the skill `/roadmap-prune` today, start `orchestrator-launch run prune PROJECT` instead once you have those skills. From v0.17.0 on the skill only says what is a feature and what it is called, and removes nothing.
+- **machine** — For `retrospective`, install the tools that measure the code and the docs. Use this line for every later update too, since an update without `measures` takes them away again:
+
+  ```bash
+  uv tool install --force 'orchestrator[measures] @ git+https://github.com/sakshi-systems/orchestrator-public@v1.3.0'
+  npm install --global jscpd@5.4.3
+  ```
+
+  Where one is missing the run halts after the heads have read. Install it and start the retrospective again by the same line: it goes on from there, and the readings are kept.
+
+**What changed**
+
+*The scenarios*
+
+- **`retrospective`:** `orchestrator-launch run retrospective /path/to/project`. Each head reads alone, by its own question, and writes its reading before it sees another's. Only then are the code and the pages under `docs/` measured, from the last prune to today, so that no number sways a reading. A prune is known by its commit in the memory, named `Roadmap prune`; where there is none, the measures begin at the project's first commit. The builder makes one text of it all, with the heads' own memory in a file beside it, and the prune follows. Everything it writes lies in `.ai-factory/retrospectives/<your-slug>/`. It asks you nothing; you get the alert `done`. [Its page](docs/scenario-engine/retrospective-scenario.md) has the whole of it.
+- **`prune`:** the builder says which finished phases are features and what each is called, and which handoffs and notes have done their work. A command does the rest: it removes what is closed, writes the commit of each feature into the table and commits. No open remark of a review holds a prune back any more; whoever reads for the retrospective sees them. [Its page](docs/scenario-engine/prune-scenario.md) says what stays.
+- **What was removed can be found again.** The table's last row, `Roadmap drop history`, names for each prune the last commit in which the memory stood whole.
+- **Three commands for scenarios of your own,** `start-retrospective`, `measure` and `prune`. The first gives the value `retro`, so a step or an argument of yours can no longer have that name.
+
+*Before the first retrospective or prune of a project*
+
+- **Name the roles** in your scenario settings. `prune` needs `builder`; where you have no head for it, a model can play it. `retrospective` needs `builder`, `razor`, `architect` and `refactorer`, and is refused at its start without one of them. If your team is another one, put a `retro-heads.yaml` of your own into `.ai-factory/scenarios/`.
+- **Keep `.ai-factory` in git.** Only what its last commit holds is removed, so all that goes can be read again. In a memory that git ignores the command removes nothing, but the handoffs and notes the builder removes are gone for good.
+- **Know what goes.** The memory is pruned whole, every person's roadmap in it: each phase whose tasks are all done with its note, its specs and what its runs left, the rescue reports of phases that are gone, the entries of the chronicle, and every head's snapshots but the latest. The first prune of an old project can remove a great deal. It asks nobody first, commits and pushes.
+- **Let everybody push first.** A team that works on the same memory from another clone should have no run going, since the lock guards one clone.
+- **The features table moves by itself.** The first prune takes it out of `ARCHITECTURE.md` into `.ai-factory/FEATURES.md` and leaves a link. If a script of yours reads the table, point it there.
+
+*The command line*
+
+- **`orchestrator closed --project-dir DIR`** lists the finished phases of every roadmap and how many lines they take.
+- **`orchestrator measure-code` and `orchestrator measure-prose`** measure a repository at two commits and say what changed: the size and complexity of files and functions, copied code, and how the docs read. They give facts and no verdict, touch no working tree, and work in a repository that has no `.ai-factory` too. The rules of style know English alone, so a page in Cyrillic gets its other numbers and none from them.
+
 ## v1.2.1 — 2026-12-26
 
 A head's question in a GitHub issue now names whom to mention also where the heads work on GitHub as a GitHub App, and always ends with the same line.

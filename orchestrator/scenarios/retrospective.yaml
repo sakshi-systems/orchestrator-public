@@ -1,0 +1,11 @@
+# retrospective: the team reads what is closed and writes what it became, and what was read is removed
+steps:
+  - command: commit                     # the memory as it stands before it is read
+  - command: start-retrospective        # what is closed; prints retro
+    name: closed
+  - scenario: retro-heads               # each head reads, alone
+  - command: measure                    # after the readings, so that no number sways them
+  - role: builder
+    template: retro-text.md
+  - scenario: prune                     # what was read is removed
+  - alert: done

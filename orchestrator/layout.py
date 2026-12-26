@@ -1,4 +1,4 @@
-"""Named-roadmap resolution at assembly: the roadmap in play, its test sibling, and the per-roadmap artifact subdirectory."""
+"""Named-roadmap resolution at assembly: the roadmap in play, its test sibling, and the per-roadmap artifact subdirectory; and the names of a project's roadmaps."""
 
 from __future__ import annotations
 
@@ -68,3 +68,25 @@ def _roadmap_relpath(name: str) -> str:
     if name in ("ROADMAP", "ROADMAP_TESTS"):
         return f"{name}.md"
     return f"roadmaps/{name}.md"
+
+
+def _roadmap_names(project_dir: Path) -> list[str]:
+    """The names of the project's roadmaps, sorted: ``ROADMAP``,
+    ``ROADMAP_TESTS`` and the name of every ``.md`` entry of ``roadmaps/``.
+
+    Presence is taken from the folders' listings alone, never from a test of
+    the file itself: such a test answers no for a link that leads nowhere or a
+    path that cannot be reached, and the roadmap would drop out silently. A
+    listed roadmap that cannot be read fails at its read, and a folder that
+    cannot be listed fails here.
+    """
+    factory = project_dir / ".ai-factory"
+    entries = {entry.name for entry in factory.iterdir()}
+    names = [name for name in ("ROADMAP", "ROADMAP_TESTS") if f"{name}.md" in entries]
+    if "roadmaps" in entries:
+        names += [
+            entry.name.removesuffix(".md")
+            for entry in (factory / "roadmaps").iterdir()
+            if entry.name.endswith(".md")
+        ]
+    return sorted(names)

@@ -4,7 +4,7 @@
 
 ## The commands
 
-The four commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project, which every command requires, and `--roadmap NAME` the roadmap, which the commands that name one require; its value is the roadmap's name, in the form [Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase) states. No command reads either engine's settings.
+The commands are subcommands of `orchestrator`, which a head, a skill or a person runs. `--project-dir DIR` names the project, which every command requires, and `--roadmap NAME` the roadmap, which the commands that name one require; its value is the roadmap's name, in the form [Addressing a task and a phase](../run-data.md#addressing-a-task-and-a-phase) states. No command reads either engine's settings.
 
 ```text
 orchestrator show     --project-dir DIR --roadmap NAME TASK
@@ -12,6 +12,7 @@ orchestrator show     --project-dir DIR --roadmap NAME --phase N
 orchestrator rollback --project-dir DIR --roadmap NAME TASK POSITION
 orchestrator sweep    --project-dir DIR --roadmap NAME --phase N
 orchestrator dispose  --project-dir DIR
+orchestrator closed   --project-dir DIR
 ```
 
 `TASK` is the task's number as its contract line writes it, `N.M` or a split child's `N.M.k`, or, for a flat task, its title exactly as its roadmap line gives it. `dispose` reads its deposit from standard input as UTF-8.
@@ -44,6 +45,8 @@ In both scopes `roadmap` is the roadmap's name, the form `--roadmap` takes ([Add
 `tasks`, in a phase's object, is a list of each task's `address`, `title`, `state`, `escalation` and `observations`.
 
 `observations` is a list of entries, each of `entry`, a string the orchestrator gives and `dispose` takes back, `affects`, `text`, `sources`, a list of `step` and `round` for each review that repeats it, and `disposition`, `null` or an object of `kind` and, for `routed`, `target`. `target` is an object of `spec`, the spec's repository-root-relative path, or of `roadmap`, the roadmap's repository-root-relative [path](#dispositions), as the marker's grammar writes it, and `phase`, an integer; the orchestrator records the target as given and never opens it.
+
+`closed` holds `version` and `roadmaps`, a list with an entry for each roadmap file of the project, in the order of their names, of `roadmap`, its name, `lines`, the lines its closed phases take together, and `phases`, a list in file order of `phase`, its number, and `title`, the text of its heading whole, the number in it. A roadmap with no closed phase stands there with `0` and an empty list, and a project with no roadmap gives an empty `roadmaps`.
 
 `rollback` prints `version` and `position`; `sweep` prints `version` and `phase`; `dispose` prints `version` and `disposed`, the list of entries the deposit named, those already disposed the same way included.
 

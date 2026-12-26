@@ -25,7 +25,7 @@ from .commands import COMMANDS, CommandStep
 from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
 from .courier import non_send_reason, send
-from .errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, TreeHeldRefusal, TreeLockRefusal, UsageRefusal
+from .errors import EscalationError, HaltError, HeadNotReachedError, MeasureRefusal, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, TreeHeldRefusal, TreeLockRefusal, UsageRefusal
 from .exchange import answer_command, exchange_root, remove_call
 from .head_backend import HeadAgentBackend
 from .hermes_api import HermesAgentBackend
@@ -38,6 +38,8 @@ from .layout import (
     _roadmap_relpath,
     _tests_sibling,
 )
+from .measure_code import measure_code
+from .measure_prose import measure_prose
 from .notify import Outcome, report
 from .pipeline import IMPLEMENT_MODE, TEST_MODE, _run_dynamic_loop, process_task
 from .places import segment_value
@@ -46,7 +48,7 @@ from .protocol import _escalation_excerpt
 from .role_step import ROLE_OUTCOMES, ROLE_PLACEHOLDERS, RoleStep
 from .roles import AgentRole
 from .repositories import find_run_tree
-from .run_data import dispose, refuse, rollback, show, sweep
+from .run_data import closed, dispose, refuse, rollback, show, sweep
 from .run_record import RunRecord
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, filled_names, load_scenario, placed_steps, refusal
 from .scenario_lookup import ResolvedScenario, ResolvedText, check_arguments, check_template, resolve_scenario, resolve_template, resolve_text, text_name
@@ -949,6 +951,10 @@ def cli() -> None:
     dispose_parser.error = _refuse_usage
     dispose_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
 
+    closed_parser = subparsers.add_parser("closed", help="List the closed phases of every roadmap of the project, as JSON")
+    closed_parser.error = _refuse_usage
+    closed_parser.add_argument("--project-dir", required=True, help="Path to the project directory")
+
     adopt_parser = subparsers.add_parser(
         "adopt",
         help="Record the install's surface value in a project",
@@ -961,15 +967,27 @@ def cli() -> None:
     adopt_parser.error = _refuse_usage
     adopt_parser.add_argument("project_dir", help="Path to the project directory")
 
+    for cmd, help_text in [
+        ("measure-code", "Measure the code at two refs and what changed between them, as JSON"),
+        ("measure-prose", "Measure the prose of the Markdown files at two refs and what changed between them, as JSON"),
+    ]:
+        p = subparsers.add_parser(cmd, help=help_text)
+        p.error = _refuse_usage
+        p.add_argument("--project-dir", required=True, help="Path to the project directory")
+        p.add_argument("--from", required=True, dest="from_ref", metavar="REF", help="The ref the change is measured from")
+        p.add_argument("--to", required=True, dest="to_ref", metavar="REF", help="The ref the change is measured to")
+        p.add_argument("paths", nargs="+", metavar="PATH", help="A file or a directory, relative to the repository's top")
+
     try:
         args, extras = parser.parse_known_args()
     except UsageRefusal as e:
         refuse(e)
     if extras:
         # What parse_args says here for the run's own commands, kept as it
-        # was; a command over a run's data, and adopt, refuse the same
-        # leftovers as one line with status 1.
-        if args.command in ("show", "rollback", "sweep", "dispose", "adopt"):
+        # was; a command over a run's data, adopt and the measures refuse the
+        # same leftovers as one line with status 1.
+        if args.command in ("show", "rollback", "sweep", "dispose", "closed", "adopt",
+                            "measure-code", "measure-prose"):
             refuse(UsageRefusal(f"unrecognized arguments: {' '.join(extras)}"))
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
     if args.command is None:
@@ -1001,8 +1019,20 @@ def cli() -> None:
             refuse(e)
         return
 
-    # The root's first act for every command that takes a project: a project a
-    # release has moved past meets this refusal before a narrower one.
+    if args.command in ("measure-code", "measure-prose"):
+        # A measure reads nothing of a project but its git.
+        try:
+            if args.command == "measure-code":
+                measure_code(project_dir, from_ref=args.from_ref, to_ref=args.to_ref, paths=args.paths)
+            else:
+                measure_prose(project_dir, from_ref=args.from_ref, to_ref=args.to_ref, paths=args.paths)
+        except (MeasureRefusal, OSError) as e:
+            refuse(e)
+        return
+
+    # The root's first act for every command that takes a project, adopt and the
+    # measures aside (the measures read nothing of a project but its git): a
+    # project a release has moved past meets this refusal before a narrower one.
     try:
         surface.check_surface(project_dir)
     except SurfaceRefusal as e:
@@ -1013,6 +1043,10 @@ def cli() -> None:
             dispose(project_dir)
         except (RunDataRefusal, HaltError) as e:
             refuse(e)
+        return
+
+    if args.command == "closed":
+        closed(project_dir)
         return
 
     if args.command in ("show", "rollback", "sweep"):

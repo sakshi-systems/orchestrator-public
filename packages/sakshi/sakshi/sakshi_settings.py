@@ -39,7 +39,7 @@ PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
                         "CODEX_TOOL_CALL_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
               "telegram_chat_id", "telegram_alerts", "repositories",
-              "tickets", "github_app")
+              "tickets", "retrospectives", "github_app")
 _REPOSITORY_KEYS = ("checkout", "team")
 _TICKETS_KEYS = ("checkout", "roadmap")
 _GITHUB_APP_KEYS = ("id", "key", "owner")
@@ -109,8 +109,9 @@ class GitHubAppSettings:
 @dataclass(frozen=True)
 class SakshiSettings:
     """Everything Sakshi reads from its settings file. An absent file
-    is no repository, no project whose tickets are looked at and no
-    GitHub App, a valid Sakshi that refuses every request."""
+    is no repository, no project whose tickets are looked at, no
+    repository whose memory is looked at and no GitHub App, a valid
+    Sakshi that refuses every request."""
 
     workspace_root: Path | None = None
     environment: list[str] = field(default_factory=list)
@@ -119,6 +120,7 @@ class SakshiSettings:
     telegram_alerts: list[str] = field(default_factory=list)
     repositories: dict[str, ReviewedRepository] = field(default_factory=dict)
     tickets: list[TicketProject] = field(default_factory=list)
+    retrospectives: list[Path] = field(default_factory=list)
     github_app: GitHubAppSettings | None = None
 
 
@@ -276,6 +278,20 @@ def _repository(name: str, value: object, path: Path) -> ReviewedRepository:
     return ReviewedRepository(checkout=checkout, team=team)
 
 
+def _own_directory(key: str, given: Path, directories: dict[Path, str],
+                   path: Path) -> None:
+    """Refuse a path under ``key`` that resolves to a directory an earlier
+    key of the same list named, and remember the directory."""
+    try:
+        directory = given.resolve()
+    except (RuntimeError, OSError):
+        _fail(key, "must be a path that can be resolved", path)
+    if directory in directories:
+        _fail(key, f"names the same directory as '{directories[directory]}'",
+              path)
+    directories[directory] = key
+
+
 def _tickets(value: object, path: Path) -> list[TicketProject]:
     """The projects whose tickets are looked at, no two of them on one
     directory. An entry is named by its place in the list."""
@@ -298,17 +314,25 @@ def _tickets(value: object, path: Path) -> list[TicketProject]:
         roadmap = entry["roadmap"]
         if not is_single_component(roadmap):
             _fail(f"{key}.roadmap", "must be one path component", path)
-        try:
-            directory = checkout.resolve()
-        except (RuntimeError, OSError):
-            _fail(checkout_key, "must be a path that can be resolved", path)
-        if directory in directories:
-            _fail(checkout_key,
-                  f"names the same directory as '{directories[directory]}'",
-                  path)
-        directories[directory] = checkout_key
+        _own_directory(checkout_key, checkout, directories, path)
         projects.append(TicketProject(checkout=checkout, roadmap=roadmap))
     return projects
+
+
+def _retrospectives(value: object, path: Path) -> list[Path]:
+    """The repositories whose memory is looked at, no two of them one
+    directory, in the file's order. An entry is named by its place in the
+    list."""
+    if not isinstance(value, list):
+        _fail("retrospectives", "must be a list", path)
+    repositories: list[Path] = []
+    directories: dict[Path, str] = {}
+    for place, entry in enumerate(value):
+        key = f"retrospectives[{place}]"
+        repository = _absolute_path(key, entry, path)
+        _own_directory(key, repository, directories, path)
+        repositories.append(repository)
+    return repositories
 
 
 def _github_app(value: object, path: Path) -> GitHubAppSettings:
@@ -422,6 +446,10 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
     if "tickets" in data:
         tickets = _tickets(data["tickets"], path)
 
+    retrospectives: list[Path] = []
+    if "retrospectives" in data:
+        retrospectives = _retrospectives(data["retrospectives"], path)
+
     github_app = None
     if "github_app" in data:
         github_app = _github_app(data["github_app"], path)
@@ -458,5 +486,6 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
         telegram_alerts=telegram_alerts,
         repositories=repositories,
         tickets=tickets,
+        retrospectives=retrospectives,
         github_app=github_app,
     )

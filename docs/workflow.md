@@ -42,4 +42,4 @@ Their verification is a real test run, not a model's review ([The test scenario]
 
 ## Pruning
 
-When a roadmap has gathered many done tasks, `/roadmap-prune` folds them into named features in `ARCHITECTURE.md`, anchored to their commits. A closed phase is swept while its task lines still stand, through `orchestrator sweep`, which names the roadmap it sweeps and finds the phase's artifacts through those lines ([Sweeping a phase](shared-services/run-data.md#sweeping-a-phase)); the prune then removes the lines. The roadmap is short again, holding only what is still to do.
+When closed phases have gathered in the roadmaps, or snapshots with the heads, the team makes a retrospective, and it ends with a prune ([The retrospective scenario](scenario-engine/retrospective-scenario.md)): what is worth keeping is named as features in `.ai-factory/FEATURES.md`, each by the commits that closed it, and the closed phases go with all that belongs to them ([The prune scenario](scenario-engine/prune-scenario.md)). The roadmap is short again, holding only what is still to do.

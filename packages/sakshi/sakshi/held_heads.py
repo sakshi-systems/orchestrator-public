@@ -1,7 +1,9 @@
 """The heads Sakshi holds: one head for one folder, the first loads of the
 listed ones side by side, the requests to hold and to release a head, the
 refusal of new acts and the stop of every head.  It answers the heads' door
-and the window's.
+and the window's, and gives a text to every listed head of a repository.  Once
+an hour it looks over the list and asks each head nobody has touched for 25
+days for its snapshot.
 
 A head is made when its folder is first asked for and is never dropped, so a
 folder never has a second gate.  Each is made with its context cycle, which
@@ -26,6 +28,7 @@ import asyncio
 import os
 import sys
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 
 from foundation.locator import FolderFormFault, identity_of_folder
 
@@ -74,6 +77,17 @@ _LACKING = {
     WishLacks.SESSION: HeadsRefusal.ANOTHER_RUNTIME_NEEDS_A_SESSION,
 }
 
+#: The seconds between two looks over the list, the first one that long after
+#: the start.
+_BETWEEN_LOOKS = 3600.0
+#: How long, in seconds, a session lies untouched before its head is asked for
+#: its snapshot: a session left alone may be deleted.
+_UNTOUCHED = 25 * 24 * 3600.0
+#: What that head is told, ``folder`` being its own.
+_SNAPSHOT_ASKED = (
+    "Nobody has touched this session for 25 days, and a session left alone "
+    "may be deleted. Write your snapshot into {folder} now.")
+
 
 def _wish_of(request: HeadsRequest) -> HeldWish:
     """What a ``hold`` gave and nothing of the entry."""
@@ -114,7 +128,8 @@ class HeldHeads:
     its doors: the heads' door, a ``hold`` and a ``release``, each answered by
     its outcome, and the window's door, the listed heads, a reader of one's
     record, a prompt to one, answered by its turn's end, and that prompt's
-    cancel."""
+    cancel.  A text for a repository goes to every listed head of it, and an
+    hourly look asks a head nobody has touched for its snapshot."""
 
     def __init__(self, *, opener: AgentOpenerProtocol,
                  runtimes: Mapping[str, HeldRuntimeProtocol],
@@ -138,6 +153,8 @@ class HeldHeads:
         self._parent_environment = parent_environment
         self._heads: dict[str, HeldHead] = {}
         self._first_loads: list[asyncio.Task] = []
+        # The hourly look, from the start on.
+        self._looking: asyncio.Task | None = None
         # Each unfinished ``hold`` with its folder and the session it was
         # given.  One record for each task, so a session two of them were
         # given stays taken until both have ended.
@@ -167,7 +184,9 @@ class HeldHeads:
         return head
 
     def start(self) -> None:
-        """Begin the first load of every listed head, side by side.
+        """Begin the first load of every listed head, side by side, and the
+        hourly look over the list, an empty one too, since a head may be listed
+        later.
 
         The heads are all made before any load begins, so their waits are
         counted from one moment and are one wait.
@@ -176,6 +195,8 @@ class HeldHeads:
         for head in heads:
             self._first_loads.append(asyncio.get_running_loop().create_task(
                 self._load_first(head)))
+        self._looking = asyncio.get_running_loop().create_task(
+            self._look_hourly())
 
     async def hold(self, request: HeadsRequest) -> HeadsAnswer:
         """Lay what the request gives over the head's entry, or over none, and
@@ -260,6 +281,24 @@ class HeldHeads:
             raise HeadsUnanswered from error
         return HeadsAnswer(None, None)
 
+    def tell_repository(self, repository: Path, text: str) -> bool:
+        """Give the text to every listed head whose folder's repository is
+        this directory, both paths resolved, by a turn each, and answer
+        whether there was any.
+
+        The head's own folder is not resolved, and whether a head stands is
+        not asked.  It awaits nothing.  A path that cannot be resolved raises
+        before any head is told.
+        """
+        directory = repository.resolve()
+        folders = [
+            entry.folder for entry in self._entries.entries()
+            if identity_of_folder(entry.folder).repository.resolve()
+            == directory]
+        for folder in folders:
+            self.head(folder).tell(text)
+        return bool(folders)
+
     def listed(self) -> list[WindowHead]:
         """Every listed head in the list's order, its title read afresh."""
         return [
@@ -343,17 +382,22 @@ class HeldHeads:
             head.refuse_new()
 
     async def stop(self) -> None:
-        """Stop every head side by side, end the first loads and wait for the
-        loads of the ``hold``s and for the turns the windows asked for, so that
-        each of those has its outcome at this return.  The first error a head's
-        stop gave is raised once every head has been stopped."""
+        """Stop every head side by side, end the hourly look and the first
+        loads and wait for the loads of the ``hold``s and for the turns the
+        windows asked for, so that each of those has its outcome at this
+        return.  The first error a head's stop gave is raised once every head
+        has been stopped."""
         self.close_to_new()
+        looks = [] if self._looking is None else [self._looking]
+        for look in looks:
+            look.cancel()
         outcomes = await asyncio.gather(
             *(head.stop() for head in self._heads.values()),
             return_exceptions=True)
         for load in self._first_loads:
             load.cancel()
-        await asyncio.gather(*self._first_loads, return_exceptions=True)
+        await asyncio.gather(
+            *looks, *self._first_loads, return_exceptions=True)
         # Not cancelled: the heads' stops have ended their acts, so each ends
         # by itself.
         await asyncio.gather(
@@ -361,6 +405,20 @@ class HeldHeads:
         for outcome in outcomes:
             if isinstance(outcome, Exception):
                 raise outcome
+
+    async def _look_hourly(self) -> None:
+        """Once an hour, ask each listed head nobody has touched for long
+        enough for its snapshot.  A head asked already has no time of a
+        touch."""
+        while True:
+            await self._sleep(_BETWEEN_LOOKS)
+            now = self._wall_clock()
+            # Nothing is awaited within one look.
+            for entry in self._entries.entries():
+                if (entry.touched is not None
+                        and now - entry.touched >= _UNTOUCHED):
+                    self.head(entry.folder).ask_for_snapshot(
+                        _SNAPSHOT_ASKED.format(folder=entry.folder))
 
     async def _load_first(self, head: HeldHead) -> None:
         """Load one listed head.  The head tells every other failure itself."""

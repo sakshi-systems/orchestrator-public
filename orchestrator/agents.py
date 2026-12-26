@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from .artifact_layout import REVIEWS_DIRNAME, REVIEW_SUFFIX, TEST_RUNS_DIRNAME, TEST_RUN_SUFFIX, call_stem
@@ -10,6 +9,7 @@ from .errors import EscalationError, HaltError
 from .instructions import compose_instructions
 from .plan_test_command import kept_text, run_plan_test_command
 from .ports import AgentBackendProtocol, IterationState, VerifierProtocol, VerifyKind
+from .roadmap import SPEC_TAG
 from .roles import AgentRole
 from .protocol import PLAN_REVIEW_PASS, REVIEW_PASS, TEST_PASS, _escalation_excerpt, _has_escalation, _has_signal, _read_artifact, _write_artifact, _write_session
 
@@ -141,9 +141,6 @@ class Planner:
             raise EscalationError(f"{plan_path}: {excerpt}")
 
 
-_SPEC_TAG = re.compile(r"Spec: `([^`]+)`")
-
-
 class SpecLayer:
     """Lay the task's spec as the plan — the plan stage without a planner.
 
@@ -158,7 +155,7 @@ class SpecLayer:
 
     def plan(self, task_title: str, task_description: str, plan_path: Path, plan_review_path: Path | None = None, roadmap_path: Path | None = None, line_number: int | None = None) -> None:
         """Lay the spec the task's description names as the plan file."""
-        tags = _SPEC_TAG.findall(task_description)
+        tags = SPEC_TAG.findall(task_description)
         if not tags:
             raise HaltError(
                 f"The task '{task_title}' names no spec: its description carries no 'Spec:' tag"

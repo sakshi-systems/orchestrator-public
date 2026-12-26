@@ -2,7 +2,10 @@
 module is imported by modules of the same engine and by the composition root
 `main` alone. In `sakshi` the client library `sakshi_acp` is imported by one
 adapter, which the module `sakshi` alone imports. The libraries `httpx` and
-`jwt` are imported by the module `github_app` alone."""
+`jwt` are imported by the module `github_app` alone. The measures' libraries
+`lizard` and `slopometer` are imported by the modules `code_functions` and
+`prose_blocks` alone, each its own, and inside a function, so that an install
+without them runs everything else."""
 
 import ast
 from pathlib import Path
@@ -25,6 +28,9 @@ SCENARIO_ENGINE = frozenset({
 COMPOSITION_ROOT = "main"
 
 ENGINES = pytest.mark.parametrize("engine", [SCRIPT_ENGINE, SCENARIO_ENGINE], ids=["script", "scenario"])
+
+MEASURE_LIBRARIES = pytest.mark.parametrize(
+    ("library", "module"), [("lizard", "code_functions"), ("slopometer", "prose_blocks")])
 
 
 def _module_name(folder: Path, path: Path) -> str:
@@ -78,6 +84,35 @@ def test_the_app_sign_in_libraries_are_imported_by_one_module_alone(library):
         if any(target.split(".")[0] == library for target in _imported_targets(SAKSHI, path))
     )
     assert importers == ["github_app"]
+
+
+@MEASURE_LIBRARIES
+def test_a_measures_library_is_imported_by_one_module_alone(library, module):
+    importers = sorted(
+        _module_name(ORCHESTRATOR, path)
+        for path in ORCHESTRATOR.rglob("*.py")
+        if any(target.split(".")[0] == library for target in _imported_targets(ORCHESTRATOR, path))
+    )
+    assert importers == [module]
+
+
+@MEASURE_LIBRARIES
+def test_every_import_of_a_measures_library_stands_inside_a_function(library, module):
+    tree = ast.parse((ORCHESTRATOR / f"{module}.py").read_text(encoding="utf-8"))
+    inside = {
+        node
+        for function in ast.walk(tree) if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(function)
+    }
+    imports = [
+        node for node in ast.walk(tree)
+        if (isinstance(node, ast.Import)
+            and any(alias.name.split(".")[0] == library for alias in node.names))
+        or (isinstance(node, ast.ImportFrom) and not node.level
+            and node.module.split(".")[0] == library)
+    ]
+    assert imports
+    assert [node.lineno for node in imports if node not in inside] == []
 
 
 def test_the_adapter_is_imported_by_sakshi_alone():

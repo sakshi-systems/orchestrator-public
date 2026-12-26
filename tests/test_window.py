@@ -41,6 +41,7 @@ from tests.held_fakes import (
     PUT,
     TURN,
     WAIT,
+    WALL,
     Stand,
     future,
     said,
@@ -827,7 +828,7 @@ def test_the_list_gives_each_heads_folder_repository_and_title(
     async def main() -> None:
         stand = Stand(tmp_path, *(
             HeldEntry(folder, "claude", f"session-{owner}", "opus", "high",
-                      False, PUT, None)
+                      False, PUT, None, WALL)
             for owner, folder in folders.items()))
         async with (_serving(short_dir, heads_of(stand)),
                     _connected(short_dir) as client):

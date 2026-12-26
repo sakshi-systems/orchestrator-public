@@ -23,6 +23,12 @@ def words_of(error: Exception) -> str:
     return str(error) or type(error).__name__
 
 
+def with_written(words: str, written: bytes) -> str:
+    """``words``, and after them what a command wrote, where it wrote any."""
+    more = written.decode("utf-8", "replace").strip()
+    return f"{words}: {more}" if more else words
+
+
 def say(line: str) -> None:
     """Print one line into the log.  A log that cannot be written ends
     nothing."""

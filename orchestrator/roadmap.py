@@ -1,10 +1,12 @@
-"""Parse and update .ai-factory/ROADMAP.md files."""
+"""Parse and update .ai-factory/ROADMAP.md files, and take the closed phases
+out of a roadmap's text."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from .errors import RunDataRefusal
 
@@ -18,6 +20,13 @@ PHASE_HEADING_RE = re.compile(r"^Phase (\d+)\b")
 # addressed by its title.
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+){1,2})(?=\s+[—–-]\s)")
 BREAKPOINT_MARKER = "---STOP---"
+WONT_FIX_MARKER = "---WON'T FIX---"
+RELEASE_MARKER = "---RELEASE---"
+# The tag of a task's spec and the pointer to a phase's note, each with the path
+# it names.
+SPEC_TAG = re.compile(r"Spec: `([^`]+)`")
+NOTE_POINTER = re.compile(r"Phase note: \[.*?\]\(([^)]+)\)")
+_HIGHEST_PRUNED = re.compile(r"^> Highest pruned phase: (\d+)")
 
 
 def roadmap_path_refusal(source: Path, value: object) -> SystemExit:
@@ -110,6 +119,13 @@ class Phase:
     waits: bool
 
 
+@dataclass
+class ClosedPhase:
+    number: int
+    title: str
+    lines: int
+
+
 def _heading(stripped: str) -> str | None:
     """The text of the heading a stripped line is, or None where it is none."""
     if stripped.startswith("## ") or stripped.startswith("### "):
@@ -198,6 +214,195 @@ def phases_before_breakpoint(path: Path) -> list[Phase]:
         Phase(number=number, waits=position in open_above or position not in filled)
         for position, number in enumerate(numbers)
     ]
+
+
+class _ClosedSpan(NamedTuple):
+    """Where a closed phase stands among a roadmap's lines: its number, its
+    title, the index of its heading and the index just past its last line."""
+
+    number: int
+    title: str
+    start: int
+    end: int
+
+
+def _closed_spans(lines: list[str]) -> list[_ClosedSpan]:
+    """The closed phases among a roadmap's lines, in file order.
+
+    A phase is closed where it holds at least one task and none of its tasks is
+    open, those past a ``---STOP---`` counted. It runs from its heading to the
+    next ``##`` or ``###`` heading, whatever that one names, or to the last
+    line, so the blank and marker lines beneath it are its own.
+    """
+    closed: list[_ClosedSpan] = []
+    # The phase being walked, None where the line stands under no phase.
+    start: int | None = None
+    number = 0
+    title = ""
+    filled = False
+    opened = False
+
+    def close(end: int) -> None:
+        if start is not None and filled and not opened:
+            closed.append(_ClosedSpan(number=number, title=title, start=start, end=end))
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        heading = _heading(stripped)
+        if heading is not None:
+            close(index)
+            start = None
+            found = PHASE_HEADING_RE.match(heading)
+            if found:
+                start, number, title = index, int(found.group(1)), heading
+                filled = opened = False
+        elif start is not None:
+            task = CHECKBOX_RE.match(stripped)
+            if task:
+                filled = True
+                if task.group(1) == " ":
+                    opened = True
+    close(len(lines))
+    return closed
+
+
+def closed_phases(path: Path) -> list[ClosedPhase]:
+    """The closed phases of a roadmap, in file order, each with the lines it
+    takes, from its heading to the next heading or the file's end."""
+    return [
+        ClosedPhase(number=span.number, title=span.title, lines=span.end - span.start)
+        for span in _closed_spans(path.read_text().splitlines())
+    ]
+
+
+def phase_numbers(text: str) -> set[int]:
+    """The numbers of the phases whose headings a roadmap's text holds, those
+    beneath a ``---STOP---`` included."""
+    numbers: set[int] = set()
+    for line in text.splitlines():
+        heading = _heading(line.strip())
+        found = None if heading is None else PHASE_HEADING_RE.match(heading)
+        if found:
+            numbers.add(int(found.group(1)))
+    return numbers
+
+
+class PrunedRoadmap(NamedTuple):
+    """A roadmap's text with its closed phases taken out: the new text, the
+    numbers of the phases removed, in file order, and the lines that went."""
+
+    text: str
+    numbers: tuple[int, ...]
+    gone: tuple[str, ...]
+
+
+def _with_newline(line: str) -> str:
+    """The line with its own end, or with a newline where it has none."""
+    return line if line.splitlines()[0] != line else f"{line}\n"
+
+
+def _kept_pieces(lines: list[str], start: int, end: int) -> tuple[list[str], set[int]]:
+    """What stays of the lines from `start` up to `end`, which are going: the
+    markers, each piece with one blank line behind it, and the indexes of the
+    lines that stay.
+
+    A ``---STOP---`` and a ``---WON'T FIX---`` stay with the lines directly
+    beneath them, up to a blank line or a contract line. A ``---RELEASE---``
+    stays only bare, a blank line or the end of the file being next.
+    """
+    pieces: list[str] = []
+    kept: set[int] = set()
+    index = start
+    while index < end:
+        stripped = lines[index].strip()
+        stop = index + 1
+        if stripped in (BREAKPOINT_MARKER, WONT_FIX_MARKER):
+            while stop < end and lines[stop].strip() and not CHECKBOX_RE.match(lines[stop].strip()):
+                stop += 1
+        elif stripped != RELEASE_MARKER or (stop < len(lines) and lines[stop].strip()):
+            index = stop
+            continue
+        pieces += [_with_newline(line) for line in lines[index:stop]]
+        pieces.append("\n")
+        kept.update(range(index, stop))
+        index = stop
+    return pieces, kept
+
+
+def _emptied_directions(lines: list[str], closed: list[_ClosedSpan]) -> list[tuple[int, int]]:
+    """The directions that go with their last phase, each as the index of its
+    heading and the index of the next heading.
+
+    A direction is a ``##`` heading that names no phase. It reaches to the next
+    ``##`` line, and goes where a closed phase went from within that reach and
+    no heading is left in it.
+    """
+    gone_starts = {span.start for span in closed}
+    headings = [index for index, line in enumerate(lines) if _heading(line.strip()) is not None]
+    emptied: list[tuple[int, int]] = []
+    for position, index in enumerate(headings):
+        stripped = lines[index].strip()
+        if not stripped.startswith("## ") or PHASE_HEADING_RE.match(_heading(stripped) or ""):
+            continue
+        went = False
+        left = False
+        for later in headings[position + 1:]:
+            if lines[later].strip().startswith("## "):
+                break
+            if later in gone_starts:
+                went = True
+            else:
+                left = True
+        if went and not left:
+            following = headings[position + 1] if position + 1 < len(headings) else len(lines)
+            emptied.append((index, following))
+    return emptied
+
+
+def _raise_highest_pruned(lines: list[str], highest: int) -> None:
+    """Raise ``> Highest pruned phase: N`` to `highest` where that is higher,
+    making the line under ``> Owner:``, or as the first one, where it is
+    missing."""
+    for index, line in enumerate(lines):
+        found = _HIGHEST_PRUNED.match(line.strip())
+        if found:
+            if highest > int(found.group(1)):
+                lines[index] = line.replace(found.group(0), f"> Highest pruned phase: {highest}", 1)
+            return
+    at = next((index + 1 for index, line in enumerate(lines) if line.startswith("> Owner:")), 0)
+    if at:
+        lines[at - 1] = _with_newline(lines[at - 1])
+    lines.insert(at, f"> Highest pruned phase: {highest}\n")
+
+
+def remove_closed_phases(text: str) -> PrunedRoadmap:
+    """Take the closed phases out of a roadmap's text.
+
+    Each phase goes from its heading to the next heading, the markers that
+    still hold staying where they stand. A direction goes with its last phase,
+    and the roadmap's highest pruned phase is raised. A text with no closed
+    phase is returned as it is, so the result given again changes nothing. No
+    file is read or written.
+    """
+    # The ends are kept, so a line that stays keeps its bytes.
+    lines = text.splitlines(keepends=True)
+    closed = _closed_spans(lines)
+    if not closed:
+        return PrunedRoadmap(text, (), ())
+    spans = sorted([(span.start, span.end) for span in closed] + _emptied_directions(lines, closed))
+    remaining: list[str] = []
+    gone: list[str] = []
+    at = 0
+    for start, end in spans:
+        remaining += lines[at:start]
+        pieces, kept = _kept_pieces(lines, start, end)
+        remaining += pieces
+        gone += [lines[index].rstrip("\r\n") for index in range(start, end) if index not in kept]
+        at = end
+    remaining += lines[at:]
+    numbers = tuple(span.number for span in closed)
+    _raise_highest_pruned(remaining, max(numbers))
+    return PrunedRoadmap("".join(remaining), numbers, tuple(gone))
 
 
 def find_task(tasks: list[Task], address: str) -> Task:

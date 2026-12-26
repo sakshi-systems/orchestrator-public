@@ -1,14 +1,15 @@
 """Sakshi, the always-running process: it starts, claims the machine
 once, holds the heads of its list, serves the review door, the heads' door
 and the window's door, runs the reviews it accepts, looks at the tickets
-of the projects its settings list and keeps the token of the GitHub App they
-name, where they name one.  Its commands send a
-review request, a hold and a release to the running process, and `window`
-joins its standard streams to it; `team` reads a repository's heads without
-it, and `hook` prints a moment's line for the provider's hook, without it
-too.  `setup` lays what Sakshi needs of a person's machine, the service that
-starts him with it among it, starts him anew by that service, and takes away
-what it laid, and needs no running process.
+of the projects its settings list and at the memory of the repositories they
+list for it, and keeps the token of the GitHub App they name, where they name
+one.  Its commands send a review request, a hold and a release to the running
+process, and `window` joins its standard streams to it; `team` reads a
+repository's heads without it, and `hook` prints a moment's line for the
+provider's hook, without it too.  `setup` lays what Sakshi needs of a
+person's machine, the service that starts him with it among it, starts him
+anew by that service, and takes away what it laid, and needs no running
+process.
 With `--service`, as a service starts it, a start it refuses ends with 0 and
 is reported."""
 
@@ -36,11 +37,13 @@ from .agent_session import PAGE_BOUNDS
 from .alerts import (
     report_head_not_compacted,
     report_head_not_held,
+    report_memory_not_looked_at,
     report_review_failure,
     report_start_refused,
     report_ticket_not_started,
     report_ticket_stopped,
     report_tickets_not_looked_at,
+    report_time_for_retrospective,
     report_token_not_renewed,
 )
 from .claude_head import ClaudeHeadRuntime
@@ -53,6 +56,7 @@ from .held_runtime import HeldRuntimeProtocol
 from .heads_door import HeadsDoorUnavailable, ask_heads, serve_heads
 from .hermes_runtime import HermesRuntime
 from .machine_setup import Machine, run_command, set_up, start_anew, take_away
+from .memory_look import MemoryLook
 from .moments import read_process, session_start_line, session_start_text
 from .review_door import ReviewDoorUnavailable, ask, serve
 from .review_intake import AcceptedReview, ReviewIntake
@@ -174,7 +178,8 @@ class DoorProtocol(Protocol):
 async def _stay(directory: Path) -> None:
     """Load the settings, bind its doors, hold the listed heads, run
     the reviews it accepts, keep the named GitHub App's token, look at
-    the listed projects' tickets and stop in order.
+    the listed projects' tickets and the listed repositories' memory
+    and stop in order.
 
     The settings are loaded first, so a bad file stops the start with
     the loader's message and the lock released by _run, and the seeds
@@ -188,32 +193,34 @@ async def _stay(directory: Path) -> None:
     the name its message uses, under one rule. The startup line comes
     after the handlers are installed and every door is bound, and the
     first loads of the heads begin after it, so no head's wait or hang
-    delays it. With a GitHub App named, the renewal of its token begins
-    beside the first loads, also with no project listed, and the looks
-    at tickets, one for each project listed, begin when its first
-    asking has ended, well or not; the heads and the doors wait for
-    nothing. With none named nothing of the App is made, the looks
-    begin beside the first loads and the App's module is not imported,
-    since `sakshi hook`, which the provider calls at a session's start,
-    enters through this module and must not rest on the App's
-    libraries. Neither the looks nor the renewal is waited for while
-    Sakshi stays, so one that ends, by an error too, ends nothing of
-    Sakshi's. The stop runs in order on every way out — a signal, a
-    listener that ends, a cancellation — and a step's failure does not
-    skip the next: the looks and the renewal cancelled, the intake and
-    the heads closed to new acts, the doors closed to new connections,
-    the reviews, the looks and the renewal, the heads, the doors' open
-    connections, the runtime, the door tasks awaited last, so an idle
-    connection never holds a review's cancellation. The looks are
+    delays it. The looks at the memory, one for each repository listed
+    for it, begin at once beside the first loads, with a GitHub App
+    named too, since they ask GitHub nothing. With an App named, the
+    renewal of its token begins beside the first loads, also with no
+    project listed, and the looks at tickets, one for each project
+    listed, begin when its first asking has ended, well or not; the
+    heads and the doors wait for nothing. With none named nothing of
+    the App is made, the looks at tickets begin beside the first loads
+    and the App's module is not imported, since `sakshi hook`, which
+    the provider calls at a session's start, enters through this module
+    and must not rest on the App's libraries. Neither the looks nor the
+    renewal is waited for while Sakshi stays, so one that ends, by an
+    error too, ends nothing of Sakshi's. The stop runs in order on
+    every way out — a signal, a listener that ends, a cancellation —
+    and a step's failure does not skip the next: the looks and the
+    renewal cancelled, the intake and the heads closed to new acts,
+    the doors closed to new connections, the reviews, the looks and the
+    renewal, the heads, the doors' open connections, the runtime, the
+    door tasks awaited last, so an idle connection never holds a
+    review's cancellation. The looks, at tickets and at the memory, are
     cancelled first, so no run is started from the stop on; a run
-    already started lives on. A
-    cancellation of Sakshi during the stop waits for the stop to end
-    and then surfaces. A review admitted before the refusal has begun
-    when it is cut, its own run recording the failure and reporting it.
-    A hold the stop ends is answered before the heads' door's task
-    ends. A listener that ends with an error stops Sakshi by a
-    DoorFault naming its door and the error, the first of the list
-    where several did.
+    already started lives on. A cancellation of Sakshi during the stop
+    waits for the stop to end and then surfaces. A review admitted
+    before the refusal has begun when it is cut, its own run recording
+    the failure and reporting it. A hold the stop ends is answered
+    before the heads' door's task ends. A listener that ends with an
+    error stops Sakshi by a DoorFault naming its door and the error,
+    the first of the list where several did.
     """
     settings = load_sakshi_settings(directory / SETTINGS_NAME)
     await lay_seeds(settings)
@@ -266,21 +273,22 @@ async def _stay(directory: Path) -> None:
     door_tasks = [asyncio.ensure_future(door.serve()) for _, door in doors]
     print(f"Sakshi is running. State directory: {directory}")
     signal_wait = asyncio.ensure_future(stopped.wait())
-    # the looks and the renewal, which the stop ends before all else
+    # the looks, at tickets and at the memory, and the renewal, which the
+    # stop ends before all else
     ended_first: list[asyncio.Task] = []
 
     async def run_every_step() -> Exception | None:
-        """The stop in order — the looks at tickets and the renewal of
-        the App's token cancelled, the intake and the heads closed to
-        new acts, the doors closed to new connections, the reviews, the
-        looks and the renewal waited for, the heads, the doors' open
-        connections, the runtime, the door tasks awaited last — every
-        step run whatever an earlier one raised, the first Exception
-        kept, to be raised after the last step when nothing else is on
-        its way out. A look's outside call under way has its process
-        group ended, and a request of the renewal under way ends, before
-        the stop goes on. The heads' stop ends a hold under way, whose
-        answer its door writes before its task ends."""
+        """The stop in order — the looks at tickets and at the memory
+        and the renewal of the App's token cancelled, the intake and the
+        heads closed to new acts, the doors closed to new connections,
+        the reviews, the looks and the renewal waited for, the heads,
+        the doors' open connections, the runtime, the door tasks awaited
+        last — every step run whatever an earlier one raised, the first
+        Exception kept, to be raised after the last step when nothing
+        else is on its way out. A look's outside call under way has its
+        process group ended, and a request of the renewal under way
+        ends, before the stop goes on. The heads' stop ends a hold under
+        way, whose answer its door writes before its task ends."""
         error: Exception | None = None
 
         def keep(step: Exception) -> None:
@@ -386,6 +394,21 @@ async def _stay(directory: Path) -> None:
                 parent_environment=os.environ)
             ended_first.append(asyncio.ensure_future(
                 look_after_the_first_asking(look, renewal)))
+        for repository in settings.retrospectives:
+            memory_look = MemoryLook(
+                repository=repository,
+                records=directory / "retrospectives",
+                call=call_outside,
+                tell_heads=held.tell_repository,
+                report_time=partial(report_time_for_retrospective, settings),
+                report_not_looked_at=partial(
+                    report_memory_not_looked_at, settings,
+                    directory / LOG_NAME),
+                sleep=asyncio.sleep,
+                parent_environment=os.environ)
+            # not after the App's first asking: this look asks GitHub
+            # nothing
+            ended_first.append(asyncio.ensure_future(memory_look.run()))
         await asyncio.wait({signal_wait, *door_tasks},
                            return_when=asyncio.FIRST_COMPLETED)
     except BaseException:

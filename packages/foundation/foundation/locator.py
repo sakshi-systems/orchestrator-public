@@ -1,6 +1,6 @@
 """The one home of reading a head's locator: a head's address in its folder,
-of the rule a name passes to be one path component, and of the rule of what a
-head's number is.
+of the rule a name passes to be one path component, of the rule of what a
+head's number is, and of the rule of what a snapshot's file is called.
 
 A head's folder is `<repository>/.ai-factory/architects/<owner>/<folder>/`,
 holding `address.json` or the legacy `address.md`. The way back, from such a
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -20,6 +21,7 @@ LEGACY_ADDRESS = "address.md"
 
 _ACCEPTED_RUNTIMES = ("claude", "codex")
 _PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
+_SNAPSHOT_NAME = re.compile(r"([0-9]+)-.*\.md")
 
 
 class HeadIdentity(NamedTuple):
@@ -100,6 +102,13 @@ def is_head_number(value: object) -> bool:
     """True for a head's number: a nonempty string of the characters `0` to `9`
     alone, of any length and with any beginning."""
     return isinstance(value, str) and value.isascii() and value.isdigit()
+
+
+def snapshot_number(name: str) -> int | None:
+    """The number of the snapshot a file of this name is, or None where the
+    name is no snapshot's. 0 is a number, so a caller compares with None."""
+    found = _SNAPSHOT_NAME.fullmatch(name)
+    return None if found is None else int(found.group(1))
 
 
 def _component(identity: HeadIdentity, field: str, value: str) -> str:

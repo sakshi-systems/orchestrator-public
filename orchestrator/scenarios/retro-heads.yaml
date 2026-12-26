@@ -1,0 +1,10 @@
+# retro-heads: every head of the team, one step each
+steps:
+  - role: builder
+    template: retro-reading.md
+  - role: razor
+    template: retro-reading.md
+  - role: architect
+    template: retro-reading.md
+  - role: refactorer
+    template: retro-reading.md

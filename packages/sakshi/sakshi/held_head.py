@@ -3,11 +3,12 @@ the load, a turn, the owed start, the text a load may say, the compaction,
 ``release``, ``stop`` and the retry of a close that failed.
 
 Everything that uses the head's agent, a load, a turn, a change, a text the
-head is told, a notice, a compaction and the start after a compaction Sakshi
-did not send, is an act of the gate: acts run one at a time in the order they
-were called, except a load the head queues by itself, after an agent's end or a
-retried close, which goes in front of every waiting act, and a compaction and
-that start, each of which goes in front of every other one.
+head is told, a notice, an ask for a snapshot, a compaction and the start after
+a compaction Sakshi did not send, is an act of the gate: acts run one at a time
+in the order they were called, except a load the head queues by itself, after
+an agent's end or a retried close, which goes in front of every waiting act,
+and a compaction and that start, each of which goes in front of every other
+one.
 Each runs in a task the head owns, so a caller that is cancelled neither cuts
 a running act nor lets the next one in beside it.  ``release`` and ``stop``
 end the agent's use and do not queue.  A close that failed is tried again
@@ -19,12 +20,13 @@ that runs, and reaches neither Sakshi's own turns nor another sender's.
 
 The head hears the events of the agent that stands: a completed compaction,
 whoever sent it, is written to the head's entry, and one Sakshi did not send
-also makes a start owed, which an act of its own sends; what the agent says at
-a turn's end is passed to the head's listener, where it has one, and the last
-fill it told is kept.  Each look at the agent that finds no act running or
-waiting and new acts taken gives the listener that fill.  What the listener
-does with it must not raise, since an exception there ends the watch for the
-agent's end.
+also makes a start owed, which an act of its own sends; the end of a turn that
+said something is written to the entry as ``touched``, whether or not there is
+a listener, and what the agent said there is passed to the head's listener,
+where it has one; and the last fill it told is kept.  Each look at the agent
+that finds no act running or waiting and new acts taken gives the listener that
+fill.  What the listener does with it must not raise, since an exception there
+ends the watch for the agent's end.
 
 The head keeps one record of what its session said since its agent was opened:
 the replayed history, then the live stream, and each prompt handed over, which
@@ -533,6 +535,22 @@ class HeldHead:
         if self._closed_to_new() is not None:
             return
         self._admit(self._act(lambda _act: self._say(text)))
+
+    def ask_for_snapshot(self, text: str) -> None:
+        """Ask an idle head for its snapshot by one turn under the fixed line,
+        and return at once.
+
+        Nothing is raised, written or sent where new acts are refused or where
+        an act runs or waits.  Once the turn has ended the entry's ``touched``
+        is written as ``None``, so that it is not asked again until the next
+        touch; ``since`` and ``share`` are not written.  A turn that did not
+        end is one line on standard error, leaves ``touched`` as it was and is
+        not sent again by this act.
+        """
+        if (self._closed_to_new() is not None or self._running is not None
+                or self._waiting):
+            return
+        self._admit(self._act(lambda _act: self._ask_for_snapshot_body(text)))
 
     def ask(self, text: str, share: float) -> None:
         """Ask for the text to be given to the head as a notice, one turn under
@@ -1045,15 +1063,17 @@ class HeldHead:
         if (previous is not None and previous.session == session
                 and previous.runtime == under.runtime):
             since, share = previous.since, previous.share
+            touched = previous.touched
             start_owed = previous.start_owed
         else:
-            # A session newly put on the list begins both, at this write.
+            # A session newly put on the list begins all three, at this write.
             since, share = self._wall_clock(), None
+            touched = since
             start_owed = True
         try:
             self._entries.put(HeldEntry(
                 self._folder, under.runtime, session, under.model,
-                under.effort, start_owed, since, share))
+                under.effort, start_owed, since, share, touched))
         except OSError:
             await self._end_agent()
             raise
@@ -1108,8 +1128,10 @@ class HeldHead:
             self._fill = event
         elif isinstance(event, CompactionCompleted):
             self._hear_compaction()
-        elif isinstance(event, HeadSaid) and self._listener is not None:
-            self._listener.said(event.text)
+        elif isinstance(event, HeadSaid):
+            self._write_over(touched=self._wall_clock())
+            if self._listener is not None:
+                self._listener.said(event.text)
 
     def _hear_compaction(self) -> None:
         """Take a completed compaction of the standing agent.
@@ -1192,17 +1214,20 @@ class HeldHead:
                 and self._compacting not in self._waiting and self.held)
 
     async def _say(self, text: str | None,
-                   what: str = "the word to the head") -> None:
-        """Give the standing agent the text as one turn, under the fixed line.
-        Nothing here fails the act, and a turn that did not end is one line
-        that names it ``what`` and is not sent again."""
+                   what: str = "the word to the head") -> bool:
+        """Give the standing agent the text as one turn, under the fixed line,
+        and say whether that turn was handed over and ended.  Nothing here
+        fails the act, and a turn that did not end is one line that names it
+        ``what`` and is not sent again."""
         if text is None or not self._may_start():
-            return
+            return False
         turn = _Turn(self._agent)
         try:
             await self._hand(turn, f"{_FIXED_LINE}\n{text}")
         except (TurnLost, TurnFailed) as error:
             self._tell_turn(what, turn, error)
+            return False
+        return True
 
     async def _ask_body(self, text: str, share: float) -> None:
         """Write the notice's ``since`` and ``share``, then hand it over."""
@@ -1212,6 +1237,13 @@ class HeldHead:
         if not self._write_over(since=self._wall_clock(), share=share):
             return
         await self._say(text, "the notice")
+
+    async def _ask_for_snapshot_body(self, text: str) -> None:
+        """Hand the ask over, and write that it was made once its turn has
+        ended."""
+        # Written after the turn: the turn's own end writes its time first.
+        if await self._say(text):
+            self._write_over(touched=None)
 
     async def _send_owed_start(self) -> None:
         """Hand the session the role's start, where the entry owes one, naming

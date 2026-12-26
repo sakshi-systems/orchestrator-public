@@ -12,9 +12,9 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 - Claude Code, installed and logged in for the same user
 - Codex, installed and logged in for the same user, where you want heads on it
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in for the same user, where you want heads on it; `hermes acp --check` says whether the extra is there, and `hermes pm install --extra acp` adds it
-- [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.15.0` or newer, since the older ones do not take the folder and the roles a head is told at its start
+- [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.17.0` or newer, since a refactorer and a retrospective need them
 - Zed, for the window
-- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.2.1 or newer, and [gh](https://cli.github.com), signed in for the same user or left to him to sign in as [a GitHub App](#a-github-app), where he is to start the work of tickets
+- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.3.0 or newer, where he is to start the work of tickets or to say that it is time for a retrospective, and for tickets [gh](https://cli.github.com) too, signed in for the same user or left to him to sign in as [a GitHub App](#a-github-app)
 
 ## Install
 
@@ -58,7 +58,7 @@ sakshi hold <repository>/.ai-factory/architects/<owner>/<NN> --runtime <runtime>
 - `<NN>` is the head's number, in digits alone, `01` for the first. It is taken as you write it: `7` and `07` are two heads.
 - `<runtime>` is `claude`, `codex` or `hermes`. It is required for a new head.
 - `<model>` and `<effort>` are as that runtime takes them, Claude's effort one of `low`, `medium`, `high`, `xhigh` and `max`, and Hermes's model written `<provider>:<model>`. Both are required for a new head.
-- `<role>` is the part the head plays, `builder`, `razor`, `navigator` or `architect`; repeat `--role` for a head with two. A head held without it is told that none is recorded and works with no role, also where its own memory names one.
+- `<role>` is the part the head plays, `builder`, `razor`, `navigator`, `architect`, or `refactorer` for the head that a retrospective alone calls; repeat `--role` for a head with two. A head held without it is told that none is recorded and works with no role, also where its own memory names one.
 
 `<owner>` is made from the part of `git config user.email`, as that repository has it, before the `@`: in lower case, with every run of characters other than the letters a to z and digits made one hyphen, and none left at either end. So `Jane.Doe` gives `jane-doe`. Where that yields nothing, it is made from `git config user.name` in the same way. `sakshi hold` takes any name here and does not check it, so under another name the head lies apart from your roadmap and your run settings.
 
@@ -131,6 +131,18 @@ An App needs no account made and invited. It belongs to the user of the machine 
 
 `owner` is the organization or the account whose repositories the App is installed on; the projects of another owner get a user of their own. He asks GitHub for a new token every half hour. The mention is `@` and the App's name in its address on GitHub.
 
+## Retrospectives
+
+A project's memory grows by its finished phases and by the snapshots of its heads. The orchestrator's scenario `retrospective` has the heads read it, write down what the project has become and clean it. List a repository in `sakshi.json`, and Sakshi tells its heads when it is time, and reminds them once:
+
+```json
+{
+  "retrospectives": ["/path/to/clone"]
+}
+```
+
+He starts nothing: the heads agree on the moment, and one of them starts the scenario. What it needs is on [its own page](https://github.com/sakshi-systems/orchestrator-public/blob/main/docs/scenario-engine/retrospective-scenario.md), so have the heads make a first one before you list the repository. Where two people's Sakshis hold heads of one project's memory, one of them lists it. He reads the file at his start, so call `sakshi setup --restart` after a change. `orchestrator` has to be on the `PATH` the set-up took.
+
 ## Updating
 
 1. Install the next tag with `--force`; `uv tool upgrade` does not move an install pinned to a tag:
@@ -165,7 +177,7 @@ He can tell you by a Telegram bot. His settings file, `~/.local/state/sakshi/sak
 }
 ```
 
-The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, and of a ticket whose run failed. He reads the file at his start, so after a change call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
+The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, of a memory he could not look at, and of a retrospective that is due where he holds no head. He reads the file at his start, so after a change call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
 
 ## The way back
 

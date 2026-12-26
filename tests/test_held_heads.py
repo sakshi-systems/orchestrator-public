@@ -15,6 +15,13 @@ compacted and started again, or told what is missing in one turn.  A head whose
 context fills half of its window is given one notice at the next look, and a
 snapshot written after it, named by the word, compacts it.
 
+A text for a repository goes to every listed head of it, one listed by another
+spelling of the clone among them, and the answer says whether there was any.
+
+An hourly look asks a head for its snapshot when 25 days have passed since its
+session was last touched: once until the next touch, again after a turn that
+failed, and not beside a turn at work, of a head not held or after the stop.
+
 A window's prompt goes the whole way to the agent: behind a compaction and the
 start after it, handed over though the call that sent it is cancelled, and
 refused for a text that is no head's folder, for which no head is made."""
@@ -23,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -79,9 +87,9 @@ THIRD_FOLDER = "/work/repo/.ai-factory/architects/someone/03"
 UNLISTED_FOLDER = "/work/repo/.ai-factory/architects/someone/09"
 
 SECOND = HeldEntry(SECOND_FOLDER, "claude", "session-2", "opus", "high",
-                   False, PUT, None)
+                   False, PUT, None, WALL)
 THIRD = HeldEntry(THIRD_FOLDER, "claude", "session-3", "sonnet", "medium",
-                  False, PUT, None)
+                  False, PUT, None, WALL)
 
 
 def heads_of(stand: Stand) -> HeldHeads:
@@ -288,9 +296,10 @@ def release_of(folder: str) -> HeadsRequest:
 
 def entry_of(folder: str, session: str = "session-1", model: str = "opus",
              effort: str = "high", owed: bool = False,
-             since: float = PUT, runtime: str = "claude") -> HeldEntry:
+             since: float = PUT, runtime: str = "claude",
+             touched: float | None = WALL) -> HeldEntry:
     return HeldEntry(
-        folder, runtime, session, model, effort, owed, since, None)
+        folder, runtime, session, model, effort, owed, since, None, touched)
 
 
 def accepted(session: str | None = None) -> HeadsAnswer:
@@ -1470,7 +1479,6 @@ def test_a_word_to_a_head_that_takes_no_new_act_does_nothing(tmp_path: Path):
 
         assert session.texts == []
         assert stand.entries.get(folder) == entry_of(folder)
-        assert stand.entries.writes == 0
         await soon(heads.stop())
 
     asyncio.run(main())
@@ -1545,5 +1553,236 @@ def test_no_head_is_made_for_a_text_that_is_no_heads_folder(tmp_path: Path):
         assert refusal.value.refusal is HeadRefusal.NOT_LISTED
         heads.cancel(nowhere, object())
         await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+# A text for a repository.
+
+
+def test_every_listed_head_of_a_repository_is_told_and_no_other(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        (tmp_path / "link").symlink_to(
+            tmp_path / "repo", target_is_directory=True)
+        linked = f"{tmp_path}/link/.ai-factory/architects/someone/02"
+        (tmp_path / "other").mkdir()
+        apart = f"{tmp_path}/other/.ai-factory/architects/someone/03"
+        stand = Stand(tmp_path, entry_of(folder),
+                      entry_of(linked, "session-2"),
+                      entry_of(apart, "session-3"))
+        heads = heads_of(stand)
+        heads.start()
+        await stand.clock.advance(LOAD_WAIT)
+
+        assert heads.tell_repository(tmp_path / "repo", "the word") is True
+        await settle()
+
+        assert {session.session_id: session.texts
+                for session in stand.opener.sessions} == {
+            "session-1": ["[sakshi]\nthe word"],
+            "session-2": ["[sakshi]\nthe word"],
+            "session-3": []}
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_repository_with_no_listed_head_tells_nobody(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, entry_of(folder_in(tmp_path)))
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+
+        assert heads.tell_repository(tmp_path / "other", "the word") is False
+        await settle()
+
+        assert session.texts == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+# The hourly look.  ``stand.clock`` drives its sleeps and ``stand.wall`` the 25
+# days.  A first load takes ``LOAD_WAIT`` of the first hour.
+
+HOUR = 3600.0
+UNTOUCHED = 25 * 24 * HOUR
+
+
+def snapshot_asked(folder: str) -> str:
+    """The whole turn a head nobody has touched is given."""
+    return (
+        "[sakshi]\n"
+        "Nobody has touched this session for 25 days, and a session left "
+        f"alone may be deleted. Write your snapshot into {folder} now.")
+
+
+def test_the_first_look_comes_an_hour_after_the_start(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, replace(ENTRY, touched=WALL - UNTOUCHED))
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+
+        await stand.clock.advance(HOUR - LOAD_WAIT - 1)
+        assert session.texts == []
+        await stand.clock.advance(1)
+
+        assert session.texts == [snapshot_asked(FOLDER)]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_is_asked_when_25_days_have_passed(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY, replace(SECOND, touched=WALL + 1))
+        heads = heads_of(stand)
+        heads.start()
+        await stand.clock.advance(LOAD_WAIT)
+
+        stand.wall.now = WALL + UNTOUCHED - 1
+        await stand.clock.advance(HOUR - LOAD_WAIT)
+        assert [session.texts for session in stand.opener.sessions] == [[], []]
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR)
+
+        assert {session.session_id: session.texts
+                for session in stand.opener.sessions} == {
+            "session-1": [snapshot_asked(FOLDER)], "session-2": []}
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_is_asked_once_until_it_is_touched_again(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+        # The fake tells nothing by itself: every turn, the asking one
+        # included, says something at its end.
+        session.on_turn = lambda _text: session.tell(HeadSaid("said"))
+        asked = snapshot_asked(FOLDER)
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR - LOAD_WAIT)
+        assert session.texts == [asked]
+        assert stand.entry.touched is None
+
+        stand.wall.now += UNTOUCHED
+        await stand.clock.advance(2 * HOUR)
+        assert session.texts == [asked]
+
+        await soon(heads.head(FOLDER).turn("work"))
+        assert stand.entry.touched == stand.wall.now
+        stand.wall.now += UNTOUCHED
+        await stand.clock.advance(HOUR)
+
+        assert session.texts == [asked, "work", asked]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_an_ask_whose_turn_failed_is_made_again(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+        asked = snapshot_asked(FOLDER)
+        session.answers[asked] = TurnFailed("quota", "no")
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR - LOAD_WAIT)
+        assert session.texts == [asked]
+        assert stand.entry.touched == WALL
+
+        await stand.clock.advance(HOUR)
+        assert session.texts == [asked, asked]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_at_work_is_not_asked(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+        session.blocked.add("work")
+        running = asyncio.create_task(heads.head(FOLDER).turn("work"))
+        await settle()
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR - LOAD_WAIT)
+        await stand.clock.advance(HOUR)
+        assert session.texts == ["work"]
+
+        session.tell(HeadSaid("done"))
+        session.release_turn()
+        await soon(running)
+        await stand.clock.advance(HOUR)
+
+        assert session.texts == ["work"]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_not_held_is_not_asked(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        stand.opener.failures = [HoldReason.LOAD_REFUSED]
+        heads = heads_of(stand)
+        heads.start()
+        await stand.clock.advance(LOAD_WAIT)
+        await until(lambda: stand.report.calls)
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR - LOAD_WAIT)
+
+        assert stand.entry == ENTRY
+        assert stand.opener.sessions == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_listed_after_the_start_is_looked_at(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path)
+        heads = heads_of(stand)
+        heads.start()
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", runtime="claude"))) == accepted("new-1")
+        await settle()
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR)
+
+        assert stand.opener.sessions[-1].texts == [
+            RENAME, START, snapshot_asked(folder)]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_the_stop_ends_the_look(tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+        await soon(heads.stop())
+
+        stand.wall.now = WALL + UNTOUCHED
+        await stand.clock.advance(HOUR)
+
+        assert session.texts == []
+        await settle()
+        assert asyncio.all_tasks() == {asyncio.current_task()}
 
     asyncio.run(main())

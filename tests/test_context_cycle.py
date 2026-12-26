@@ -18,7 +18,7 @@ import pytest
 from sakshi.agent_session import ContextFill
 from sakshi.context_cycle import ContextCycle
 from sakshi.held_list import HeldEntry, HeldList
-from tests.held_fakes import PUT
+from tests.held_fakes import PUT, WALL
 
 
 class Head:
@@ -66,7 +66,7 @@ def cycle_of(tmp_path: Path, folder: Path, head: Head,
              share: float | None = None) -> ContextCycle:
     """The cycle of a listed head of the folder."""
     entry = HeldEntry(str(folder), "claude", "session-1", "opus", "high", False,
-                      PUT, share)
+                      PUT, share, WALL)
     entries = HeldList(tmp_path / "heads.json", [entry])
     head.entries, head.folder = entries, str(folder)
     return ContextCycle(str(folder), head=head, entries=entries)

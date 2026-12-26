@@ -2652,10 +2652,10 @@ _DECOMPOSE_PLACES = tuple(f"{index}-atom" for index in range(len(_DECOMPOSE_STEP
 
 
 def _decompose_settings():
-    """The settings of a person who names the atom's three roles, each a fresh
-    Claude session on every call."""
+    """The settings of a person who names the atom's three roles and the
+    retrospective's `refactorer`, each a fresh Claude session on every call."""
     entry = {"runtime": "claude", "model": "opus", "effort": "high", "session": "attempt"}
-    return scenario_settings({name: dict(entry) for name in ("builder", "razor", "architect")})
+    return scenario_settings({name: dict(entry) for name in ("builder", "razor", "architect", "refactorer")})
 
 
 def test_the_shipped_decompose_loads_with_the_atom_and_its_templates_and_lays_no_text(tmp_path):
@@ -2672,14 +2672,17 @@ def test_the_shipped_decompose_loads_with_the_atom_and_its_templates_and_lays_no
     assert texts == {}
 
 
-def _run_over_stand_ins(env, monkeypatch, name, target, ran, answer, outcome_of):
+def _run_over_stand_ins(env, monkeypatch, name, args, ran, answer, outcome_of,
+                        printed_of=lambda call: {}):
     """Run the shipped scenario `name` over one stand-in player and stand-in
     commands, and return the player.
 
-    The player answers each call by `answer`, and each command ends in the
-    outcome `outcome_of` gives for its call. `ran` takes the places of the role
-    calls and of the commands in the order they run, also where the run does not
-    return. Neither the project nor the skills folder holds a lens."""
+    The caller gives the run's arguments in `args`, as `NAME=VALUE` texts. The
+    player answers each call by `answer`, and each command ends in the
+    outcome `outcome_of` gives for its call and prints the values `printed_of`
+    gives for it. `ran` takes the places of the role calls and of the commands
+    in the order they run, also where the run does not return. Neither the
+    project nor the skills folder holds a lens."""
     env.scenario_settings = _decompose_settings()
     _write_named_roadmap(env.project, "alice")
 
@@ -2693,7 +2696,7 @@ def _run_over_stand_ins(env, monkeypatch, name, target, ran, answer, outcome_of)
 
         def __call__(self, call):
             ran.append("/".join(call.place))
-            return StepResult(outcome_of(call))
+            return StepResult(outcome_of(call), printed_of(call))
 
     backend = FakeAgentBackend(on_call=play)
     monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: backend)
@@ -2703,7 +2706,7 @@ def _run_over_stand_ins(env, monkeypatch, name, target, ran, answer, outcome_of)
         lambda project_dir, user_slug: common_settings(skills_folder=env.project / "skills"),
     )
 
-    _scenario_cli(env, monkeypatch, name, roadmap="alice", args=[f"target={target}"])
+    _scenario_cli(env, monkeypatch, name, roadmap=None, args=args)
     return backend
 
 
@@ -2720,7 +2723,8 @@ def _run_decompose(env, monkeypatch, nothing_at, ran):
         return "A plain answer."
 
     return _run_over_stand_ins(
-        env, monkeypatch, "decompose", "phase-12", ran, answer, lambda call: "committed",
+        env, monkeypatch, "decompose", ["roadmap=alice", "target=phase-12"], ran, answer,
+        lambda call: "committed",
     )
 
 
@@ -2815,7 +2819,9 @@ def _run_ticket(env, monkeypatch, ran, phases, branch_answer="The branch is tick
             return next(phases)
         return {"commit": "committed", "next-task": "no-task"}[call.value]
 
-    return _run_over_stand_ins(env, monkeypatch, "ticket", "issue-45", ran, answer, outcome_of)
+    return _run_over_stand_ins(
+        env, monkeypatch, "ticket", ["roadmap=alice", "target=issue-45"], ran, answer, outcome_of,
+    )
 
 
 def _ticket_pass_places(number):
@@ -2879,6 +2885,58 @@ def test_an_escalated_branch_ends_the_shipped_ticket_before_decompose(completion
     assert ran == ["0-builder"]
     assert env.reports == [Outcome.ESCALATED]
     _assert_completion(env, "ESCALATION")
+
+
+def test_the_shipped_retrospective_calls_each_head_once_measures_after_them_and_prunes(
+    completion_env, monkeypatch,
+):
+    env = completion_env
+    ran = []
+    # Without a printed value every template would be filled with an empty text.
+    retro = "/sentinel/retrospectives/alice/0042"
+    outcomes = {"commit": "committed", "start-retrospective": "started",
+                "measure": "measured", "prune": "pruned"}
+
+    backend = _run_over_stand_ins(
+        env, monkeypatch, "retrospective", [], ran,
+        lambda call: "A plain answer.",
+        lambda call: outcomes[call.value],
+        lambda call: {"retro": retro} if call.value == "start-retrospective" else {},
+    )
+
+    heads = [f"2-retro-heads/{seat}" for seat in ("0-builder", "1-razor", "2-architect", "3-refactorer")]
+    assert ran == [
+        "0-commit",
+        "1-start-retrospective",
+        *heads,
+        "3-measure",
+        "4-builder",
+        "5-prune/0-commit",
+        "5-prune/1-builder",
+        "5-prune/2-prune",
+    ]
+    _assert_completion(env, "SUCCESS")
+
+    closed = str(RunRecord(env.project, "retrospective", ()).deposit_path(["1-start-retrospective"]))
+    checked = [call for call in backend.calls if call.exchange in (*heads, "4-builder")]
+    assert len(checked) == 5
+    for call in checked:
+        assert retro in call.prompt, call.exchange
+        assert closed in call.prompt, call.exchange
+
+
+def test_the_shipped_prune_commits_asks_the_builder_and_prunes(completion_env, monkeypatch):
+    env = completion_env
+    ran = []
+
+    _run_over_stand_ins(
+        env, monkeypatch, "prune", [], ran,
+        lambda call: "A plain answer.",
+        lambda call: {"commit": "committed", "prune": "pruned"}[call.value],
+    )
+
+    assert ran == ["0-commit", "1-builder", "2-prune"]
+    _assert_completion(env, "SUCCESS")
 
 
 def test_a_called_role_step_may_name_what_stands_before_the_calls_up_the_chain(tmp_path):

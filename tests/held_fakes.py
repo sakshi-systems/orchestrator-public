@@ -387,9 +387,9 @@ PUT = 1_700_000_000.0
 WALL = 1_800_000_000.0
 
 ENTRY = HeldEntry(
-    FOLDER, "claude", "session-1", "opus", "high", False, PUT, None)
+    FOLDER, "claude", "session-1", "opus", "high", False, PUT, None, WALL)
 OWING = HeldEntry(
-    FOLDER, "claude", "session-1", "opus", "high", True, PUT, None)
+    FOLDER, "claude", "session-1", "opus", "high", True, PUT, None, WALL)
 
 NOTHING = HeldWish(None, None, None, None, False)
 SONNET = HeldWish(None, "sonnet", None, None, False)

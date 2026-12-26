@@ -117,6 +117,20 @@ def test_each_shipped_atom_template_holds_the_names_it_works_from():
     assert visited == set(required)
 
 
+def test_the_shipped_prune_template_holds_the_names_it_works_from():
+    scenario = load_scenario(SCENARIOS_DIR / "prune.yaml", _SCENARIO_KINDS)
+
+    visited = set()
+    for step, names in _role_step_names(scenario):
+        template = step.options["template"]
+        text = check_template(TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names))
+        for name in ("{project}", "`roadmap-prune`", "Do not answer `ESCALATION`"):
+            assert name in text, template
+        visited.add(template)
+
+    assert visited == {"prune.md"}
+
+
 def test_each_shipped_ticket_template_holds_the_names_it_works_from():
     required = {
         "ticket-branch.md": ("{roadmap}", "{target}"),
@@ -186,6 +200,36 @@ def test_the_shipped_test_hands_the_implementer_the_test_run_as_its_verdict():
         ("planning", "plan-review.md"),
         ("test-build", "implementer.md"),
         ("close-phase", "closure.md"),
+    }
+
+
+def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
+    required = {
+        "retro-reading.md": ("{project}", "{closed}", "{retro}", "`retrospective`"),
+        "retro-text.md": ("{closed}", "{retro}"),
+        "prune.md": ("{project}", "`roadmap-prune`"),
+    }
+    path = SCENARIOS_DIR / "retrospective.yaml"
+    scenario = load_scenario(path, _SCENARIO_KINDS, lambda called: SCENARIOS_DIR / f"{called}.yaml")
+
+    visited = set()
+    for loaded, outer in _call_places(_LoadedScenario("retrospective", path, scenario)):
+        for step, names in _role_step_names(loaded.scenario):
+            template = step.options["template"]
+            text = check_template(
+                TEMPLATES_DIR / template,
+                (*ROLE_PLACEHOLDERS, *loaded.scenario.arguments, *names, *outer),
+            )
+            for name in required[template]:
+                assert name in text, template
+            # Nothing in the scenario answers an escalation: it would end the run.
+            assert "Do not answer `ESCALATION`" in text, template
+            visited.add((loaded.name, template))
+
+    assert visited == {
+        ("retro-heads", "retro-reading.md"),
+        ("retrospective", "retro-text.md"),
+        ("prune", "prune.md"),
     }
 
 

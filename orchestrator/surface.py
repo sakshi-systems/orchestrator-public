@@ -4,7 +4,8 @@ The install holds one value; a project records its own in
 `.ai-factory/orchestrator-surface`. This module holds the install's value, the
 strict on-disk form, the one comparison of two values, the file's read and
 write, the `adopt` command that records the install's value into a project,
-and the check every command that takes a project makes first.
+and the check every command that takes a project makes first, `adopt` and the
+measures aside: the measures read nothing of a project but its git.
 """
 
 from __future__ import annotations

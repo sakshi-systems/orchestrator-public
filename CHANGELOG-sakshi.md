@@ -2,6 +2,37 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.5.0 — 2026-12-26
+
+Sakshi now looks after what his heads remember. He tells them when a project's memory has grown so far that it is time for a retrospective, and he has a head that nobody has touched for a long time write down what it knows.
+
+**How far this was tried.** A scratch Sakshi told a real head at 15 snapshots, reminded it at 30, was silent after that, and was ready anew once the memory was cleaned. With a head's last touch set back 26 days and his hourly look made to come every 15 seconds, he asked it once, it wrote its snapshot, and he did not ask again. Nobody has yet waited the 25 days themselves.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, call `sakshi setup`, and then `sakshi setup --restart` in a terminal. Where you started him by hand, end him and start him again. If you want no word about retrospectives, that is all.
+
+To have him say when it is time, make these steps too, in this order:
+
+- **machine** — Update the orchestrator to v1.3.0 or newer, and [our skills](https://github.com/sakshi-systems/skills-public) to v0.17.0 or newer. An older orchestrator cannot tell him what is finished, and after three hourly looks he would tell you that he could not look.
+- **machine** — Have the heads of the project make a first retrospective by hand, so that you see what it does before he calls for one. What it needs is in [the orchestrator's entry for v1.3.0](CHANGELOG.md).
+- **machine** — List the repository in `~/.local/state/sakshi/sakshi.json` and start him anew:
+
+  ```json
+  "retrospectives": ["/path/to/clone"]
+  ```
+
+  Where two people's Sakshis hold heads of one project, only one of them lists it.
+
+If you ever go back to `sakshi-v0.4.0`, end him first and take out what the older one does not know, since it refuses to start with it: the key `retrospectives` in `sakshi.json`, and the field `touched` of every head in `heads.json` beside it.
+
+**What changed**
+
+- **He counts what has piled up,** once an hour: the lines of finished phases in each roadmap, against 200, and the snapshots of each head, against 15. When either is reached he tells every head he holds there. They agree on the moment among themselves, and one of them starts the retrospective; he starts nothing. At twice as much he reminds them, once. After a cleaning it begins anew.
+- **Where he holds no head,** you get an alert in their place.
+- **A sleeping head writes its snapshot.** Claude Code deletes a session that has lain untouched for 30 days. After 25 he asks the head, once, to write down what it knows. This holds for every head he keeps, and there is nothing to switch on. His own restart does not count as a touch.
+- **A new role, `refactorer`,** can be given to a head: `sakshi hold … --role refactorer`. The retrospective calls it, and no other step does.
+
 ## sakshi-v0.4.0 — 2026-12-26
 
 Sakshi can work on GitHub as a GitHub App of your own, so he no longer needs an account made and invited for him. You make the App, choose which repositories it may reach, and mention it in an issue as you would mention a person.

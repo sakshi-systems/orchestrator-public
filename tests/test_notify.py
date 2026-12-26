@@ -14,11 +14,13 @@ from sakshi.agent_session import HoldReason
 from sakshi.alerts import (
     report_head_not_compacted,
     report_head_not_held,
+    report_memory_not_looked_at,
     report_review_failure,
     report_start_refused,
     report_ticket_not_started,
     report_ticket_stopped,
     report_tickets_not_looked_at,
+    report_time_for_retrospective,
     report_token_not_renewed,
 )
 from sakshi.reviews import ReviewFailureReason, ReviewRequest
@@ -251,3 +253,28 @@ def test_a_ticket_stopped_is_reported_once_with_fixed_lines(sent):
                     "Reason: its run ended with FAIL, and the log says where "
                     "its account lies: /state/sakshi.log. Mention me in the "
                     "ticket once it is mended"]
+
+
+# ---------------------------------------------------------------------------
+# A time for a retrospective: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_time_for_retrospective_is_reported_once_with_fixed_lines(sent):
+    report_time_for_retrospective(_config(["stop"]), Path("/work/repo"))
+    assert sent == ["\U0001f7e1 Time for a retrospective: /work/repo\n"
+                    "Reason: its memory has grown, and I hold no head there "
+                    "to tell"]
+
+
+# ---------------------------------------------------------------------------
+# A memory not looked at: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_memory_not_looked_at_is_reported_once_with_fixed_lines(sent):
+    report_memory_not_looked_at(_config(["stop"]), Path("/state/sakshi.log"),
+                                Path("/work/repo"))
+    assert sent == ["\U0001f7e1 Memory not looked at: /work/repo\n"
+                    "Reason: the look failed, and the log says why: "
+                    "/state/sakshi.log"]

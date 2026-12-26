@@ -1,9 +1,10 @@
 """The commands over a run's data: `show` returns what the orchestrator holds
 for a task or a phase as versioned JSON, content by step name and never a
 path; `rollback` takes a task back to a position `show` listed for it;
-`sweep` removes the run's artifacts of a finished phase; and `dispose` keeps
-a closure's deposit of each deferred observation's disposition — so a client
-reaches a run's data through the interface alone.
+`sweep` removes the run's artifacts of a finished phase; `dispose` keeps
+a closure's deposit of each deferred observation's disposition; and `closed`
+tells a fact of the roadmaps, their closed phases and the lines these take —
+so a client reaches a run's data through the interface alone.
 
 The behaviour is docs/shared-services/run-data.md; the values — the commands'
 arguments, the JSON's fields, the positions and the refusals — are
@@ -44,7 +45,7 @@ from .dispositions import merge_items, read_record, record_path
 from .errors import RunDataRefusal
 from .exchange import remove_task
 from .iteration_ref import remove_iteration_refs
-from .layout import _artifact_subdir, _roadmap_relpath
+from .layout import _artifact_subdir, _roadmap_names, _roadmap_relpath
 from .observations import collect_entries
 from .places import place_key
 from .ports import TASK, Repository
@@ -58,7 +59,7 @@ from .protocol import (
     select_task_group,
 )
 from .repositories import find_run_tree
-from .roadmap import Task, find_task, parse_roadmap
+from .roadmap import Task, closed_phases, find_task, parse_roadmap
 from .run_record import RunRecord
 
 RUN_DATA_VERSION = 4
@@ -271,13 +272,17 @@ def show(project_dir: Path, *, roadmap: str, task: str | None = None, phase: str
     _print_object(shown)
 
 
+def object_text(shown: dict) -> str:
+    """One JSON object as its whole text, its keys in the order it was built
+    with and its final newline: what a command prints and what a file holding
+    the object holds."""
+    return json.dumps(shown, ensure_ascii=False, indent=2) + "\n"
+
+
 def _print_object(shown: dict) -> None:
-    """Print one JSON object whole, UTF-8 through the standard output, its
-    keys in the order it was built with: the object is built before any of
-    it is written."""
-    payload = json.dumps(shown, ensure_ascii=False, indent=2)
-    sys.stdout.buffer.write(payload.encode("utf-8"))
-    sys.stdout.buffer.write(b"\n")
+    """Print one JSON object whole, UTF-8 through the standard output: the
+    object is built before any of it is written."""
+    sys.stdout.buffer.write(object_text(shown).encode("utf-8"))
 
 
 def positions_of(project_dir: Path, relpath: str, roadmap: str, task: Task, group: TaskGroup | None) -> list[str]:
@@ -432,25 +437,33 @@ def sweep(project_dir: Path, *, roadmap: str, phase: str | None = None) -> None:
     if not_done:
         addresses = ", ".join(entry.address for entry in not_done)
         raise RunDataRefusal(f"Phase {number} holds a task that is not done: {addresses}")
-    plans_dir = artifact_dir(project_dir, PLANS_DIRNAME, _artifact_subdir(relpath))
-    to_sweep: list[Path] = []
-    for task in under_phase:
-        groups = plan_groups(plans_dir, task.slug)
-        for plan_path in sorted(groups.values(), key=lambda path: int(path.stem.split("-", 1)[0])):
-            # Every group's record is read before the first group is removed,
-            # so a record the run cannot read halts the sweep with the
-            # phase's tree standing as it stood; a group whose record is not
-            # `done` is an attempt in flight, or one left unfinished, and
-            # stays whole.
-            if not record_finished(_read_sessions(plan_path)):
-                continue
-            to_sweep.append(plan_path)
+    to_sweep = finished_groups(project_dir, relpath, under_phase)
     # The tree is found once for the whole phase: every group's removal
     # takes the same repositories the run's own iteration commits went to.
     tree = find_run_tree(project_dir)
     for plan_path in to_sweep:
-        _sweep_group(project_dir, relpath, plan_path, tree)
+        remove_group(project_dir, relpath, plan_path, tree)
     _print_object({"version": RUN_DATA_VERSION, "phase": number})
+
+
+def finished_groups(project_dir: Path, relpath: str, tasks: list[Task]) -> list[Path]:
+    """The plans of the finished groups of `tasks` in the roadmap's artifact
+    segment, task by task, each task's by their numbers. A record the run
+    cannot read halts before any group is returned."""
+    plans_dir = artifact_dir(project_dir, PLANS_DIRNAME, _artifact_subdir(relpath))
+    finished: list[Path] = []
+    for task in tasks:
+        groups = plan_groups(plans_dir, task.slug)
+        for plan_path in sorted(groups.values(), key=lambda path: int(path.stem.split("-", 1)[0])):
+            # Every group's record is read before the first group is removed,
+            # so a record the run cannot read halts the removal with the
+            # tree standing as it stood; a group whose record is not `done`
+            # is an attempt in flight, or one left unfinished, and stays
+            # whole.
+            if not record_finished(_read_sessions(plan_path)):
+                continue
+            finished.append(plan_path)
+    return finished
 
 
 def dispose(project_dir: Path) -> None:
@@ -504,6 +517,34 @@ def dispose(project_dir: Path) -> None:
         seq, _, slug = group[1].partition("-")
         merge_items(record_path(project_dir, group[0], seq, slug), to_write)
     _print_object({"version": RUN_DATA_VERSION, "disposed": entries})
+
+
+def closed(project_dir: Path) -> None:
+    """The `closed` command: print the object `closed_object` builds.
+
+    The answer is whole or none: every roadmap is read before anything is
+    written, and a filesystem or decoding error goes up with nothing printed.
+    """
+    _print_object(closed_object(project_dir))
+
+
+def closed_object(project_dir: Path) -> dict:
+    """The closed phases of every roadmap of the project, in the order of the
+    roadmaps' names, each roadmap with the lines its closed phases take
+    together.
+
+    The object is whole or none: a filesystem or decoding error in any
+    roadmap goes up and nothing is returned.
+    """
+    roadmaps: list[dict] = []
+    for name in _roadmap_names(project_dir):
+        phases = closed_phases(project_dir / ".ai-factory" / _roadmap_relpath(name))
+        roadmaps.append({
+            "roadmap": name,
+            "lines": sum(phase.lines for phase in phases),
+            "phases": [{"phase": phase.number, "title": phase.title} for phase in phases],
+        })
+    return {"version": RUN_DATA_VERSION, "roadmaps": roadmaps}
 
 
 def _read_deposit() -> dict:
@@ -737,15 +778,16 @@ def trim_rounds(
                 path.unlink(missing_ok=True)
 
 
-def _sweep_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[Repository, ...]) -> None:
-    """Remove one finished group's run: the rounds of every step of the table
-    of a task's steps, reviews and test runs alike whatever the roadmap's name,
-    and the disposition record, then the task's exchange files and its
-    iteration refs — in each repository of `tree`, the run's own tree — whose
-    failures only warn, as they do where a task lands — and the sidecar last,
-    so the group stops existing only once every other step has stated its end
-    state and a sweep repeated after a crash finishes what the crash left. A
-    file that does not exist is not an error."""
+def remove_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[Repository, ...]) -> None:
+    """Remove one finished group's run, for `sweep` and for the prune of the
+    memory: the rounds of every step of the table of a task's steps, reviews
+    and test runs alike whatever the roadmap's name, and the disposition
+    record, then the task's exchange files and its iteration refs — in each
+    repository of `tree`, the run's own tree — whose failures only warn, as
+    they do where a task lands — and the sidecar last, so the group stops
+    existing only once every other step has stated its end state and a removal
+    repeated after a crash finishes what the crash left. A file that does not
+    exist is not an error."""
     segment = _artifact_subdir(relpath)
     seq, slug = plan_path.stem.split("-", 1)
     listings: list[tuple[str, str]] = [

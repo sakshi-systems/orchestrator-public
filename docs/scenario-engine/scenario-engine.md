@@ -8,7 +8,7 @@ The scenario engine runs a scenario: a declared file of steps. It knows how to r
 
 A scenario is behaviour written down as data: who is called, in what order, how many times and on what outcome. The run is the process that executes it. A scenario does not judge. Where a step needs a judgment, it calls someone who judges, and that one brings their own skill.
 
-The orchestrator ships its scenarios, `implement`, `test`, `decompose`, `atom` and `ticket`. A project can run its own: a file of the same name in the project's `.ai-factory/scenarios/` runs in place of the shipped one, and a file of a new name is a new scenario. Either way the engine is the same.
+The orchestrator ships its scenarios, `implement`, `test`, `decompose`, `atom`, `ticket`, `retrospective` and `prune`. A project can run its own: a file of the same name in the project's `.ai-factory/scenarios/` runs in place of the shipped one, and a file of a new name is a new scenario. Either way the engine is the same.
 
 A scenario names roles, never people or runtimes. Who plays each role is the scenario engine's setting (see [Settings](#settings)), so one scenario serves every team.
 
@@ -63,7 +63,8 @@ A command is an act the orchestrator ships, which a step calls by its name from 
 - marking a task done;
 - committing and pushing;
 - handing the tree's state to the participants by a git ref;
-- running a test command.
+- running a test command;
+- saying what is closed in the project's memory, measuring its code and docs, and pruning it.
 
 A command's outcome is a token it prints, and it may print named values beside it ([How data passes](#how-data-passes)). It leaves an account of what it did as its deposit.
 

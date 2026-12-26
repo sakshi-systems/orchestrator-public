@@ -20,7 +20,7 @@ from typing import NamedTuple, TypeVar
 
 from foundation.outside_call import OutsideResult
 
-from .failures import FailureCount, say, tell, words_of
+from .failures import FailureCount, say, tell, with_written, words_of
 from .sakshi_settings import PARENT_SESSION_NAMES
 from .ticket_mentions import Mention, TicketTexts, standing_mentions, texts_of
 from .ticket_state import (
@@ -177,12 +177,6 @@ def _word_of(result: OutsideResult) -> StartWord:
         if output == f"{word}\n".encode("ascii"):
             return word
     raise ValueError("the answer is no word on a start")
-
-
-def _with_written(words: str, written: bytes) -> str:
-    """``words``, and after them what a command wrote, where it wrote any."""
-    more = written.decode("utf-8", "replace").strip()
-    return f"{words}: {more}" if more else words
 
 
 class _Wrong(NamedTuple):
@@ -385,7 +379,7 @@ class TicketLook:
         try:
             return answer(result)
         except ValueError as error:
-            raise _CallFailed(_with_written(
+            raise _CallFailed(with_written(
                 f"{name}: {words_of(error)}", result.errors)) from error
 
     async def _start(self, record: ProjectRecord) -> _Wrong | None:
@@ -408,12 +402,12 @@ class TicketLook:
             # Not said: it can come every minute for as long as a run lives.
             return None
         if started.status != 0:
-            return _Wrong(_with_written(
+            return _Wrong(with_written(
                 f"orchestrator-launch ended with status {started.status}",
                 started.errors), record.ticket)
         line = (f"Ticket started: {self._checkout} #{record.ticket}, "
                 f"start {record.start}")
-        say(_with_written(_with_written(line, started.output), started.errors))
+        say(with_written(with_written(line, started.output), started.errors))
         return None
 
     async def _react(self, number: int,

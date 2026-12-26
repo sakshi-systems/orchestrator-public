@@ -75,6 +75,26 @@ class SurfaceRefusal(Exception):
     """
 
 
+class MeasureRefusal(Exception):
+    """Raised when a measure between two refs refuses what it was asked for: a
+    ref git does not resolve, a path git refuses or that neither ref holds, a
+    file's name in a commit that leads out of the directory it is laid into, or
+    a tool that is missing or answers in an unknown form.
+
+    A deliberate sibling of the halt, never a HaltError subclass: a halt ends
+    a run, a refusal answers a command. Its message is exactly one line; it is
+    printed on standard error with exit status 1, and nothing goes to standard
+    output. The behaviour is docs/shared-services/measures.md; the values are
+    in docs/shared-services/reference/measures.md.
+    """
+
+
+def measure_refusal(opening: str, said: str) -> MeasureRefusal:
+    """The refusal in one line, also where a ref or a name it tells holds a line
+    break."""
+    return MeasureRefusal(" ".join(f"{opening}: {said}".splitlines()))
+
+
 class TreeHeldRefusal(Exception):
     """Raised when a `run` finds a tree it commits into held by another run.
 

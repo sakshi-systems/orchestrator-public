@@ -12,6 +12,7 @@ from foundation.locator import (
     identity_of_folder,
     read_address,
     session_name,
+    snapshot_number,
 )
 
 OWNER = "max"
@@ -150,3 +151,15 @@ def test_a_session_is_named_after_its_repository_and_folder():
     identity = HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder="01")
 
     assert session_name(identity) == "orchestrator-01"
+
+
+@pytest.mark.parametrize(("name", "number"), [
+    ("9-old.md", 9),
+    ("010-later.md", 10),
+    ("0-first.md", 0),
+    ("buffer.md", None),
+    ("12.md", None),
+    ("12-notes.txt", None),
+])
+def test_a_snapshot_is_told_by_its_name_and_gives_its_number(name, number):
+    assert snapshot_number(name) == number

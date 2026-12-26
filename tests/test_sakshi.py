@@ -10,7 +10,10 @@ refused start ends with 0 and is reported. `setup` refuses another system
 and root, and hands the machine in to the acts, which no test here calls.
 The root looks at the tickets of each project its settings list and at none
 where they list none, the stop cuts a look under way before the doors close,
-and a look that ends by an error leaves Sakshi running. With a GitHub App
+and a look that ends by an error leaves Sakshi running. He looks at the memory
+of each repository his settings list for it, without waiting for the App's
+first asking, tells the person of one whose list holds no head, and the stop
+cuts such a look before the doors close. With a GitHub App
 named the root lays its token in `gh`'s sign-in, also with no project listed,
 its looks wait for the first asking and go on after one that failed, and the
 stop ends a request under way before the runtime is closed. With none named
@@ -55,6 +58,7 @@ from sakshi.heads_door import (
     serve_heads,
 )
 from sakshi.machine_setup import run_command
+from sakshi.memory_word import Said, read_said
 from sakshi.review_door import ask
 from sakshi.review_intake import ReviewIntake
 from sakshi.reviews import ReviewRequest
@@ -1177,15 +1181,25 @@ def test_with_no_project_listed_no_outside_call_is_made(
     assert calls == []
 
 
+def _listed_tickets() -> dict:
+    """The settings' key under which a project's tickets are looked at."""
+    return {"tickets": _ticket_projects()[1]}
+
+
+def _listed_memory() -> dict:
+    """The settings' key under which a repository's memory is looked at."""
+    return {"retrospectives": [str(_short("memory"))]}
+
+
+@pytest.mark.parametrize("listed", [_listed_tickets, _listed_memory])
 def test_the_stop_cuts_a_look_before_the_doors_close(
-        git_stand, monkeypatch) -> None:
+        git_stand, monkeypatch, listed) -> None:
     order: list[str] = []
     state = _stop_fixture(git_stand)
-    _checkout, tickets = _ticket_projects()
     settings_path = state / "sakshi.json"
     payload = json.loads(settings_path.read_text(encoding="utf-8"))
     settings_path.write_text(
-        json.dumps({**payload, "tickets": tickets}), encoding="utf-8")
+        json.dumps({**payload, **listed()}), encoding="utf-8")
 
     class RecordingIntake(ReviewIntake):
         def stop(self) -> None:
@@ -1334,6 +1348,50 @@ def test_the_looks_wait_for_the_first_asking_and_go_on_after_it_failed(
 
     asyncio.run(scenario())
     assert not (folder / "hosts.yml").exists()
+
+
+def test_the_memory_is_looked_at_while_the_first_asking_has_not_ended(
+        tmp_path, monkeypatch, sent) -> None:
+    state = _short("state")
+    grown = _short("grown")
+    small = _short("small")
+    (state / "sakshi.json").write_text(json.dumps({
+        **ALERTING, "github_app": _GITHUB_APP,
+        "retrospectives": [str(grown), str(small)]}), encoding="utf-8")
+    _sign_in_folder(tmp_path, monkeypatch)
+    parent_name = PARENT_SESSION_NAMES[0]
+    monkeypatch.setenv(parent_name, "of the parent")
+    calls: list[tuple[list[str], Path, dict]] = []
+    lines = {grown: 200, small: 0}
+
+    class HangingApp(_StandInApp):
+        async def installation(self):
+            await asyncio.sleep(30)
+
+    async def call(argv, *, cwd, environment, bound):
+        calls.append((list(argv), cwd, dict(environment)))
+        return OutsideResult(0, json.dumps({"roadmaps": [
+            {"roadmap": "ROADMAP", "lines": lines[cwd]}]}).encode(), b"")
+
+    monkeypatch.setattr(github_app_module, "GitHubApp", HangingApp)
+    monkeypatch.setattr(sakshi_module, "call_outside", call)
+    alert = f"Time for a retrospective: {grown}\n"
+
+    async def scenario() -> None:
+        staying = asyncio.ensure_future(_stay(state))
+        async with asyncio.timeout(TIMEOUT):
+            while len(calls) < 2 or not any(alert in text for text in sent):
+                await asyncio.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+    assert sorted((argv, cwd) for argv, cwd, _environment in calls) == sorted(
+        (["orchestrator", "closed", "--project-dir", str(repository)],
+         repository) for repository in (grown, small))
+    for _argv, _cwd, environment in calls:
+        assert parent_name not in environment
+    assert read_said(state / "retrospectives", grown) is Said.TOLD
 
 
 def test_the_token_is_laid_where_no_project_is_listed(

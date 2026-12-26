@@ -1,10 +1,10 @@
 """A held head's life: no load beside a living agent, the queue of its acts,
 the wait before a load, ``release`` and ``stop``, a wish laid over the entry,
-a change's bound, the entry's writes, the owed start, what a load says, a
-compaction, the start after a compaction Sakshi did not send, the fill a look
-gives and the notice's turn, a failed close, a prompt of blocks and its
-sender's cancel, and the record of what the session said with the readers of
-it."""
+a change's bound, the entry's writes, the time of a touch, the owed start, what
+a load says, a compaction, the start after a compaction Sakshi did not send,
+the fill a look gives and the notice's turn, a failed close, a prompt of blocks
+and its sender's cancel, and the record of what the session said with the
+readers of it."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from sakshi.agent_session import (
     AgentFailure,
     CompactionCompleted,
     ContextFill,
+    HeadSaid,
     HoldReason,
     TurnEnd,
     TurnFailed,
@@ -290,7 +291,7 @@ def test_a_new_session_waits_for_nothing(tmp_path):
 def test_heads_loaded_together_wait_side_by_side(tmp_path):
     async def main():
         other = HeldEntry(OTHER_FOLDER, "claude", "session-2", "opus", "high",
-                          False, PUT, None)
+                          False, PUT, None, WALL)
         stand = Stand(tmp_path, ENTRY, other)
         heads = [stand.head(FOLDER), stand.head(OTHER_FOLDER)]
         loads = [asyncio.create_task(head.load()) for head in heads]
@@ -566,7 +567,8 @@ def test_queued_wishes_are_each_laid_over_what_the_one_before_left(tmp_path):
         last = stand.opener.openings[-1]
         assert (last.session_id, last.model) == ("new-1", "sonnet")
         assert stand.entry == HeldEntry(
-            FOLDER, "claude", "new-1", "sonnet", "high", False, WALL, None)
+            FOLDER, "claude", "new-1", "sonnet", "high", False, WALL, None,
+            WALL)
         assert stand.opener.violations == []
 
     asyncio.run(main())
@@ -705,7 +707,8 @@ def test_the_entry_is_written_once_after_the_opening(tmp_path):
         assert await soon(opened) == "new-1"
         assert stand.entries.writes == 1
         assert stand.entry == HeldEntry(
-            FOLDER, "claude", "new-1", "opus", "high", True, WALL, None)
+            FOLDER, "claude", "new-1", "opus", "high", True, WALL, None,
+            WALL)
         stand.opener.sessions[0].release_turn()
         await soon(load)
 
@@ -735,31 +738,71 @@ def test_a_newly_listed_head_takes_its_since_at_the_write(tmp_path):
 ])
 def test_another_session_begins_since_and_share_anew(tmp_path, wish):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6))
+        stand = Stand(tmp_path, replace(ENTRY, share=0.6, touched=None))
         head = stand.head()
         load = asyncio.create_task(head.load(wish))
         await stand.clock.advance(LOAD_WAIT)
         await soon(load)
         assert stand.entry.since == WALL
         assert stand.entry.share is None
+        assert stand.entry.touched == stand.entry.since
 
     asyncio.run(main())
 
 
+@pytest.mark.parametrize("touched", [WALL - 60.0, None])
 @pytest.mark.parametrize("wish, model, effort", [
     (SONNET, "sonnet", "high"),
     (HeldWish(None, None, "medium", None, False), "opus", "medium"),
 ])
 def test_a_changed_model_or_effort_keeps_since_and_share(
-        tmp_path, wish, model, effort):
+        tmp_path, wish, model, effort, touched):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6))
+        stand = Stand(tmp_path, replace(ENTRY, share=0.6, touched=touched))
         head = stand.head()
         load = asyncio.create_task(head.load(wish))
         await stand.clock.advance(LOAD_WAIT)
         await soon(load)
         assert (stand.entry.model, stand.entry.effort) == (model, effort)
         assert (stand.entry.since, stand.entry.share) == (PUT, 0.6)
+        assert stand.entry.touched == touched
+
+    asyncio.run(main())
+
+
+class TouchReader:
+    """A listener that keeps, with each word, the entry's ``touched`` as it
+    stands when the word is told."""
+
+    def __init__(self, stand: Stand) -> None:
+        self.stand = stand
+        self.heard: list[tuple[str, float | None]] = []
+
+    def said(self, text: str) -> None:
+        self.heard.append((text, self.stand.entry.touched))
+
+    def filled(self, fill: ContextFill) -> None:
+        pass
+
+
+@pytest.mark.parametrize("listened", [True, False],
+                         ids=["a-listener", "no-listener"])
+def test_a_turns_end_is_written_as_the_last_touch(tmp_path, listened):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        listener = TouchReader(stand)
+        if listened:
+            head.listen(listener)
+        session = await stand.loaded(head)
+        stand.wall.now = WALL + 60.0
+
+        session.tell(HeadSaid("done"))
+
+        assert (stand.entry.since, stand.entry.touched) == (PUT, WALL + 60.0)
+        assert listener.heard == (
+            [("done", WALL + 60.0)] if listened else [])
+        await soon(head.stop())
 
     asyncio.run(main())
 

@@ -40,6 +40,7 @@ from .protocol import (
     _write_sessions,
     select_task_group,
 )
+from .prune import prune_memory
 from .repositories import (
     commit_task,
     find_run_tree,
@@ -48,6 +49,7 @@ from .repositories import (
     require_matching_bases,
     task_bases,
 )
+from .retrospective import measure_retrospective, start_retrospective
 from .roadmap import parse_roadmap, phases_before_breakpoint
 from .run_data import phase_tasks
 from .task_rounds import call_task, keep_round, require_scenario_engine, task_group
@@ -68,6 +70,11 @@ RUN_TEST_COMMAND = "run-test-command"
 # The outcomes of `run-test-command` are `TEST_PASS` and `TEST_FAIL`.
 TEST_FAIL = "TEST_FAIL"
 MEMORY_MESSAGE = "The project's memory"
+PRUNED = "pruned"
+# The name `start-retrospective` prints its path under, and `measure`'s outcome.
+RETRO = "retro"
+MEASURE = "measure"
+MEASURED = "measured"
 
 
 class CommandCall(NamedTuple):
@@ -254,6 +261,39 @@ def _run_test_command(call: CommandCall) -> CommandResult:
     return CommandResult(TEST_PASS if run.passed else TEST_FAIL, run.output)
 
 
+def _prune(call: CommandCall) -> CommandResult:
+    """Prune the project's memory: every closed phase of every roadmap leaves
+    it, with the rescue reports of phases that are gone, the chronicle's entries
+    and every head's snapshots but the latest; the features table takes the
+    commits that closed the phases and the memory is committed. The account
+    names each phase removed."""
+    phases = prune_memory(call.project_dir)
+    if not phases:
+        return CommandResult(PRUNED, "No phase was removed.")
+    return CommandResult(PRUNED, f"The phases removed: {', '.join(phases)}")
+
+
+def _start_retrospective(call: CommandCall) -> CommandResult:
+    """List what a retrospective reads and print the path every file of this one
+    begins with, up to its number."""
+    started = start_retrospective(call.project_dir)
+    return CommandResult(STARTED, started.account, {RETRO: started.retro})
+
+
+def _measure(call: CommandCall) -> CommandResult:
+    """Lay both measures of the project under the call's `retro`, from the last
+    prune to today. The account names the two commits and the files laid."""
+    retro = call.named.get(RETRO, "")
+    if not retro:
+        raise HaltError(f"A step needs the value a retrospective's start prints\n{MEASURE}")
+    measures = measure_retrospective(call.project_dir, retro)
+    account = "\n".join([
+        f"Measured from {measures.from_commit} to {measures.to_commit}.",
+        *(str(path) for path in measures.files),
+    ])
+    return CommandResult(MEASURED, account)
+
+
 COMMANDS: Mapping[str, Command] = {
     "commit": Command(run=_commit, outcomes=frozenset({COMMITTED})),
     "next-task": Command(
@@ -264,6 +304,9 @@ COMMANDS: Mapping[str, Command] = {
     SHARE_STATE: Command(run=_share_state, outcomes=frozenset({SHARED}), reads_roadmap=True),
     LAND: Command(run=_land, outcomes=frozenset({LANDED, PHASE_DONE}), prints=(PHASE,), reads_roadmap=True),
     RUN_TEST_COMMAND: Command(run=_run_test_command, outcomes=frozenset({TEST_PASS, TEST_FAIL}), reads_roadmap=True),
+    "prune": Command(run=_prune, outcomes=frozenset({PRUNED})),
+    "start-retrospective": Command(run=_start_retrospective, outcomes=frozenset({STARTED}), prints=(RETRO,)),
+    MEASURE: Command(run=_measure, outcomes=frozenset({MEASURED})),
 }
 
 

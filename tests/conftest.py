@@ -1,6 +1,8 @@
 import fcntl
+import json
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -162,6 +164,41 @@ def git_in(cwd: Path, *arguments: str, input: str | None = None) -> str:
     if result.returncode != 0:
         raise AssertionError(f"git {arguments[:2]}: {result.stderr}")
     return result.stdout
+
+
+EMPTY_COPIES_REPORT = json.dumps({"duplicates": [], "statistics": {"total": {"duplicatedLines": 0}}})
+
+
+def jscpd_stand_in(folder: Path, report: str | None, *, status: int = 0,
+                   stderr: str = "") -> Path:
+    """Make `folder` and write into it an executable named `jscpd` that records
+    its call, under `files` the relative paths of every file of the directory
+    it is given last, leaves `report` where one is given, and ends with `status`.
+    Returns the path of the record; the caller sets `folder` first on the
+    `PATH`."""
+    folder.mkdir()
+    record = folder / "call.json"
+    script = folder / "jscpd"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps({{\n"
+        "    'arguments': sys.argv[1:], 'directory': os.getcwd(), 'listing': os.listdir(),\n"
+        "    'files': sorted(path.relative_to(sys.argv[-1]).as_posix()\n"
+        "                    for path in Path(sys.argv[-1]).rglob('*') if path.is_file())}))\n"
+        "print('a line the real tool prints despite --silent')\n"
+        f"report = {report!r}\n"
+        "if report is not None:\n"
+        "    output = Path(sys.argv[sys.argv.index('--output') + 1])\n"
+        "    (output / 'jscpd-report.json').write_text(report, encoding='utf-8')\n"
+        f"sys.stderr.write({stderr!r})\n"
+        f"sys.exit({status!r})\n",
+        encoding="utf-8")
+    script.chmod(0o755)
+    return record
 
 
 @contextmanager
