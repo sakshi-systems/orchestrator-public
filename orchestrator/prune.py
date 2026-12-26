@@ -101,6 +101,9 @@ def _plan(project_dir: Path) -> _PrunePlan:
     head = _ask_git(["rev-parse", "--short", "HEAD"], factory).strip()
     listing = _ask_git(["ls-tree", "-r", "-z", "--name-only", head], factory)
     held = set(os.fsdecode(as_bytes(listing)).split("\0")) - {""}
+    differing = _ask_git(["diff", "--name-only", "-z", "--relative", "--no-renames", head, "--", "."], factory)
+    # Written on since the commit: what was added there no commit holds.
+    changed = {factory / name for name in os.fsdecode(as_bytes(differing)).split("\0") if name}
 
     roadmaps: list[tuple[Path, str]] = []
     texts: list[str] = []
@@ -125,11 +128,11 @@ def _plan(project_dir: Path) -> _PrunePlan:
         for phase in closed_phases(path):
             closed[f"{name}/{phase.number}"] = (relpath, tasks[phase.number])
 
-    files = (
+    files = tuple(path for path in (
         *_files_that_go(factory, held, gone, texts, paths),
         *_reports_that_go(factory, held, texts),
         *_snapshots_that_go(factory, held),
-    )
+    ) if path not in changed)
     chronicles = _chronicles_without_entries(factory, held, head)
     groups: list[tuple[str, Path]] = []
     for address in phases:

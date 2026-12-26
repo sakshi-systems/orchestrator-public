@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from collections.abc import Callable, Sequence
 from enum import StrEnum
 from pathlib import Path
@@ -99,7 +100,7 @@ def text_of(repository: Path, roadmaps: Sequence[RoadmapLines],
         "Agree on the moment with every head that works the phases, those I "
         "do not hold too: now, or after a phase or a moment you name. The "
         "builder begins that talk. One of you then starts it:",
-        f"orchestrator-launch run retrospective {repository}",
+        f"orchestrator-launch run retrospective {shlex.quote(str(repository))}",
         _LAST_LINES[word],
     ])
 

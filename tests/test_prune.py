@@ -392,6 +392,31 @@ def test_a_prune_that_takes_only_old_snapshots_gets_its_entry(tmp_path):
     )
 
 
+def test_a_file_written_on_since_the_commit_stays(tmp_path):
+    project = _project(tmp_path, {
+        "ROADMAP.md": (
+            "### Phase 1 — First\n\nPhase note: [One](.ai-factory/specs/01-one.md)\n\n"
+            "- [x] **1.1 — Alpha** — done. Spec: `.ai-factory/specs/02-two.md`.\n"
+        ),
+        "specs/01-one.md": "One.\n",
+        "specs/02-two.md": "Two.\n",
+        "architects/amy/01/01-first.md": "The first.\n",
+        "architects/amy/01/02-second.md": "The second.\n",
+        "architects/amy/01/03-third.md": "The third.\n",
+    })
+    factory = project / ".ai-factory"
+    (factory / "specs" / "01-one.md").write_text("One, and more.\n")
+    (factory / "architects" / "amy" / "01" / "01-first.md").write_text("The first, and more.\n")
+
+    prune_memory(project)
+
+    assert (factory / "specs" / "01-one.md").read_text() == "One, and more.\n"
+    assert not (factory / "specs" / "02-two.md").exists()
+    snapshots = factory / "architects" / "amy" / "01"
+    assert sorted(path.name for path in snapshots.iterdir()) == ["01-first.md", "03-third.md"]
+    assert "Phase 1" not in (factory / "ROADMAP.md").read_text()
+
+
 class _Cut(Exception):
     pass
 

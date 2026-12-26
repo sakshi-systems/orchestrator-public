@@ -137,6 +137,11 @@ def test_a_head_alone_is_told_with_its_line_and_no_roadmaps():
         "I say this once more when as much again has piled up.")
 
 
+def test_the_line_that_starts_it_holds_a_path_with_a_space():
+    text = text_of(Path("/work/my repo"), [], [HeadSnapshots("amy", "01", 15)], Said.TOLD)
+    assert "\norchestrator-launch run retrospective '/work/my repo'\n" in text
+
+
 # ---------------------------------------------------------------------------
 # The record
 # ---------------------------------------------------------------------------
