@@ -6,7 +6,7 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 
 ## What he needs
 
-- macOS, for `sakshi setup`
+- macOS, or Linux with systemd
 - Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and git
 - Node 22 or newer, with npm
 - Claude Code, installed and logged in for the same user
@@ -30,7 +30,7 @@ uv tool install "git+https://github.com/sakshi-systems/orchestrator-public@saksh
 
 ## Set-up
 
-Open a new terminal and call this once, as yourself and without `sudo`, which it refuses:
+For a Mac user who never logs in, start with [the dedicated call below](#a-user-who-never-logs-in). Otherwise open a new terminal and call this once as yourself. A call through `sudo` is refused.
 
 ```bash
 sakshi setup
@@ -41,11 +41,25 @@ It lays these things, in this order, and says of each whether it `stood`, was `l
 1. **The adapters,** at the versions this release names: `claude-agent-acp`, through which he starts Claude, in `~/.local/state/sakshi/adapter/`, and where `codex` is on your `PATH`, `codex-acp`, through which he starts Codex, in `~/.local/state/sakshi/codex-adapter/`. npm installs them, each with a harness of its own of some 400 MB, and the first install can take some minutes. If you install Codex later, call the set-up again.
 2. **The heads' Hermes profile,** `sakshi-heads`, where `hermes` is on your `PATH`: a copy of your own profile with Hermes's own compaction and memory switched off in it, since Sakshi compacts a head himself, after its snapshot. Your own profile stays as it is. A key, a model or a skill you add to yours later, the family's skills among them, you add to this one too, by `hermes -p sakshi-heads`. After any change in it call `sakshi setup` again: Hermes's own `hermes setup` can switch the compaction back on. If you install Hermes later, call the set-up again.
 3. **The head's line,** one `SessionStart` hook in `~/.claude/settings.json`. It tells a Claude head its folder and its roles, and says nothing in any other session. A Codex head hears them without a line in your settings: nothing is written into `~/.codex`. A Hermes head hears them from Sakshi. Your other settings in that file stay as they are, and a file that cannot be read as settings is refused and left.
-4. **The service,** `~/Library/LaunchAgents/sakshi-systems.sakshi.plist`, which starts him when you log in and again after a fault.
+4. **The service,** which starts him when you log in and again after a fault: `~/Library/LaunchAgents/sakshi-systems.sakshi.plist` on macOS, `~/.config/systemd/user/sakshi.service` on Linux. For a user who never logs in see [below](#a-user-who-never-logs-in).
 
-Where no Sakshi runs, the set-up starts him. Node and npm are never installed for you: where one is missing, the set-up names it and lays nothing.
+Where no Sakshi runs, the set-up starts him or prints the administrator's commands for a daemon, described below. Where Node or npm is missing, the set-up names it and lays nothing. They are never installed for you.
 
-**The `PATH` of your heads is the `PATH` of that terminal.** The set-up writes the `PATH` of the shell that calls it into the service, and that is what the commands of every head find: `sakshi`, `node`, `claude`, `git`, `uv`, `gh`. So call it again when your `PATH` has changed, and then call `sakshi setup --restart`. Nothing else of the shell is taken. Another variable the heads need, a proxy's address for one, stands under `env` in the Claude settings, `~/.claude/settings.json`.
+**The `PATH` of your heads is the `PATH` of that terminal.** The set-up writes the `PATH` of the shell that calls it into the service, and that is what the commands of every head find: `sakshi`, `node`, `claude`, `git`, `uv`, `gh`. So call it again when your `PATH` has changed, and then call `sakshi setup --restart`; a daemon's is changed as said below. Nothing else of the shell is taken. Another variable the heads need, a proxy's address for one, stands under `env` in the Claude settings, `~/.claude/settings.json`.
+
+### A user who never logs in
+
+A user of the machine that is there for Sakshi and his heads alone, on a server or beside you on a Mac, never logs in, and nothing of his starts by itself. As that user, call this on a Mac, and plain `sakshi setup` on Linux:
+
+```bash
+sakshi setup --without-login
+```
+
+On macOS it lays everything that is the user's and prints the commands that lay and start a system daemon. Read them and run them in a terminal as the machine's administrator.
+
+On Linux a user's service lives without a login only where the user is allowed to linger. Where he is not, the set-up lays the unit and ends with the command that allows it, `sudo loginctl enable-linger <user>`. Run it as the administrator, then call `sakshi setup` as that user again. If you are logged in as that user, the set-up starts Sakshi at once and gives the same command in a line, since without it he ends with your last logout.
+
+From then on he updates and restarts his Sakshi himself, by [the same three steps](#updating) as you, with no password. On macOS the password is asked for again, for example when Sakshi has refused a start and is to be started once the cause is mended, when the daemon job needs registration, when the daemon's `PATH` is to change, by `sakshi setup --without-login` again, and on [the way back](#the-way-back). Each owed call ends after printing the administrator's commands. Run them in a terminal.
 
 ## A first head
 
@@ -68,7 +82,7 @@ The folder is the head's memory, and the head founds it where it is not there. T
 
 **A session that lives already** is taken in with its history by adding `--session <id>`, where it is a session of that repository. The id of a Claude session is the name of its `.jsonl` file under `~/.claude/projects/`; Codex shows a session's id by `/status`, and a Hermes session has to lie in the profile `sakshi-heads`, whose sessions `hermes -p sakshi-heads sessions list` shows. First close a chat of that session that is open anywhere else, in Zed or in a terminal: two processes on one session would write one transcript. Close it and do not delete it, since that may delete the transcript.
 
-**Another runtime for a head you have** is another session: add `--runtime`, `--model` and `--effort`, and `--new`, or `--session <id>` for a session of that runtime. The head finds its memory in its folder.
+**Another runtime for a head you have** is another session: add `--runtime`, `--model` and `--effort`, and `--new`, or `--session <id>` for a session of that runtime. The new session cannot read the old conversation: it raises itself from the head's folder. So first have the head write its snapshot, and note the `session-id` in its `address.json`: with it as `--session`, and the old runtime, model and effort, the head is back in its old conversation.
 
 ## The window
 
@@ -116,9 +130,17 @@ He reads the file at his start, so call `sakshi setup --restart` after a change.
 
 An App needs no account made and invited. It belongs to the user of the machine Sakshi runs as: every head, run and clone of that user works on GitHub as the App. So give him a user of the machine that is there for him alone, and name no App where you work yourself.
 
-1. Make the App on GitHub, with the right to write contents, issues and pull requests, and workflows too where the work may touch them. It needs no webhook. Install it on the repositories he serves and on no more, since his heads can reach every one of them.
+1. Make the App on GitHub, with the right to write contents, issues and pull requests, and workflows too where the work may touch them. It needs no webhook. Install it on the repositories he serves and on no more, since his heads can reach every one of them. Where one of them belongs to another owner than the App, a project's memory for example, make the App public: GitHub installs a private one on its own account alone. A public App may be installed by anybody, which gives nobody a way into your repositories.
 2. Lay its private key into a file in that user's home, readable by that user alone.
-3. Call `gh auth setup-git --hostname github.com --force` once as that user. `gh` itself stays signed out: he signs it in, and leaves a sign-in he finds there alone.
+3. Have git ask him for its token, once, as that user:
+
+   ```bash
+   git config --global --replace-all credential.https://github.com.helper ""
+   git config --global --add credential.https://github.com.helper "!sakshi git-credential"
+   git config --global credential.https://github.com.useHttpPath true
+   ```
+
+   `gh` itself stays signed out: he signs it in, and leaves a sign-in he finds there alone.
 4. Name the App in `sakshi.json`, beside `tickets`, and start him anew:
 
    ```json
@@ -127,9 +149,9 @@ An App needs no account made and invited. It belongs to the user of the machine 
    }
    ```
 
-5. Clone the project over https once he runs, since a private repository opens only when he has signed the App in: `gh auth status` shows it. Until the clone is there he says in his log that he cannot look.
+5. Clone the project over https, and its memory too where it lies in a repository of its own: a private repository opens once the App is named. `gh auth status` shows that he has signed `gh` in. Until the clone is there he says in his log that he cannot look.
 
-`owner` is the organization or the account whose repositories the App is installed on; the projects of another owner get a user of their own. He asks GitHub for a new token every half hour. The mention is `@` and the App's name in its address on GitHub.
+`owner` is the organization or the account whose projects stand under `tickets`; those of another owner get a user of their own. git is not bound to it: it reaches the repositories of every owner the App is installed on, so a project's `.ai-factory` may lie with another. He asks GitHub for a new token for `gh` every half hour, and for one for git whenever git asks. The mention is `@` and the App's name in its address on GitHub.
 
 ## Retrospectives
 
@@ -165,7 +187,7 @@ Zed says so in the chat, by one of two lines:
 
 Once he runs again, Zed's "Retry" in that chat opens the head again with its whole history, a turn that was cut included.
 
-His log is `~/.local/state/sakshi/sakshi.log`. After a fault the service starts him again. A start he refuses, for an invalid settings file for one, is not tried again: the log says why, and `sakshi setup` starts him once the cause is mended.
+His log is `~/.local/state/sakshi/sakshi.log`. After a fault the service starts him again. A start he refuses, for an invalid settings file for one, is not tried again. The log says why. Once the cause is mended, call `sakshi setup`. For a Mac daemon, complete the [commands the set-up prints for the administrator](#a-user-who-never-logs-in).
 
 He can tell you by a Telegram bot. His settings file, `~/.local/state/sakshi/sakshi.json`, is optional and holds the bot:
 
@@ -186,11 +208,12 @@ sakshi setup --remove
 uv tool uninstall sakshi
 ```
 
-Keep this order, since the second command takes away the one that does the first. Type the first in a terminal: in a head he holds it is refused. It takes away the service, which ends him, then the head's line and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest: end him where he was started, and call it again.
+Keep this order, since the second command takes away the one that does the first. Type the first in a terminal. In a head he holds it is refused. It takes away the service, which ends him, then the head's line and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest. End him where he was started, and call it again. For a daemon it first prints the commands that need `sudo`. Run them in a terminal and call removal again. Complete removal before uninstalling Sakshi.
 
 What stays:
 
 - the list of the heads, the settings, the records and the log, in `~/.local/state/sakshi/`
+- on Linux the user's lingering, which `sudo loginctl disable-linger <user>` takes away
 - each head's folder, in its repository
 - the sessions, in `~/.claude/projects/`, `~/.codex/sessions/` and the Hermes profile `sakshi-heads`
 - the entry in Zed's settings, which is yours to take out

@@ -99,7 +99,7 @@ class TicketProject:
 @dataclass(frozen=True)
 class GitHubAppSettings:
     """The GitHub App Sakshi goes by: its id, the file of its private
-    key and the owner it is installed on."""
+    key and the owner in whose repositories ``gh`` works."""
 
     id: int
     key: Path

@@ -26,6 +26,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 from foundation.whole_file import write_whole
 
@@ -51,45 +52,54 @@ from .hermes_profile import (
     make,
     switch_off,
 )
-from .login_service import (
-    IN_PROGRESS,
-    NOT_THERE,
-    bootout,
-    bootstrap,
-    service_file,
-    service_text,
-)
 from .sakshi_settings import SETTINGS_NAME, load_sakshi_settings
+from .service import (
+    CommandRunnerProtocol,
+    KeeperAct,
+    ObservationFailure,
+    ServiceObservation,
+    ServiceProtocol,
+)
+
+RESTART_WAIT = 120
+RESTART_POLL_INTERVAL = 1
 
 
 @dataclass(frozen=True)
 class Machine:
-    """The machine as the set-up knows it: the person's home, the number of the
-    user, the environment of the call, Sakshi's state directory and his log.
+    """The machine as the set-up knows it: the person's home, the environment
+    of the call, Sakshi's state directory and his log.
 
     ``living`` says whether a Sakshi lives, ``runtimes`` are the names a listed
     head's runtime may have, ``run`` takes an argument list and gives the exit
-    status and the output, and ``sleep`` waits so many seconds."""
+    status and the output. ``monotonic`` and ``sleep`` measure and schedule waits."""
 
     home: Path
-    user: int
     environment: Mapping[str, str]
     state: Path
     log: Path
     living: Callable[[], bool]
     runtimes: Collection[str]
-    run: Callable[[Sequence[str]], tuple[int, str]]
+    run: CommandRunnerProtocol
+    service: ServiceProtocol
+    monotonic: Callable[[], float]
     sleep: Callable[[float], None]
 
 
-def run_command(argv: Sequence[str]) -> tuple[int, str]:
-    """Run a command to its end, however long it takes, and give its exit status
-    and its two outputs as one text. One that cannot be started gives 127, as a
-    shell has it, and the error's text."""
+def run_command(
+    argv: Sequence[str], *, timeout: float | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, str]:
+    """Give the command's status and combined output, with an optional timeout.
+
+    A command that cannot be started gives status 127 and the error's text.
+    A command that exceeds its timeout raises subprocess.TimeoutExpired.
+    """
     try:
         completed = subprocess.run(
             argv, check=False, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+            env=env)
     except OSError as error:
         return 127, str(error)
     # taken as bytes, so that no output can fail the decoding
@@ -112,17 +122,11 @@ def _failed(what: str, command: str, status: int, output: str) -> str:
     return f"{what}: {command} ended with {status}\n{output}".rstrip()
 
 
-def _unload(machine: Machine) -> tuple[int, str]:
-    """Unload the service and give the last status of `bootout` with its output.
-
-    It is asked again as long as it says that it did it or is at it, since
-    `launchctl` can answer before the job has ended, and a job that is still
-    ending cannot be loaded anew. A status that says neither is the last."""
-    while True:
-        status, output = machine.run(bootout(machine.user))
-        if status not in (0, IN_PROGRESS):
-            return status, output
-        machine.sleep(1)
+def _tell_keeper(act: KeeperAct) -> NoReturn:
+    print(f"Service: root's act is owed, {act.path}")
+    for command in act.commands:
+        print(command)
+    raise SystemExit(act.reason)
 
 
 def _refuse_in_a_head(machine: Machine) -> None:
@@ -141,41 +145,6 @@ def _ask_state(machine: Machine) -> None:
     would refuse his start refuses the act."""
     load_sakshi_settings(machine.state / SETTINGS_NAME)
     HeldList.read(machine.state / LIST_NAME, machine.runtimes)
-
-
-def _end_service(machine: Machine, file: Path) -> None:
-    """Unload the service, which ends the Sakshi it started, and fail where it
-    may still be loaded."""
-    if machine.living():
-        print("Ending the service, which can take a minute")
-    status, output = _unload(machine)
-    if status != NOT_THERE:
-        raise SystemExit(_failed(
-            f"Cannot unload the service {file}, which may still be loaded",
-            "launchctl", status, output))
-
-
-def _start_service(machine: Machine, file: Path) -> None:
-    """Load the service, which starts Sakshi, and say where his log is."""
-    status, output = machine.run(bootstrap(machine.user, file))
-    if status != 0:
-        raise SystemExit(_failed(
-            "Cannot load the service", "launchctl", status, output))
-    print(f"Sakshi is starting. His log is {machine.log}")
-
-
-def _lay(file: Path, text: str) -> str:
-    """Lay the service's file where it differs, and say what was done."""
-    with _told("read", file):
-        try:
-            standing = file.read_bytes()
-        except FileNotFoundError:
-            standing = None
-    if standing == text.encode("utf-8"):
-        return "stood"
-    with _told("write", file):
-        write_whole(file, text)
-    return "laid" if standing is None else "corrected"
 
 
 def _settings_file(home: Path) -> Path:
@@ -295,7 +264,8 @@ def set_up(machine: Machine) -> None:
     `PATH` or its folder is there already, and the profile where `hermes` is on
     that `PATH`.
 
-    Everything that is refused is asked before the first act."""
+    Common inputs are validated before the first act. The daemon checks its
+    service at the final service step."""
     # An empty text finds nothing; None would search the process's own PATH.
     path = machine.environment.get("PATH", "")
     found = shutil.which("sakshi", path=path)
@@ -318,7 +288,7 @@ def set_up(machine: Machine) -> None:
     # Made before the first act: a PATH that the file cannot carry ends the call
     # here, with nothing laid. Claude's commands alone go in front: a head's
     # shell is to find the person's own `codex`.
-    text = service_text(command, service_path(path, claude), machine.log)
+    definition = machine.service.prepare(command, service_path(path, claude))
 
     done = _lay_adapter(machine, CLAUDE, claude)
     print(f"{CLAUDE.name}: {done}, {claude}")
@@ -339,19 +309,21 @@ def set_up(machine: Machine) -> None:
     done = _lay_line(settings)
     print(f"Head's line: {done}, {settings}")
 
-    file = service_file(machine.home)
-    done = _lay(file, text)
-    print(f"Service: {done}, {file}")
+    done = machine.service.lay(definition)
+    if isinstance(done, KeeperAct):
+        _tell_keeper(done)
+    print(f"Service: {done}, {machine.service.path}")
 
-    if machine.living():
+    living = machine.living()
+    owed = machine.service.start(living=living)
+    if owed is not None:
+        _tell_keeper(owed)
+    if living:
         print("Sakshi is running and goes on as he is. To start him anew, "
               "call sakshi setup --restart in a terminal; it cuts a turn that "
               "does not end in time.")
     else:
-        # The result is not looked at: a service still loaded fails the
-        # bootstrap, which tells it.
-        _unload(machine)
-        _start_service(machine, file)
+        print(f"Sakshi is starting. His log is {machine.log}")
 
     entry = {"Sakshi": {"type": "custom", "command": command,
                         "args": ["window"], "env": {}}}
@@ -362,27 +334,70 @@ def set_up(machine: Machine) -> None:
           "--effort <effort>")
 
 
-def start_anew(machine: Machine) -> None:
-    """End the service, wait until it is gone and load it from the file that
-    stands. Where no Sakshi lives, the same steps start him.
+def _observe(
+    machine: Machine, *, timeout: float | None = None
+) -> ServiceObservation:
+    result = machine.service.observe(timeout=timeout)
+    if isinstance(result, ObservationFailure):
+        raise SystemExit(f"Cannot observe the service: {result.diagnostic}\n"
+                         f"Sakshi's log is {machine.log}")
+    return result
 
-    What this act refuses is asked before the service is touched, so that a
-    refusal leaves a living Sakshi as he is. Whether one still lives is asked
-    before the load: a start that finds the lock held is refused with status 0,
-    and nothing is tried after it."""
+
+def _restart_living(machine: Machine) -> bool:
+    try:
+        return machine.living()
+    except SystemExit as error:
+        raise SystemExit(f"{error}\nSakshi's log is {machine.log}") from None
+
+
+def _wait_for_restart(machine: Machine, prior_pid: int | None) -> None:
+    deadline = machine.monotonic() + RESTART_WAIT
+    remaining = deadline - machine.monotonic()
+    while remaining > 0:
+        sample = _observe(machine, timeout=remaining)
+        living = _restart_living(machine)
+        remaining = deadline - machine.monotonic()
+        if remaining <= 0:
+            break
+        if living and sample.pid is not None and sample.pid != prior_pid:
+            return
+        machine.sleep(min(RESTART_POLL_INTERVAL, remaining))
+        remaining = deadline - machine.monotonic()
+    raise SystemExit(f"Sakshi did not start anew within {RESTART_WAIT} seconds. "
+                     f"His log is {machine.log}")
+
+
+def start_anew(machine: Machine) -> None:
+    """Restart the service and wait for a new process with the singleton lock."""
     _refuse_in_a_head(machine)
-    file = service_file(machine.home)
+    file = machine.service.path
     if not os.path.isfile(file):
         raise SystemExit(f"There is no service at {file}; sakshi setup lays it")
     _ask_state(machine)
 
-    _end_service(machine, file)
-    if machine.living():
-        raise SystemExit("A Sakshi is still running although the service is "
-                         "gone, so none was started. If he was started by "
-                         "hand, end him where he was started; then call "
+    observation = _observe(machine)
+    living = _restart_living(machine)
+    if living and observation.pid is None:
+        raise SystemExit("A Sakshi is still running and was started by hand. "
+                         "End him where he was started, then call "
                          "sakshi setup --restart again")
-    _start_service(machine, file)
+    if living:
+        print("Ending the service, which can take a minute")
+
+    def require_free_lock() -> None:
+        if _restart_living(machine):
+            raise SystemExit("A Sakshi is still running although the service is "
+                             "gone, so none was started. If he was started by "
+                             "hand, end him where he was started, then call "
+                             "sakshi setup --restart again")
+
+    outcome = machine.service.restart(
+        observation.pid if living else None, require_free_lock)
+    if isinstance(outcome, KeeperAct):
+        _tell_keeper(outcome)
+    _wait_for_restart(machine, outcome.prior_pid)
+    print(f"Sakshi was started anew. His log is {machine.log}")
 
 
 def take_away(machine: Machine) -> None:
@@ -400,15 +415,12 @@ def take_away(machine: Machine) -> None:
     # Read for its refusals, before the service is touched.
     _changed(settings, without_line)
 
-    file = service_file(machine.home)
-    _end_service(machine, file)
-    done = "taken away"
-    with _told("remove", file):
-        try:
-            file.unlink()
-        except FileNotFoundError:
-            done = "not there"
-    print(f"Service: {done}, {file}")
+    if machine.living():
+        print("Ending the service, which can take a minute")
+    done = machine.service.remove()
+    if isinstance(done, KeeperAct):
+        _tell_keeper(done)
+    print(f"Service: {done}, {machine.service.path}")
 
     if machine.living():
         raise SystemExit("A Sakshi is still running which the service did not "
