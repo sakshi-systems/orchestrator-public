@@ -55,12 +55,12 @@ def test_notice_counts_all_roadmaps_and_resolves_snapshot_ties(tmp_path, state) 
     _roadmap(memory / "roadmaps" / "nested.md" / "ignored.md", 100)
 
     architects = memory / "architects"
-    _snapshots(architects / "bob" / "01", 15)
-    _snapshots(architects / "alice" / "2", 15)
-    _snapshots(architects / "alice" / "10", 15)
-    _snapshots(architects / "alice" / "notes", 30)
-    _snapshots(architects / "aaron" / "00", 14)
-    _snapshots(architects / "aaron" / "00" / "99-directory.md", 20)
+    _snapshots(architects / "bob" / "01", 30)
+    _snapshots(architects / "alice" / "2", 30)
+    _snapshots(architects / "alice" / "10", 30)
+    _snapshots(architects / "alice" / "notes", 60)
+    _snapshots(architects / "aaron" / "00", 29)
+    _snapshots(architects / "aaron" / "00" / "99-directory.md", 40)
 
     alias = tmp_path / "alias"
     alias.symlink_to(checkout, target_is_directory=True)
@@ -71,7 +71,7 @@ def test_notice_counts_all_roadmaps_and_resolves_snapshot_ties(tmp_path, state) 
     assert stdout == (
         f"It is time for a retrospective of {repository}.\n"
         "Its roadmaps hold 60 finished tasks, and 60 call for one.\n"
-        "alice/10 has 15 snapshots, and 15 call for one.\n"
+        "alice/10 has 30 snapshots, and 30 call for one.\n"
         "Agree on the moment with the heads that work the phases, now or after a phase you name. "
         "The person's settings carry his go for it, so start it yourself then, when no run stands on this tree:\n"
         f"orchestrator-launch run retrospective '{repository}'\n"
@@ -110,11 +110,11 @@ def test_listed_checkouts_share_a_level_that_can_fall_and_rise(tmp_path, state, 
     assert _check(first, first, second) == (0, "", "")
     assert read_level(state, "retrospective", memory.resolve()) == 0
 
-    _snapshots(memory / "architects" / "alice" / "01", 15)
+    _snapshots(memory / "architects" / "alice" / "01", 30)
     status, notice, stderr = _check(second, first, second)
     assert (status, stderr) == (0, "")
     assert f"of {second.resolve()}." in notice
-    assert "alice/01 has 15 snapshots" in notice
+    assert "alice/01 has 30 snapshots" in notice
     assert "finished tasks" not in notice
 
 
@@ -123,7 +123,7 @@ def test_failure_preserves_previous_level_and_prints_no_notice(tmp_path, state, 
     memory = tmp_path / ".ai-factory"
     _roadmap(memory / "ROADMAP.md", 120)
     head = memory / "architects" / "alice" / "01"
-    _snapshots(head, 15)
+    _snapshots(head, 30)
     identity = memory.resolve()
     write_level(state, "retrospective", identity, 1)
     record = level_path(state, "retrospective", identity)

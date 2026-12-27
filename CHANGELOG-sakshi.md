@@ -2,6 +2,20 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.8.1 — 2026-12-28
+
+The script `retrospective` now waits longer before it counts a head's snapshots as a reason for a retrospective: 30 of them, where it was 15. A head that talks a lot gathers snapshots far faster than its team finishes tasks, so the word came when little work was done.
+
+**How far this was tried.** The new number was put into a running install and read back there. The word itself was not waited for.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it. If you come from a version before `sakshi-v0.8.0`, do the steps of that release too, with this tag in place of its own.
+
+**What changed**
+
+- **30 snapshots of one head call for a retrospective,** and no longer 15. The other bound stays: 60 finished tasks in all the roadmaps of a memory together. Whichever is reached first counts.
+
 ## sakshi-v0.8.0 — 2026-12-27
 
 Every head can now have a hand: a second session beside it that does the long work while you talk with the head. Sakshi opens it, names it, has it compacted and starts it again, as he does with a head, and tells the head where it is at every start. And he now writes the file by which a head is found, which each head wrote for itself before.

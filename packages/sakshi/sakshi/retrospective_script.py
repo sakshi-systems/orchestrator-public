@@ -14,7 +14,7 @@ from .script_levels import read_level, write_level
 
 _NAMESPACE = "retrospective"
 _TASK_BOUND = 60
-_SNAPSHOT_BOUND = 15
+_SNAPSHOT_BOUND = 30
 
 
 def _reject_constant(value: str) -> None:

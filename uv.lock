@@ -1388,7 +1388,7 @@ wheels = [
 
 [[package]]
 name = "sakshi"
-version = "0.8.0"
+version = "0.8.1"
 source = { editable = "packages/sakshi" }
 dependencies = [
     { name = "httpx" },
