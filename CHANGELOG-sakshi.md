@@ -10,7 +10,7 @@ The script `retrospective` now waits longer before it counts a head's snapshots 
 
 **What to do on upgrade**
 
-- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it. If you come from a version before `sakshi-v0.8.0`, do the steps of that release too, with this tag in place of its own.
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs, and call `sakshi setup` once, after all their changes to `sakshi.json`.
 
 **What changed**
 
