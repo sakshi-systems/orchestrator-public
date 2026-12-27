@@ -155,7 +155,7 @@ An App needs no account made and invited. It belongs to the user of the machine 
 
 ## Hooks
 
-At the start of a head, at your message to it and at the end of its turn Sakshi runs scripts, and what a script prints is said to the head, alike on Claude, Codex and Hermes. Three come with him and run by themselves: they tell a head at its start what it cannot know, have it cut a buffer that has grown, and ask it in time to get ready for a compaction.
+At the start of a head, at your message to it and at the end of its turn Sakshi runs scripts, alike on Claude, Codex and Hermes. What a script prints at a start or at the end of a turn is said to the head; at your message nothing is. Three come with him and run by themselves: they tell a head at its start what it cannot know, have it cut a buffer that has grown, and ask it in time to get ready for a compaction.
 
 Two more want a path of yours. To add them, or a command of your own, write the list into `sakshi.json`. It takes the place of the shipped one, so keep the first three lines, above all the third: nothing else asks a head to compact.
 
