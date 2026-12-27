@@ -2,6 +2,46 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.7.0 — 2026-12-27
+
+What Sakshi says to a head at a start and at the end of a turn now comes from scripts. Three come with him and run by themselves. You can add scripts of your own, and they work alike for heads on Claude, Codex and Hermes. The question whether a head is ready to compact is one of these scripts, and so is the word that it is time for a retrospective.
+
+**How far this was tried.** Live on macOS, with one head on Claude and one on Codex, each begun on a session already filled past half of its window. Each was told its start, was asked by `compaction` after its first turn, wrote its snapshot, was compacted and started again. `user-words` was run by hand, as a command given what Sakshi gives it, and not through a message to a head. Not tried live: a head on Hermes, `retrospective`, `buffer` with a buffer over its bound, and a script of one's own.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it. Do not call `sakshi setup` yet if one of the next two steps is yours.
+- **machine** — If `~/.local/state/sakshi/sakshi.json` holds `retrospectives`, take the key out. The new Sakshi does not know it: the set-up refuses the file, and he would refuse to start. If you still want to be told, put this list in its place, with your own paths:
+
+  ```json
+  "hooks": [
+    {"event": "SessionStart", "command": "sakshi script start"},
+    {"event": "Stop", "command": "sakshi script buffer"},
+    {"event": "Stop", "command": "sakshi script compaction"},
+    {"event": "Stop", "command": "sakshi script retrospective /path/to/clone /path/to/another"}
+  ]
+  ```
+
+  Your list takes the place of the shipped one, so the first three lines have to stand in it. Without the third, nothing asks a head to compact.
+- **machine** — For each of those repositories, look with `sakshi team <repository>` whether a head there has the role `builder`. The word goes to that head alone, and no longer to every head. If none has the role, nobody is told: give it by `sakshi hold <the head's folder> --role builder`. The roles you name replace the ones the head had, so name them all.
+- **machine** — Call `sakshi setup`, and then `sakshi setup --restart` in a terminal. If you started him by hand, end him and start him again.
+
+After that a head whose `buffer.md` is over 16 KB is asked, after every turn, to press a snapshot out of it and cut it, until it has. If you do not want that, write a `hooks` list without the line of `buffer`.
+
+If you ever go back to `sakshi-v0.6.0`, end him first. Take the key `hooks` out of `sakshi.json`, and in `heads.json` beside it give every head the field `"share": null`: the older one refuses to start without it.
+
+**What changed**
+
+- **Hooks.** At three moments Sakshi runs the commands your settings list: at a head's start, at your message to it from Zed, and at the end of its turn. What a command prints at a start or at a turn's end is said to the head. The scripts of one moment have ten seconds together, and one still running then is ended. One that fails three times running is told to you, except at the start of a Claude or a Codex head.
+- **`start`** tells a head whose memory it works in, and after a compaction that its skills are to be loaded again. Heads on Codex and Hermes had neither before. If you laid the two hooks of [our skills](https://github.com/sakshi-systems/skills-public) into your Claude settings, leave them: they serve your sessions in a terminal, and a held head hearing it twice loses nothing.
+- **`buffer`** has a head keep its buffer small.
+- **`compaction`** asks a head to get ready at half of its window and at each tenth after it, as before, and now at the end of a turn. A snapshot has to be newer than the last compaction only, and no longer than the last question.
+- **`retrospective`**, if you list it, tells the builder that the memory has grown: at 60 finished tasks over all its roadmaps together, or at 15 snapshots of one head, and again each time as much has piled up. The builder settles the moment with the other heads and starts the retrospective without asking you. Before, only the largest roadmap counted, and Sakshi told every head and started nothing. A memory already past the bound is told of once more after the upgrade.
+- **`user-words`**, if you list it, writes every message you send a head from Zed, word for word, into a file of the day in a folder of yours.
+- **Gone:** the hourly look at the memory with its two alerts, and the question to a head nobody has touched for 25 days. Claude Code still deletes a session that has lain untouched for 30 days; `cleanupPeriodDays` in your Claude settings changes that. The head's folder stays, and `sakshi hold <folder> --new` raises the head from it.
+
+What he does not do yet: read mentions in pull requests, or begin a head from Zed.
+
 ## sakshi-v0.6.0 — 2026-12-27
 
 Sakshi can now live on a machine that is there for him alone. `sakshi setup` works on Linux too, and on a Mac it can set him up for a user who never logs in. The administrator helps once, and that user then updates and restarts him without a password. Under a GitHub App, git now reaches the repositories of every owner the App is installed on, so a project and its memory may belong to two.

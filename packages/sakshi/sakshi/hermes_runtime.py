@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from .held_runtime import StartScriptsProtocol
 from .hermes_profile import PROFILE
 from .hermes_reader import HermesReader
 
@@ -16,6 +17,9 @@ class HermesRuntime:
     # Hermes refuses a name that another session has, so a session gets none.
     name_command = None
 
+    def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
+        self.start_scripts = start_scripts
+
     def role_start(self, line: str) -> str:
         # No hook of Sakshi's runs in a Hermes head, so the start carries the
         # line.
@@ -26,10 +30,10 @@ class HermesRuntime:
 
     def environment(self, base: Mapping[str, str]) -> dict[str, str]:
         # Hermes's gateway keeps the environment of whoever started it, for
-        # every session it serves, so another head would read this head's
-        # address as its own.
+        # every session it serves. Keep Sakshi's head and state paths out of it.
         return {
-            name: value for name, value in base.items() if name != "SAKSHI_HEAD"
+            name: value for name, value in base.items()
+            if name not in {"SAKSHI_HEAD", "SAKSHI_STATE_DIR"}
         }
 
     def reader(self) -> HermesReader:

@@ -1,15 +1,45 @@
 """The session-start moment: which session counts as held over the protocol,
 told by the command line of its own process, and what the hook says there."""
 
+import io
 import json
 import subprocess
 
 import pytest
 
-from sakshi.moments import (read_process, session_is_held,
+from sakshi.moments import (read_process, read_session_start, session_is_held,
                             session_start_line)
 
 HELD = "claude --output-format stream-json --verbose --input-format stream-json"
+
+
+@pytest.mark.parametrize("payload", [
+    b"", b"{", b"\xff", b"[]", b"null", b"{}",
+    b'{"session_id":"","source":"startup"}',
+    b'{"session_id":1,"source":"startup"}',
+    b'{"session_id":"id","source":""}',
+    b'{"session_id":"id","source":true}',
+    b'{"session_id":"id","source":"startup","other":NaN}',
+])
+def test_unusable_native_start_input_returns_no_values(payload) -> None:
+    assert read_session_start(io.BytesIO(payload)) is None
+
+
+def test_unreadable_native_start_input_returns_no_values() -> None:
+    class Unreadable(io.BytesIO):
+        def read(self, *args):
+            raise OSError("unreadable stdin")
+
+    assert read_session_start(Unreadable()) is None
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "compact", " new source "])
+def test_native_start_keeps_the_harness_values(source) -> None:
+    session_id = " сессия "
+    payload = json.dumps({"session_id": session_id, "source": source},
+                         ensure_ascii=False).encode("utf-8")
+
+    assert read_session_start(io.BytesIO(payload)) == (session_id, source)
 
 
 class _Processes:

@@ -10,7 +10,7 @@ import os
 import pytest
 
 from sakshi.acp_session import AcpOpener
-from sakshi.agent_session import PAGE_BOUNDS, AgentFailure, HoldReason
+from sakshi.agent_session import PAGE_BOUNDS, AgentFailure, ContextFill, HoldReason
 from sakshi.codex_runtime import CodexRuntime
 from sakshi.heads_door import HeadsAnswer, HeadsRequest
 from sakshi.held_heads import HeldHeads
@@ -68,7 +68,7 @@ def test_a_codex_head_is_held_compacted_and_started_again(
     head_folder = tmp_path / "repo/.ai-factory/architects/someone/01"
     head_folder.mkdir(parents=True)
     folder = str(head_folder)
-    # newer than the time the notice writes, which is the wall clock's
+    # Newer than the floor recorded when the head is listed.
     snapshot = head_folder / "snapshot.md"
     snapshot.write_text("snapshot", encoding="utf-8")
     os.utime(snapshot, (WALL + 1, WALL + 1))
@@ -91,6 +91,16 @@ def test_a_codex_head_is_held_compacted_and_started_again(
     def prompts() -> list:
         return [call.args[0] for call in library.agent.called("prompt")]
 
+    fills: list[ContextFill | None] = []
+
+    async def stop_scripts(address: str, session_id: str,
+                           fill: ContextFill | None) -> str | None:
+        assert (address, session_id) == (folder, "s-new")
+        fills.append(fill)
+        if fill is not None and fill.used * 2 >= fill.size:
+            return "Your context is half full. Prepare to compact."
+        return None
+
     async def scenario() -> None:
         stand = Stand(tmp_path)
         heads = HeldHeads(
@@ -101,6 +111,7 @@ def test_a_codex_head_is_held_compacted_and_started_again(
             report_not_compacted=stand.not_compacted.append,
             clock=stand.clock, wall_clock=stand.wall,
             sleep=stand.clock.sleep,
+            stop_scripts=stop_scripts,
             parent_environment={
                 **PARENT, "CODEX_PATH": "/tools/codex",
                 "CODEX_THREAD_ID": "parent-thread",
@@ -120,7 +131,13 @@ def test_a_codex_head_is_held_compacted_and_started_again(
 
         await until(lambda: len(prompts()) >= 6)
         await until(lambda: (entry := stand.entries.get(folder)) is not None
-                    and not entry.start_owed and entry.share is None)
+                    and not entry.start_owed)
+
+        async with asyncio.timeout(WAIT):
+            while len(fills) < 2:
+                await stand.clock.advance(PAGE_BOUNDS.idle_look)
+                await asyncio.sleep(0.001)
+        assert fills == [ContextFill(47500, 95000), ContextFill(1010, 95000)]
 
         given = prompts()
         assert given[2].startswith(NOTICE)
@@ -139,8 +156,7 @@ def test_a_codex_head_is_held_compacted_and_started_again(
                     } & set(environment)
 
         entry = stand.entries.get(folder)
-        assert (entry.runtime, entry.start_owed, entry.share) == (
-            "codex", False, None)
+        assert (entry.runtime, entry.start_owed) == ("codex", False)
 
         await soon(heads.stop())
         assert stand.not_compacted == []

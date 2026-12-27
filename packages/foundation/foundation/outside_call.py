@@ -91,14 +91,15 @@ async def _end_group_shielded(
 async def call_outside(argv: Sequence[str], *, cwd: Path,
                        environment: Mapping[str, str], bound: float,
                        merged: bool = False,
-                       umask: int = -1) -> OutsideResult:
+                       umask: int = -1,
+                       stdin: bytes | None = None) -> OutsideResult:
     """Run ``argv`` in ``cwd`` with ``environment`` as its whole
     environment, under ``bound`` seconds, and return its exit status and
     its two outputs.
 
-    Standard input is the null device, and the command has a session of
-    its own.  A non-zero status, a signal's negative one among them, is
-    returned and not judged.  With ``merged`` both outputs come in
+    Standard input is the null device unless bytes are supplied, and the
+    command has a session of its own. A non-zero status, a signal's negative
+    one among them, is returned and not judged. With ``merged`` both outputs come in
     ``output``, in the order the command wrote them, and ``errors`` is
     empty.  ``umask`` is the command's; -1 leaves the caller's.
 
@@ -114,7 +115,8 @@ async def call_outside(argv: Sequence[str], *, cwd: Path,
         *argv,
         cwd=str(cwd),
         env=environment,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=(asyncio.subprocess.DEVNULL if stdin is None
+               else asyncio.subprocess.PIPE),
         stdout=asyncio.subprocess.PIPE,
         stderr=(asyncio.subprocess.STDOUT if merged
                 else asyncio.subprocess.PIPE),
@@ -132,7 +134,7 @@ async def call_outside(argv: Sequence[str], *, cwd: Path,
     # timeout's ending must not begin a second ending on a process id
     # already reaped.
     try:
-        output, errors = await asyncio.wait_for(process.communicate(), bound)
+        output, errors = await asyncio.wait_for(process.communicate(stdin), bound)
     except TimeoutError:
         await _end_group_shielded(starting)
         raise TimeoutError(f"timed out after {bound} seconds") from None

@@ -11,7 +11,7 @@ import pytest
 from sakshi.held_list import LIST_NAME, HeldEntry, HeldList
 
 _KEYS = ("folder", "runtime", "session", "model", "effort", "start_owed",
-         "since", "share", "touched")
+         "since")
 _RUNTIMES = ("claude", "other")
 
 
@@ -24,8 +24,6 @@ def _fields(number="01", **changes) -> dict:
         "effort": "high",
         "start_owed": False,
         "since": 1_700_000_000.25,
-        "share": None,
-        "touched": 1_700_000_500.5,
     }
     fields.update(changes)
     return fields
@@ -64,30 +62,30 @@ def test_an_absent_file_is_an_empty_list_and_is_not_created(tmp_path) -> None:
     assert not path.exists()
 
 
-@pytest.mark.parametrize("touched", [1_700_000_500.5, None])
-@pytest.mark.parametrize("share", [None, 0.6])
-@pytest.mark.parametrize("start_owed", [True, False])
-def test_an_entry_reads_back_as_it_was_put(
-        tmp_path, start_owed, share, touched) -> None:
-    path = tmp_path / LIST_NAME
-    entry = _entry(start_owed=start_owed, share=share, touched=touched)
-    HeldList.read(path, _RUNTIMES).put(entry)
+def test_a_list_keeps_legacy_entries_and_drops_retired_keys_on_write(tmp_path) -> None:
+    path = _list_file(tmp_path, {"heads": [
+        _fields("01", touched=1_700_000_500.5, share="obsolete"),
+        _fields("02", touched=None, share=0.6, start_owed=True),
+        _fields("03"),
+    ]})
+    standing = path.read_bytes()
 
-    assert HeldList.read(path, _RUNTIMES).entries() == (entry,)
+    held = HeldList.read(path, _RUNTIMES)
+
+    assert held.entries() == (
+        _entry("01"), _entry("02", start_owed=True), _entry("03"))
+    assert path.read_bytes() == standing
+
+    updated = _entry("03", model="sonnet")
+    held.put(updated)
+
     written = json.loads(path.read_text(encoding="utf-8"))
     assert list(written) == ["heads"]
-    assert list(written["heads"][0]) == list(_KEYS)
-    assert written["heads"][0]["since"] == entry.since
-    assert written["heads"][0]["share"] == share
-    assert written["heads"][0]["touched"] == touched
-
-
-def test_an_entry_with_no_touched_takes_its_since(tmp_path) -> None:
-    path = _list_file(tmp_path, {"heads": [_without("touched")]})
-
-    [entry] = HeldList.read(path, _RUNTIMES).entries()
-
-    assert entry == _entry(touched=_fields()["since"])
+    assert [set(fields) for fields in written["heads"]] == [set(_KEYS)] * 3
+    assert written["heads"] == [
+        _fields("01"), _fields("02", start_owed=True),
+        _fields("03", model="sonnet"),
+    ]
 
 
 def test_an_entry_with_no_runtime_is_claudes_until_a_write_puts_it_in(
@@ -112,11 +110,9 @@ def test_an_entry_with_no_runtime_is_claudes_until_a_write_puts_it_in(
     ({"heads": [], "since": 1}, "since"),
     ({"heads": [_fields(role="razor")]}, "heads[0].role"),
     ({}, "heads"),
-    # An entry with no ``runtime`` or no ``touched`` is in the form.
+    # An entry with no ``runtime`` is in the form.
     *[({"heads": [_without(name)]}, f"heads[0].{name}")
-      for name in _KEYS if name not in ("runtime", "touched")],
-    ({"heads": [{name: value for name, value in _without("since").items()
-                 if name != "touched"}]}, "heads[0].since"),
+      for name in _KEYS if name != "runtime"],
     *[({"heads": [_fields(runtime=value)]}, "heads[0].runtime")
       for value in ("unknown", "", None, 1, ["claude"])],
     ({"heads": {}}, "heads"),
@@ -130,10 +126,6 @@ def test_an_entry_with_no_runtime_is_claudes_until_a_write_puts_it_in(
       for value in (1, 0, "true")],
     *[({"heads": [_fields(since=value)]}, "heads[0].since")
       for value in (True, "1", float("inf"), float("nan"), 10**400)],
-    *[({"heads": [_fields(share=value)]}, "heads[0].share")
-      for value in (0, True, "0.5", float("inf"))],
-    *[({"heads": [_fields(touched=value)]}, "heads[0].touched")
-      for value in ("1", True)],
     ({"heads": [_fields("01"), _fields("01", session="other")]}, "heads[1].folder"),
     ({"heads": [_fields("01"), _fields("02", session="session-01")]}, "heads[1].session"),
 ])
@@ -149,6 +141,8 @@ def test_an_entry_or_file_outside_the_form_is_refused_by_key(tmp_path, payload, 
 @pytest.mark.parametrize("text, key", [
     ('{"heads": [], "heads": []}', "heads"),
     ('{"heads": [{"session": "a", "session": "b"}]}', "session"),
+    ('{"heads": [{"touched": 1, "touched": null}]}', "touched"),
+    ('{"heads": [{"share": 1, "share": null}]}', "share"),
 ])
 def test_a_key_written_twice_is_refused(tmp_path, text, key) -> None:
     path = _list_file(tmp_path, text)

@@ -41,7 +41,6 @@ from tests.held_fakes import (
     PUT,
     TURN,
     WAIT,
-    WALL,
     Stand,
     future,
     said,
@@ -110,6 +109,7 @@ class _Asked(NamedTuple):
     folder: str
     blocks: list
     sender: object | None
+    window_text: str | None
     outcome: asyncio.Future
 
 
@@ -147,9 +147,10 @@ class _Heads:
         return reader
 
     async def prompt(self, folder: str, blocks: list,
-                     sender: object | None) -> str:
+                     sender: object | None, *,
+                     window_text: str | None = None) -> str:
         outcome = future()
-        self.asked.append(_Asked(folder, blocks, sender, outcome))
+        self.asked.append(_Asked(folder, blocks, sender, window_text, outcome))
         return await outcome
 
     def cancel(self, folder: str, sender: object) -> None:
@@ -694,10 +695,15 @@ def test_the_answer_of_a_prompt_comes_after_its_last_entry_read_slowly(
 def test_the_head_is_given_the_blocks_as_they_came_and_the_chat_as_sender(
         short_dir: Path) -> None:
     blocks = [
-        _text("look"),
+        _text("  [sakshi]\nlook "),
         {"type": "image", "mimeType": "image/png", "data": "aGVsbG8="},
         {"type": "resource", "resource": {
             "uri": "file:///work/repo/a.py", "text": "a = 1"}},
+        {"type": "resource_link", "name": "notes.md",
+         "uri": "file:///work/repo/notes.md"},
+        _text("\tagain\n"),
+        {"type": "text", "text": 42},
+        None,
     ]
 
     async def main() -> None:
@@ -716,6 +722,7 @@ def test_the_head_is_given_the_blocks_as_they_came_and_the_chat_as_sender(
 
             first, second, third = heads.asked
             assert (first.folder, first.blocks) == (FOLDER, blocks)
+            assert first.window_text == "  [sakshi]\nlook \n\n\tagain\n"
             assert first.sender is not None
             assert second.sender is first.sender
             assert third.sender is not None
@@ -724,6 +731,26 @@ def test_the_head_is_given_the_blocks_as_they_came_and_the_chat_as_sender(
             assert folder == FOLDER
             assert sender is third.sender
             await client.leave()
+
+    asyncio.run(main())
+
+
+def test_an_attachment_only_prompt_without_a_chat_has_empty_window_text(
+        short_dir: Path) -> None:
+    async def main() -> None:
+        heads = _Heads()
+        blocks = [{"type": "image", "mimeType": "image/png", "data": "AAAA"}]
+        async with (_serving(short_dir, heads),
+                    _connected(short_dir) as client):
+            await client.ask(1, "session/prompt", {
+                "sessionId": FOLDER, "prompt": blocks})
+            await client.sees_nothing_more()
+            [asked] = heads.asked
+            assert asked.blocks == blocks
+            assert asked.sender is None
+            assert asked.window_text == ""
+            asked.outcome.set_result("end_turn")
+            assert await client.read() == _stopped(1)
 
     asyncio.run(main())
 
@@ -828,7 +855,7 @@ def test_the_list_gives_each_heads_folder_repository_and_title(
     async def main() -> None:
         stand = Stand(tmp_path, *(
             HeldEntry(folder, "claude", f"session-{owner}", "opus", "high",
-                      False, PUT, None, WALL)
+                      False, PUT)
             for owner, folder in folders.items()))
         async with (_serving(short_dir, heads_of(stand)),
                     _connected(short_dir) as client):

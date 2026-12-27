@@ -3,8 +3,8 @@ the load, a turn, the owed start, the text a load may say, the compaction,
 ``release``, ``stop`` and the retry of a close that failed.
 
 Everything that uses the head's agent, a load, a turn, a change, a text the
-head is told, a notice, an ask for a snapshot, a compaction and the start after
-a compaction Sakshi did not send, is an act of the gate: acts run one at a time
+head is told, a compaction and the start after a compaction Sakshi did not
+send, is an act of the gate. Acts run one at a time
 in the order they were called, except a load the head queues by itself, after
 an agent's end or a retried close, which goes in front of every waiting act,
 and a compaction and that start, each of which goes in front of every other
@@ -20,13 +20,10 @@ that runs, and reaches neither Sakshi's own turns nor another sender's.
 
 The head hears the events of the agent that stands: a completed compaction,
 whoever sent it, is written to the head's entry, and one Sakshi did not send
-also makes a start owed, which an act of its own sends; the end of a turn that
-said something is written to the entry as ``touched``, whether or not there is
-a listener, and what the agent said there is passed to the head's listener,
-where it has one; and the last fill it told is kept.  Each look at the agent
-that finds no act running or waiting and new acts taken gives the listener that
-fill.  What the listener does with it must not raise, since an exception there
-ends the watch for the agent's end.
+also makes a start owed, which an act of its own sends. The listener, where
+there is one, receives what the agent said at the end of a turn. The head
+keeps the latest fill for the current opening and hands it to a pending Stop
+act when the idle look admits it.
 
 The head keeps one record of what its session said since its agent was opened:
 the replayed history, then the live stream, and each prompt handed over, which
@@ -136,15 +133,27 @@ def lacking(wish: HeldWish, entry: HeldEntry | None) -> WishLacks | None:
 
 
 class HeadListenerProtocol(Protocol):
-    """Who is told what a head says and how full its context is."""
+    """Who is told what a head says."""
 
     def said(self, text: str) -> None:
         """Take the text of the last message of a turn of the head's standing
         agent.  Called on the loop's thread."""
 
-    def filled(self, fill: ContextFill) -> None:
-        """Take the last fill of the head's standing agent, at a look with no
-        act running or waiting.  Called on the loop's thread."""
+
+class StopScriptsProtocol(Protocol):
+    """Run the Stop scripts for an opening of a held head."""
+
+    async def __call__(self, folder: str, session_id: str,
+                       fill: ContextFill | None) -> str | None:
+        """Return the combined output before prefixing, or None for silence."""
+
+
+class PromptScriptsProtocol(Protocol):
+    """Run the scripts for a window prompt handed to a held head."""
+
+    async def __call__(self, folder: str, session_id: str,
+                       prompt: str) -> None:
+        """Run the scripts for the original text of the prompt."""
 
 
 class ClosedBy(StrEnum):
@@ -284,6 +293,8 @@ class _Turn:
     cut: bool = False
     #: That cut was a ``stop``'s or a ``release``'s.
     by_gate: bool = False
+    heard_text: bool = False
+    marks_stop: bool = True
 
 
 def _retrieve(future: asyncio.Future) -> None:
@@ -303,7 +314,9 @@ class HeldHead:
                  clock: Callable[[], float],
                  wall_clock: Callable[[], float],
                  sleep: Callable[[float], Awaitable[None]],
-                 parent_environment: Mapping[str, str]) -> None:
+                 parent_environment: Mapping[str, str],
+                 stop_scripts: StopScriptsProtocol | None = None,
+                 prompt_scripts: PromptScriptsProtocol | None = None) -> None:
         self._folder = folder
         self._identity = identity_of_folder(folder)
         self._opener = opener
@@ -318,6 +331,9 @@ class HeldHead:
         self._wall_clock = wall_clock
         self._sleep = sleep
         self._parent_environment = parent_environment
+        self._stop_scripts = stop_scripts
+        self._prompt_scripts = prompt_scripts
+        self._prompt_jobs: set[asyncio.Task[None]] = set()
         self._listener: HeadListenerProtocol | None = None
         # The last close of an agent of this head, or its construction.
         self._closed_at = clock()
@@ -342,6 +358,7 @@ class HeldHead:
         self._opening: object | None = None
         # The last fill the standing agent told.
         self._fill: ContextFill | None = None
+        self._stop_pending = False
         # What the session of the agent that stands, or stood last, said.
         self._record: SessionRecord | None = None
         # Pulsed where a caller waiting for a load has to look again.
@@ -417,7 +434,8 @@ class HeldHead:
             await self._awaited(act)
 
     async def turn(self, prompt: str | list[dict],
-                   sender: object | None = None) -> TurnEnd:
+                   sender: object | None = None, *,
+                   window_text: str | None = None) -> TurnEnd:
         """Give the head's agent one turn.
 
         ``prompt`` is a text or a list of the protocol's content blocks, which
@@ -426,6 +444,9 @@ class HeldHead:
         ``cancel`` finds the turn.  A turn its sender cancelled returns with
         the stop reason ``cancelled``, with an empty text where it was never
         handed over.
+
+        ``window_text`` is the typed text for prompt scripts, possibly empty.
+        ``None`` means the turn has no window prompt moment.
 
         Raises ``NotHeld`` with no agent to take it, ``TurnLost`` or
         ``TurnFailed`` as the port does, and ``GateClosed`` where the gate is
@@ -436,7 +457,7 @@ class HeldHead:
         by = self._closed_to_new()
         if by is not None:
             raise GateClosed(by)
-        act = self._act(lambda act: self._turn_body(act, prompt),
+        act = self._act(lambda act: self._turn_body(act, prompt, window_text),
                         sender=sender)
         self._admit(act)
         return await self._awaited(act)
@@ -509,15 +530,15 @@ class HeldHead:
         """Ask for the head to be compacted and started again, and say whether
         that was admitted.
 
-        Admitted, the start is written as owed and the share as none, and the
-        act goes in front of every waiting one but the load after an agent's
-        end; a running act goes on to its end.  Nothing is written or admitted
-        where new acts are refused, where the head has no entry, where a
-        compaction is already under way or where that write fails.
+        Admitted, the start is written as owed and the act goes in front of
+        every waiting one but the load after an agent's end. A running act goes
+        on to its end. Nothing is written or admitted where new acts are
+        refused, where the head has no entry, where a compaction is already
+        under way or where that write fails.
         """
         if self._closed_to_new() is not None or self._compacting is not None:
             return False
-        if not self._write_over(start_owed=True, share=None):
+        if not self._write_over(start_owed=True):
             return False
         act = self._act(self._compact_body)
         self._compacting = act
@@ -535,43 +556,6 @@ class HeldHead:
         if self._closed_to_new() is not None:
             return
         self._admit(self._act(lambda _act: self._say(text)))
-
-    def ask_for_snapshot(self, text: str) -> None:
-        """Ask an idle head for its snapshot by one turn under the fixed line,
-        and return at once.
-
-        Nothing is raised, written or sent where new acts are refused or where
-        an act runs or waits.  Once the turn has ended the entry's ``touched``
-        is written as ``None``, so that it is not asked again until the next
-        touch; ``since`` and ``share`` are not written.  A turn that did not
-        end is one line on standard error, leaves ``touched`` as it was and is
-        not sent again by this act.
-        """
-        if (self._closed_to_new() is not None or self._running is not None
-                or self._waiting):
-            return
-        self._admit(self._act(lambda _act: self._ask_for_snapshot_body(text)))
-
-    def ask(self, text: str, share: float) -> None:
-        """Ask for the text to be given to the head as a notice, one turn under
-        the fixed line, and return at once.
-
-        Just before the turn is handed over the entry's ``since`` is written as
-        the wall clock's time and its ``share`` as the one given.  Nothing is
-        raised, and nothing is written or sent where new acts are refused,
-        where no turn may start by then or where that write fails.  A turn that
-        did not end is one line on standard error, leaves both as written and
-        is not sent again.
-        """
-        if self._closed_to_new() is not None:
-            return
-        self._admit(self._act(lambda _act: self._ask_body(text, share)))
-
-    def begin_notices_anew(self) -> None:
-        """Write the entry's ``share`` as none, so that the next notice is the
-        first.  A write that fails is one line on standard error and is not
-        raised."""
-        self._write_over(share=None)
 
     def refuse_new(self) -> None:
         """Take no new act from now on: a ``turn`` and a ``load`` called after
@@ -960,7 +944,7 @@ class HeldHead:
             self._answer(act.opened)
             if act.say_standing:
                 await self._say(act.say)
-            await self._send_owed_start()
+            await self._send_owed_start(source="startup")
             return
 
         after = (_AfterClose.LOAD_AFTER_END if act.after_end
@@ -992,7 +976,7 @@ class HeldHead:
         entry = self._entries.get(self._folder)
         if entry is not None and not entry.start_owed:
             await self._say(act.say)
-        await self._send_owed_start()
+        await self._send_owed_start(source="startup")
 
     def _gives_up(self, act: _Act) -> bool:
         """Whether the load finds an agent opened after an end, ended again too
@@ -1023,6 +1007,7 @@ class HeldHead:
         self._opening = opening = object()
         # Before the opening is awaited, which may itself tell a fill.
         self._fill = None
+        self._stop_pending = False
         # Of this opening alone: one that fails leaves the record before it.
         record = SessionRecord()
         runtime = self._runtimes[under.runtime]
@@ -1054,7 +1039,7 @@ class HeldHead:
             self._record.follow_with(record)
         self._record = record
         self._session = agent.session_id
-        self._looking = self._spawn(self._look(agent))
+        self._looking = self._spawn(self._look(agent, opening))
         self._wake()
         return agent
 
@@ -1062,18 +1047,15 @@ class HeldHead:
         previous = self._entries.get(self._folder)
         if (previous is not None and previous.session == session
                 and previous.runtime == under.runtime):
-            since, share = previous.since, previous.share
-            touched = previous.touched
+            since = previous.since
             start_owed = previous.start_owed
         else:
-            # A session newly put on the list begins all three, at this write.
-            since, share = self._wall_clock(), None
-            touched = since
+            since = self._wall_clock()
             start_owed = True
         try:
             self._entries.put(HeldEntry(
                 self._folder, under.runtime, session, under.model,
-                under.effort, start_owed, since, share, touched))
+                under.effort, start_owed, since))
         except OSError:
             await self._end_agent()
             raise
@@ -1084,10 +1066,14 @@ class HeldHead:
 
     # The sights of an end
 
-    async def _look(self, agent: AgentSessionProtocol) -> None:
+    def _idle(self, opening: object) -> bool:
+        return (opening is self._opening and self._running is None
+                and not self._waiting and self._closed_to_new() is None)
+
+    async def _look(self, agent: AgentSessionProtocol, opening: object) -> None:
         """Look at the standing agent until it has ended or the gate is
-        closed, and give the listener the agent's last fill where nothing runs
-        or waits.  Taking the agent off cancels the look.
+        closed. Admit a pending Stop with the latest fill where nothing runs
+        or waits. Taking the agent off cancels the look.
 
         What the look calls must not raise: an exception here ends the watch
         for the agent's end.
@@ -1099,12 +1085,22 @@ class HeldHead:
             if agent.ended():
                 self._see_end(agent)
                 return
-            # No await from the check to the call, so what the listener asks
-            # for is admitted into the same idle gate.
-            if (self._listener is not None and self._fill is not None
-                    and self._running is None and not self._waiting
-                    and self._closed_to_new() is None):
-                self._listener.filled(self._fill)
+            if (self._stop_scripts is not None and self._stop_pending
+                    and self._idle(opening)):
+                self._stop_pending = False
+                session_id, fill = agent.session_id, self._fill
+                self._admit(self._act(partial(
+                    self._stop_body, opening, session_id, fill)))
+
+    async def _stop_body(self, opening: object, session_id: str,
+                         fill: ContextFill | None, _act: _Act) -> None:
+        scripts = self._stop_scripts
+        if (scripts is None or opening is not self._opening
+                or self._closed_by() is not None):
+            return
+        text = await self._cuttable(scripts(self._folder, session_id, fill))
+        if opening is self._opening and self._closed_by() is None:
+            await self._say(text, "the script's word", script_output=True)
 
     def _see_end(self, agent: AgentSessionProtocol) -> None:
         """Queue the load for an agent that ended by itself, in front of what
@@ -1124,12 +1120,16 @@ class HeldHead:
         if opening is not self._opening:
             return
         if isinstance(event, ContextFill):
-            # Kept for the look; nothing is asked from here.
+            # Keep the latest fill for the next eligible Stop.
             self._fill = event
         elif isinstance(event, CompactionCompleted):
             self._hear_compaction()
         elif isinstance(event, HeadSaid):
-            self._write_over(touched=self._wall_clock())
+            if event.text and self._stop_scripts is not None:
+                if self._turning is None:
+                    self._stop_pending = True
+                elif self._turning.marks_stop:
+                    self._turning.heard_text = True
             if self._listener is not None:
                 self._listener.said(event.text)
 
@@ -1141,7 +1141,7 @@ class HeldHead:
         one handed over is marked as seen.
 
         Otherwise Sakshi did not send it, and the role's start is owed from
-        here: ``since``, the start owed and a ``share`` of none are one write,
+        here: ``since`` and the start owed are one write,
         so that a Sakshi that ends at any moment leaves no compacted head with
         no start owed.  An act in front of what waits then sends that start.
         None is queued for a head with no entry or where the write fails.
@@ -1156,18 +1156,19 @@ class HeldHead:
                 act.compacted = True
             self._write_over(since=self._wall_clock())
             return
-        if not self._write_over(since=self._wall_clock(), start_owed=True,
-                                share=None):
+        if not self._write_over(since=self._wall_clock(), start_owed=True):
             return
         if self._closed_to_new() is not None:
             return
-        self._put_in_front(self._act(lambda _act: self._send_owed_start()))
+        self._put_in_front(self._act(
+            lambda _act: self._send_owed_start(source="compact")))
         self._next()
 
     # The turns
 
     async def _turn_body(self, act: _Act,
-                         prompt: str | list[dict]) -> TurnEnd:
+                         prompt: str | list[dict],
+                         window_text: str | None) -> TurnEnd:
         # Ahead of every refusal, so a cancelled turn is always answered as
         # cancelled.
         if act.withdrawn:
@@ -1182,22 +1183,34 @@ class HeldHead:
             raise NotHeld("the agent is ended for a change")
         turn = _Turn(self._agent)
         try:
-            return await self._hand(turn, prompt, act.sender)
+            return await self._hand(
+                turn, prompt, act.sender, window_text=window_text)
         except TurnLost as lost:
             if turn.by_gate:
                 raise GateClosed(self._closed_by()) from lost
             raise
 
     async def _hand(self, turn: _Turn, prompt: str | list[dict],
-                    sender: object | None = None) -> TurnEnd:
+                    sender: object | None = None, *,
+                    window_text: str | None = None) -> TurnEnd:
         """Write the prompt into the record, with its sender, and hand it to
         the port as the running turn.  Nothing is awaited before the port has
         it, so the prompt stands before what the agent says to it."""
-        for update in turn.agent.prompt_updates(prompt):
-            self._record.add(update, sender)
         self._turning = turn
         try:
-            return await turn.agent.turn(prompt)
+            for update in turn.agent.prompt_updates(prompt):
+                self._record.add(update, sender)
+            if window_text is not None and self._prompt_scripts is not None:
+                job = asyncio.get_running_loop().create_task(
+                    self._prompt_scripts(
+                        self._folder, turn.agent.session_id, window_text))
+                self._prompt_jobs.add(job)
+                job.add_done_callback(self._prompt_jobs.discard)
+                job.add_done_callback(_retrieve)
+            end = await turn.agent.turn(prompt)
+            if turn.heard_text and not turn.cut and end.stop_reason != CANCELLED:
+                self._stop_pending = True
+            return end
         except TurnLost:
             # Queued before the turn's caller is answered.
             self._see_end(turn.agent)
@@ -1207,48 +1220,34 @@ class HeldHead:
 
     # The owed start
 
-    def _may_start(self) -> bool:
-        """Whether a turn the head sends itself may be handed over now.  None
-        may while a compaction waits, so that nothing goes in ahead of it."""
+    def _may_start(self, *, script_output: bool = False) -> bool:
+        """Whether the head may hand over its own turn now.
+
+        A queued compaction has priority except over delivery of output from
+        a Stop act that already owns the gate.
+        """
         return (self._closed_by() is None and not self._change_is_overdue()
-                and self._compacting not in self._waiting and self.held)
+                and (script_output or self._compacting not in self._waiting)
+                and self.held)
 
     async def _say(self, text: str | None,
-                   what: str = "the word to the head") -> bool:
-        """Give the standing agent the text as one turn, under the fixed line,
-        and say whether that turn was handed over and ended.  Nothing here
-        fails the act, and a turn that did not end is one line that names it
-        ``what`` and is not sent again."""
-        if text is None or not self._may_start():
-            return False
-        turn = _Turn(self._agent)
+                   what: str = "the word to the head", *,
+                   script_output: bool = False) -> None:
+        """Give the standing agent the text as one turn, under the fixed line.
+        Nothing here fails the act. A turn that did not end is reported as
+        ``what`` on standard error and is not sent again."""
+        if text is None or not self._may_start(script_output=script_output):
+            return
+        turn = _Turn(self._agent, marks_stop=not script_output)
         try:
             await self._hand(turn, f"{_FIXED_LINE}\n{text}")
         except (TurnLost, TurnFailed) as error:
             self._tell_turn(what, turn, error)
-            return False
-        return True
 
-    async def _ask_body(self, text: str, share: float) -> None:
-        """Write the notice's ``since`` and ``share``, then hand it over."""
-        if not self._may_start():
-            return
-        # Written before the turn: the head writes its snapshot inside it.
-        if not self._write_over(since=self._wall_clock(), share=share):
-            return
-        await self._say(text, "the notice")
-
-    async def _ask_for_snapshot_body(self, text: str) -> None:
-        """Hand the ask over, and write that it was made once its turn has
-        ended."""
-        # Written after the turn: the turn's own end writes its time first.
-        if await self._say(text):
-            self._write_over(touched=None)
-
-    async def _send_owed_start(self) -> None:
+    async def _send_owed_start(self, *, source: str) -> None:
         """Hand the session the role's start, where the entry owes one, naming
-        the session first where the runtime has a command for that.  Nothing
-        here fails the act."""
+        the session first where the runtime has a command for that.  Run any
+        start scripts before handing over their text with the role's start."""
         entry = self._entries.get(self._folder)
         if entry is None or not entry.start_owed or not self._may_start():
             return
@@ -1264,6 +1263,13 @@ class HeldHead:
 
             if not self._may_start():
                 return
+        script_text = None
+        start_scripts = self._runtime.start_scripts
+        if start_scripts is not None:
+            script_text = await self._cuttable(
+                start_scripts(self._folder, self._agent.session_id, source))
+            if not self._may_start():
+                return
         # Written false before the start is handed over, so a start an agent
         # dies of is never sent again.
         if not self._write_over(start_owed=False):
@@ -1273,6 +1279,8 @@ class HeldHead:
         self._end_compaction()
         # Made here, so that it says the team's record as it stands when sent.
         text = self._runtime.role_start(head_sentence(self._folder))
+        if script_text:
+            text = f"{text}\n\n{script_text}"
         start = _Turn(self._agent)
         try:
             await self._hand(start, text)
@@ -1311,7 +1319,8 @@ class HeldHead:
                     await self._hand(turn, _COMPACT)
                 except (TurnLost, TurnFailed) as error:
                     self._tell_turn("the compaction", turn, error)
-            await self._send_owed_start()
+            source = "compact" if act.compacted is True else "startup"
+            await self._send_owed_start(source=source)
         finally:
             self._end_compaction()
 
@@ -1382,10 +1391,14 @@ class HeldHead:
             self._releases -= 1
 
     async def _stopped_for_good(self, deadline: float) -> None:
-        await self._end_use(deadline)
-        if self._failure is not None:
-            self._retrying.cancel()
-            self._untold = False
-            self._line("its agent could not be ended")
-        if self._reports:
-            await asyncio.wait(set(self._reports))
+        try:
+            await self._end_use(deadline)
+            if self._failure is not None:
+                self._retrying.cancel()
+                self._untold = False
+                self._line("its agent could not be ended")
+            if self._reports:
+                await asyncio.wait(set(self._reports))
+        finally:
+            if self._prompt_jobs:
+                await asyncio.wait(set(self._prompt_jobs))

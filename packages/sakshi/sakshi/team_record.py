@@ -190,6 +190,14 @@ def head_sentence(folder: str) -> str:
     return f"Your folder: {folder}. Your roles: {said}."
 
 
+def roles_of(identity: HeadIdentity) -> list[str]:
+    """Read the head's roles in record order, or return an empty list."""
+    try:
+        return list(read_roles(_owner_folder(identity)).get(identity.folder, ()))
+    except TeamRecordFault:
+        return []
+
+
 def head_title(folder: str) -> str:
     """The title a head has in a window: its owner and number, followed by its
     roles where its owner's record holds them. A record that cannot be read is
@@ -200,8 +208,5 @@ def head_title(folder: str) -> str:
     """
     identity = identity_of_folder(folder)
     name = f"{identity.owner}/{identity.folder}"
-    try:
-        roles = read_roles(_owner_folder(identity)).get(identity.folder)
-    except TeamRecordFault:
-        return name
+    roles = roles_of(identity)
     return f"{name} — {', '.join(roles)}" if roles else name

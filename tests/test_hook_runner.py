@@ -1,0 +1,155 @@
+"""Configured hook execution and reporting."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import deque
+from typing import cast
+
+import pytest
+
+from foundation.outside_call import OutsideResult
+from sakshi import alerts
+from sakshi.hook_runner import HookRunner
+from sakshi.sakshi_settings import HookEntry, HookEvent, PARENT_SESSION_NAMES
+
+STOP = HookEvent.STOP
+OK = OutsideResult(0, b"", b"")
+FAILED = OutsideResult(2, b"discard this", b"first line\nsecond line")
+
+
+class Calls:
+    def __init__(self, *responses):
+        self.responses = deque(responses)
+        self.calls = []
+        self.now = 0.0
+
+    async def __call__(self, argv, **kwargs):
+        self.calls.append((argv, kwargs))
+        elapsed, result = self.responses.popleft()
+        self.now += elapsed
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
+def folder_of(repo, number=1):
+    return repo / ".ai-factory" / "architects" / "owner" / str(number)
+
+
+def runner_for(repo, entries, calls, reports):
+    return HookRunner(
+        entries=entries, call=calls,
+        parent_environment={**dict.fromkeys(PARENT_SESSION_NAMES, "parent"),
+                            "PATH": "/bin", "SAKSHI_HEAD": "old",
+                            "SAKSHI_STATE_DIR": "old"},
+        state_dir=repo / "state", report_failure=reports.append,
+        clock=lambda: calls.now)
+
+
+def test_matching_scripts_share_payload_environment_and_elapsed_budget(tmp_path):
+    folder = folder_of(tmp_path)
+    folder.mkdir(parents=True)
+    (folder.parent / "team.json").write_text(
+        '{"heads":[{"folder":"1","roles":["builder","architect"]}]}',
+        encoding="utf-8")
+    calls = Calls(
+        (2, OutsideResult(0, b"\r\nfirst \xff\n", b"")),
+        (3, FAILED),
+        (0, OutsideResult(0, b"\nsecond\n", b"")),
+        (5, TimeoutError("at the bound")),
+    )
+    reports = []
+    entries = [
+        HookEntry(STOP, "first\ncommand"),
+        HookEntry(cast(HookEvent, "SessionStart"), "other event"),
+        *(HookEntry(STOP, command) for command in ("fail", "second", "slow", "late")),
+    ]
+    runner = runner_for(tmp_path, entries, calls, reports)
+    assert asyncio.run(runner.run(
+        STOP, str(folder), "session", context_used=42, context_size=100
+    )) == "first �\n\nsecond"
+    assert reports == []
+    assert [argv for argv, _ in calls.calls] == [
+        ["/bin/sh", "-c", command]
+        for command in ("first\ncommand", "fail", "second", "slow")
+    ]
+    assert [options["bound"] for _, options in calls.calls] == [10, 8, 5, 5]
+    expected = {
+        "hook_event_name": "Stop", "session_id": "session", "cwd": str(tmp_path),
+        "folder": str(folder), "roles": ["builder", "architect"],
+        "context_used": 42, "context_size": 100,
+    }
+    payload = calls.calls[0][1]["stdin"]
+    for _, options in calls.calls:
+        assert options["stdin"] is payload
+        assert json.loads(payload) == expected
+        assert options["cwd"] == tmp_path
+        assert options["environment"] == {
+            "PATH": "/bin", "SAKSHI_HEAD": str(folder),
+            "SAKSHI_STATE_DIR": str(tmp_path / "state"),
+        }
+
+
+def test_failure_rows_follow_list_positions_across_heads(tmp_path, capsys):
+    reports = []
+    # Equal commands still have independent rows. The second stays successful.
+    first_row = [FAILED, OSError("could not start"), TimeoutError("bound"),
+                 FAILED, OK, FAILED, FAILED, FAILED]
+    responses = []
+    for result in first_row:
+        if isinstance(result, TimeoutError):
+            responses.append((10, result))
+        else:
+            responses.extend(((0, result), (0, OK)))
+    calls = Calls(*responses)
+    runner = runner_for(tmp_path, [HookEntry(STOP, "repeat")] * 2, calls, reports)
+
+    async def run():
+        for index in range(len(first_row)):
+            folder = folder_of(tmp_path, 1 + index % 2)
+            assert await runner.run(STOP, str(folder), "id") is None
+            assert len(reports) == (0 if index < 2 else 1 if index < 7 else 2)
+
+    asyncio.run(run())
+    assert reports == ["repeat", "repeat"]
+    assert json.loads(calls.calls[0][1]["stdin"])["roles"] == []
+    logs = capsys.readouterr().err.splitlines()
+    assert len(logs) == 4
+    assert "Stop" in logs[0] and str(folder_of(tmp_path)) in logs[0]
+    assert "first line\\nsecond line" in logs[0]
+    assert "bound" in logs[1]
+
+
+def test_cancellation_leaves_the_failure_row_intact(tmp_path):
+    reports = []
+    calls = Calls(*[(0, result) for result in
+                    (FAILED, FAILED, asyncio.CancelledError(), FAILED)])
+    runner = runner_for(tmp_path, [HookEntry(STOP, "one")], calls, reports)
+    folder = str(folder_of(tmp_path))
+
+    async def run():
+        await runner.run(STOP, folder, "id")
+        await runner.run(STOP, folder, "id")
+        with pytest.raises(asyncio.CancelledError):
+            await runner.run(STOP, folder, "id")
+        assert reports == []
+        await runner.run(STOP, folder, "id")
+
+    asyncio.run(run())
+    assert reports == ["one"]
+
+
+def test_script_failure_alert_has_fixed_lines(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "notify", lambda *args: sent.append(args))
+    settings = object()
+    alerts.report_script_failure(settings, tmp_path / "sakshi.log", "echo 'notice'")
+    assert sent == [(
+        settings,
+        "Script failing: echo 'notice'\n"
+        "Reason: it failed three times running, and the log says how: "
+        f"{tmp_path}/sakshi.log",
+        "stop",
+    )]

@@ -1,8 +1,8 @@
 """What Sakshi reports to the person, each in fixed lines: a failed review, a
 head that is not held, a head that is not compacted, a start that was
 refused, tickets not looked at, a ticket not started, a ticket whose run
-ended with ``FAIL``, the App's token that was not renewed, a time for a
-retrospective where no head is held to be told, a memory not looked at."""
+ended with ``FAIL``, the App's token that was not renewed, and a failing
+script (`report_script_failure`)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,17 @@ def report_review_failure(settings: NotificationSettingsProtocol,
         f"Review failed: {request.repository}#{request.number}",
         f"Reason: {_REVIEW_FAILURE_CLAUSES[reason]}",
         f"Head commit: {request.head_commit}",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_script_failure(settings: NotificationSettingsProtocol,
+                          log: Path, command: str) -> None:
+    """Report the third consecutive failure of a configured script."""
+    text = "\n".join([
+        f"Script failing: {command}",
+        "Reason: it failed three times running, and the log says how: "
+        f"{log}",
     ])
     notify(settings, text, "stop")
 
@@ -120,28 +131,5 @@ def report_token_not_renewed(settings: NotificationSettingsProtocol,
     text = "\n".join([
         f"GitHub token not renewed: {app_id}",
         f"Reason: the App gave no new token, and the log says why: {log}",
-    ])
-    notify(settings, text, "stop")
-
-
-def report_time_for_retrospective(settings: NotificationSettingsProtocol,
-                                  repository: Path) -> None:
-    """Compose and send the fixed two lines of a repository whose memory has
-    grown and whose list holds no head to tell, one send, as a stop."""
-    text = "\n".join([
-        f"Time for a retrospective: {repository}",
-        "Reason: its memory has grown, and I hold no head there to tell",
-    ])
-    notify(settings, text, "stop")
-
-
-def report_memory_not_looked_at(settings: NotificationSettingsProtocol,
-                                log: Path, repository: Path) -> None:
-    """Compose and send the fixed two lines of a repository whose memory was
-    not looked at, one send, as a stop. The text carries nothing of the
-    command's own words."""
-    text = "\n".join([
-        f"Memory not looked at: {repository}",
-        f"Reason: the look failed, and the log says why: {log}",
     ])
     notify(settings, text, "stop")

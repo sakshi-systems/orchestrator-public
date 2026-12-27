@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 
 from foundation.claude_facts import COMPACTION_SWITCH
 
+from .held_runtime import StartScriptsProtocol
 from .session_reader import SessionReader
 
 
@@ -15,6 +16,7 @@ class ClaudeRuntime:
 
     name = "claude"
     name_command = "/rename"
+    start_scripts: StartScriptsProtocol | None = None
 
     def role_start(self, line: str) -> str:
         # The session-start hook tells the head its line.

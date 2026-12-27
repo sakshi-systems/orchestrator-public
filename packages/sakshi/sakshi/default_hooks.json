@@ -1,0 +1,5 @@
+[
+  {"event": "SessionStart", "command": "sakshi script start"},
+  {"event": "Stop", "command": "sakshi script buffer"},
+  {"event": "Stop", "command": "sakshi script compaction"}
+]

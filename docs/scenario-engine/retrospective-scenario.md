@@ -37,7 +37,7 @@ It is run as
 orchestrator-launch run retrospective /path/to/project
 ```
 
-A head starts it once the team has agreed on the moment, or the person does. Sakshi does not: he says that it is time (When the memory has grown).
+A head starts it, or the person does. Where the person has switched it on, a script of Sakshi's tells the builder that it is time, and he starts it once the heads have agreed on [the moment](#the-moment) (The shipped scripts). Sakshi himself starts none.
 
 ## Who is called
 

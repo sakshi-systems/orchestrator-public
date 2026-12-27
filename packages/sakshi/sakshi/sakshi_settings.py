@@ -15,6 +15,8 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
+from importlib.resources import files
 from pathlib import Path
 from typing import NoReturn
 
@@ -39,9 +41,10 @@ PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
                         "CODEX_TOOL_CALL_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
               "telegram_chat_id", "telegram_alerts", "repositories",
-              "tickets", "retrospectives", "github_app")
+              "tickets", "github_app", "hooks")
 _REPOSITORY_KEYS = ("checkout", "team")
 _TICKETS_KEYS = ("checkout", "roadmap")
+_HOOK_KEYS = ("event", "command")
 _GITHUB_APP_KEYS = ("id", "key", "owner")
 _TEAM_KEYS = ("memory", "deadline_seconds", "roles", "musafir")
 _TEAM_REQUIRED = ("memory", "deadline_seconds")
@@ -106,12 +109,27 @@ class GitHubAppSettings:
     owner: str
 
 
+class HookEvent(StrEnum):
+    SESSION_START = "SessionStart"
+    USER_PROMPT_SUBMIT = "UserPromptSubmit"
+    STOP = "Stop"
+
+
+@dataclass(frozen=True)
+class HookEntry:
+    """A command to run at one of a held head's moments."""
+
+    event: HookEvent
+    command: str
+
+
 @dataclass(frozen=True)
 class SakshiSettings:
-    """Everything Sakshi reads from its settings file. An absent file
-    is no repository, no project whose tickets are looked at, no
-    repository whose memory is looked at and no GitHub App, a valid
-    Sakshi that refuses every request."""
+    """Everything Sakshi reads from its settings file.
+
+    With no file, Sakshi refuses every review request and runs
+    without ticket projects or a GitHub App. An absent hooks list
+    loads the shipped entries."""
 
     workspace_root: Path | None = None
     environment: list[str] = field(default_factory=list)
@@ -120,8 +138,8 @@ class SakshiSettings:
     telegram_alerts: list[str] = field(default_factory=list)
     repositories: dict[str, ReviewedRepository] = field(default_factory=dict)
     tickets: list[TicketProject] = field(default_factory=list)
-    retrospectives: list[Path] = field(default_factory=list)
     github_app: GitHubAppSettings | None = None
+    hooks: list[HookEntry] = field(default_factory=list)
 
 
 def _fail(key: str, requirement: str, path: Path) -> NoReturn:
@@ -319,20 +337,35 @@ def _tickets(value: object, path: Path) -> list[TicketProject]:
     return projects
 
 
-def _retrospectives(value: object, path: Path) -> list[Path]:
-    """The repositories whose memory is looked at, no two of them one
-    directory, in the file's order. An entry is named by its place in the
-    list."""
+def _hooks(value: object, path: Path) -> list[HookEntry]:
     if not isinstance(value, list):
-        _fail("retrospectives", "must be a list", path)
-    repositories: list[Path] = []
-    directories: dict[Path, str] = {}
+        _fail("hooks", "must be a list", path)
+    entries: list[HookEntry] = []
     for place, entry in enumerate(value):
-        key = f"retrospectives[{place}]"
-        repository = _absolute_path(key, entry, path)
-        _own_directory(key, repository, directories, path)
-        repositories.append(repository)
-    return repositories
+        key = f"hooks[{place}]"
+        if not isinstance(entry, dict):
+            _fail(key, "must be an object", path)
+        for name in entry:
+            if name not in _HOOK_KEYS:
+                _fail(f"{key}.{name}", "unknown key", path)
+        for name in _HOOK_KEYS:
+            if name not in entry:
+                _missing(f"{key}.{name}", path)
+        try:
+            event = HookEvent(entry["event"])
+        except ValueError:
+            _fail(f"{key}.event",
+                  "must be one of " + ", ".join(HookEvent), path)
+        command = entry["command"]
+        if not isinstance(command, str) or not command:
+            _fail(f"{key}.command", "must be a non-empty string", path)
+        entries.append(HookEntry(event=event, command=command))
+    return entries
+
+
+def _default_hooks(path: Path) -> list[HookEntry]:
+    resource = files("sakshi").joinpath("default_hooks.json")
+    return _hooks(json.loads(resource.read_text(encoding="utf-8")), path)
 
 
 def _github_app(value: object, path: Path) -> GitHubAppSettings:
@@ -366,7 +399,7 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
     try:
         os.lstat(path)
     except FileNotFoundError:
-        return SakshiSettings()
+        return SakshiSettings(hooks=_default_hooks(path))
     except OSError as e:
         raise SystemExit(f"Cannot read settings file {path}: {e}")
     try:
@@ -446,13 +479,11 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
     if "tickets" in data:
         tickets = _tickets(data["tickets"], path)
 
-    retrospectives: list[Path] = []
-    if "retrospectives" in data:
-        retrospectives = _retrospectives(data["retrospectives"], path)
-
     github_app = None
     if "github_app" in data:
         github_app = _github_app(data["github_app"], path)
+
+    hooks = _hooks(data["hooks"], path) if "hooks" in data else _default_hooks(path)
 
     # one seed directory names one source, across every team
     sources: dict[Path, tuple[str, str]] = {}
@@ -486,6 +517,6 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
         telegram_alerts=telegram_alerts,
         repositories=repositories,
         tickets=tickets,
-        retrospectives=retrospectives,
         github_app=github_app,
+        hooks=hooks,
     )

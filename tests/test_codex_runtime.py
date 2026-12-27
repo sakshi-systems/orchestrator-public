@@ -88,13 +88,14 @@ def test_no_command_without_the_adapter_of_this_release(
 def test_the_environment_gets_the_hooks_and_loses_another_codex(
         tmp_path) -> None:
     base = {"PATH": "/usr/bin", "CODEX_PATH": "/tools/codex",
-            "CODEX_CONFIG": "{}"}
+            "CODEX_CONFIG": "{}", "SAKSHI_STATE_DIR": str(tmp_path)}
     given = dict(base)
 
     environment = CodexRuntime(tmp_path).environment(base)
 
-    assert set(environment) == {"PATH", "CODEX_CONFIG"}
+    assert set(environment) == {"PATH", "CODEX_CONFIG", "SAKSHI_STATE_DIR"}
     assert environment["PATH"] == "/usr/bin"
+    assert environment["SAKSHI_STATE_DIR"] == str(tmp_path)
     assert json.loads(environment["CODEX_CONFIG"]) == CONFIG
     assert base == given
 

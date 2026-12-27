@@ -10,8 +10,9 @@ import pytest
 from sakshi.sakshi_settings import (
     SETTINGS_NAME,
     GitHubAppSettings,
+    HookEntry,
+    HookEvent,
     RoleSettings,
-    SakshiSettings,
     TicketProject,
     load_sakshi_settings,
 )
@@ -77,8 +78,12 @@ def _settings_file(tmp_path, payload) -> Path:
 def test_an_absent_file_is_no_repository(tmp_path) -> None:
     assert SETTINGS_NAME == "sakshi.json"
     settings = load_sakshi_settings(tmp_path / SETTINGS_NAME)
-    assert settings == SakshiSettings()
     assert settings.repositories == {}
+    assert settings.hooks == [
+        HookEntry(HookEvent.SESSION_START, "sakshi script start"),
+        HookEntry(HookEvent.STOP, "sakshi script buffer"),
+        HookEntry(HookEvent.STOP, "sakshi script compaction"),
+    ]
 
 
 def test_a_file_that_cannot_be_looked_for_is_refused(tmp_path) -> None:
@@ -202,6 +207,60 @@ def test_no_tickets_key_is_no_project(tmp_path) -> None:
     assert settings.tickets == []
 
 
+def test_no_hooks_key_loads_the_shipped_list(tmp_path) -> None:
+    settings = load_sakshi_settings(_settings_file(tmp_path, {}))
+    assert settings.hooks == [
+        HookEntry(HookEvent.SESSION_START, "sakshi script start"),
+        HookEntry(HookEvent.STOP, "sakshi script buffer"),
+        HookEntry(HookEvent.STOP, "sakshi script compaction"),
+    ]
+    assert settings.hooks[0].event is HookEvent.SESSION_START
+    assert settings.hooks[1].event is HookEvent.STOP
+
+
+def test_explicit_hooks_replace_the_shipped_list_in_order(tmp_path) -> None:
+    record_words = 'sakshi script user-words "/my projects" /work'
+    settings = load_sakshi_settings(_settings_file(tmp_path, {"hooks": [
+        {"event": "Stop", "command": "  custom-stop  "},
+        {"event": "UserPromptSubmit", "command": record_words},
+        {"event": "SessionStart", "command": "  custom-start  "},
+    ]}))
+    assert settings.hooks == [
+        HookEntry(HookEvent.STOP, "  custom-stop  "),
+        HookEntry(HookEvent.USER_PROMPT_SUBMIT, record_words),
+        HookEntry(HookEvent.SESSION_START, "  custom-start  "),
+    ]
+    assert settings.hooks[1].event is HookEvent.USER_PROMPT_SUBMIT
+
+
+def test_an_empty_hooks_list_disables_hooks(tmp_path) -> None:
+    settings = load_sakshi_settings(_settings_file(tmp_path, {"hooks": []}))
+    assert settings.hooks == []
+
+
+@pytest.mark.parametrize(("value", "key"), [
+    (None, "hooks"),
+    (["private-command"], "hooks[0]"),
+    ([{"event": "UnknownEvent", "command": "private-command"}], "hooks[0].event"),
+    ([{"event": [], "command": "private-command"}], "hooks[0].event"),
+    ([{"command": "private-command"}], "hooks[0].event"),
+    ([{"event": "Stop"}], "hooks[0].command"),
+    ([{"event": "Stop", "command": ""}], "hooks[0].command"),
+    ([{"event": "Stop", "command": ["private-command"]}], "hooks[0].command"),
+    ([{"event": "Stop", "command": "first"},
+      {"event": "Stop", "command": "second", "extra": "private-command"}],
+     "hooks[1].extra"),
+])
+def test_a_bad_hooks_entry_is_refused(tmp_path, value, key) -> None:
+    path = _settings_file(tmp_path, {"hooks": value})
+    with pytest.raises(SystemExit) as raised:
+        load_sakshi_settings(path)
+    message = str(raised.value)
+    assert str(path) in message
+    assert f"'{key}'" in message
+    assert "private-command" not in message
+
+
 @pytest.mark.parametrize(("entries", "needles"), [
     pytest.param([_project(), {"roadmap": "ROADMAP"}],
                  ("Missing 'tickets[1].checkout'",),
@@ -255,50 +314,14 @@ def test_two_checkouts_on_one_directory_refuse(tmp_path, lay_two) -> None:
     assert again not in message
 
 
-def test_retrospectives_load_in_the_file_s_order(tmp_path) -> None:
-    # neither path exists
-    settings = load_sakshi_settings(_settings_file(tmp_path, {
-        "retrospectives": ["/srv/checkouts/two", "/srv/checkouts/one"]}))
-    assert settings.retrospectives == [
-        Path("/srv/checkouts/two"), Path("/srv/checkouts/one")]
-
-
-def test_no_retrospectives_key_is_no_repository(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(tmp_path, _settings()))
-    assert settings.retrospectives == []
-
-
-@pytest.mark.parametrize(("value", "needles"), [
-    pytest.param("/srv/checkouts/name",
-                 ("'retrospectives'", "must be a list"), id="no-list"),
-    pytest.param(["/srv/checkouts/name", "relative"],
-                 ("'retrospectives[1]'", "must be an absolute path"),
-                 id="relative-path"),
-])
-def test_a_bad_retrospectives_value_is_refused(tmp_path, value,
-                                               needles) -> None:
-    path = _settings_file(tmp_path, {"retrospectives": value})
+def test_the_retired_retrospectives_key_is_refused(tmp_path) -> None:
+    repository = "/srv/checkouts/name"
+    path = _settings_file(tmp_path, {"retrospectives": [repository]})
     with pytest.raises(SystemExit) as raised:
         load_sakshi_settings(path)
     message = str(raised.value)
-    assert str(path) in message
-    for needle in needles:
-        assert needle in message
-
-
-@pytest.mark.parametrize("lay_two", [_spelled_twice, _linked_twice])
-def test_two_repositories_on_one_directory_refuse(tmp_path, lay_two) -> None:
-    directory, again = lay_two(tmp_path)
-    path = _settings_file(
-        tmp_path, {"retrospectives": [str(directory), again]})
-    with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
-    message = str(raised.value)
-    assert str(path) in message
-    assert "'retrospectives[1]'" in message
-    assert "names the same directory as 'retrospectives[0]'" in message
-    assert str(directory) not in message
-    assert again not in message
+    assert message == f"Invalid 'retrospectives' in {path} (unknown key)"
+    assert repository not in message
 
 
 def test_a_checkout_that_cannot_be_resolved_is_refused(
@@ -511,12 +534,8 @@ def _sentinel_payloads():
             ("'tickets[1].roadmap'", "must be one path component"),
             id="tickets-roadmap-separator"),
         pytest.param(lambda: {"retrospectives": SENTINEL},
-                     ("'retrospectives'", "must be a list"),
-                     id="retrospectives-string"),
-        pytest.param(lambda: {"retrospectives": [
-            "/srv/checkouts/name", f"relative/{SENTINEL}"]},
-            ("'retrospectives[1]'", "must be an absolute path"),
-            id="retrospectives-relative-path"),
+                     ("'retrospectives'", "unknown key"),
+                     id="retired-retrospectives-key"),
         pytest.param(lambda: {"github_app": SENTINEL},
                      ("'github_app'", "must be an object"),
                      id="github-app-string"),

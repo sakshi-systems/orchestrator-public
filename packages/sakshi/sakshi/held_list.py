@@ -21,7 +21,7 @@ from foundation.whole_file import write_whole
 LIST_NAME = "heads.json"
 
 _ENTRY_KEYS = ("folder", "runtime", "session", "model", "effort",
-               "start_owed", "since", "share", "touched")
+               "start_owed", "since")
 _TEXT_KEYS = ("session", "model", "effort")
 #: The runtime of an entry with no ``runtime``: such an entry was written
 #: before the field was, and all of those are Claude's.
@@ -35,10 +35,7 @@ class HeldEntry:
     is owed.
 
     ``since`` is the time a snapshot has to be newer than, in seconds since
-    1970.  ``share`` is the tenth of the window at the last notice, or
-    ``None`` where the next notice is the first.  ``touched`` is when the last
-    turn of the session ended, in seconds since 1970, or ``None`` once the
-    snapshot was asked for, until the next touch."""
+    1970."""
 
     folder: str
     runtime: str
@@ -47,8 +44,6 @@ class HeldEntry:
     effort: str
     start_owed: bool
     since: float
-    share: float | None
-    touched: float | None
 
 
 def _fail(key: str, requirement: str, path: Path) -> NoReturn:
@@ -89,11 +84,9 @@ def _entry(key: str, value: object, path: Path,
            runtimes: Collection[str]) -> HeldEntry:
     if not isinstance(value, dict):
         _fail(key, "must be an object", path)
-    # Under the value, so neither a ``runtime`` nor a ``touched`` that is
-    # written is replaced.  An entry with no ``touched`` was written before the
-    # field was.
-    value = {"runtime": _BEFORE_THE_FIELD, "touched": value.get("since"),
-             **value}
+    value = {"runtime": _BEFORE_THE_FIELD, **value}
+    value.pop("touched", None)
+    value.pop("share", None)
     for name in value:
         if name not in _ENTRY_KEYS:
             _fail(f"{key}.{name}", "unknown key", path)
@@ -119,12 +112,6 @@ def _entry(key: str, value: object, path: Path,
         _fail(f"{key}.start_owed", "must be a boolean", path)
     if not _finite_number(value["since"]):
         _fail(f"{key}.since", "must be a finite number", path)
-    share = value["share"]
-    if share is not None and (not _finite_number(share) or share <= 0):
-        _fail(f"{key}.share", "must be null or a finite number above 0", path)
-    touched = value["touched"]
-    if touched is not None and not _finite_number(touched):
-        _fail(f"{key}.touched", "must be null or a finite number", path)
     return HeldEntry(**value)
 
 

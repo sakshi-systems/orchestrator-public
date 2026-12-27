@@ -1,10 +1,9 @@
 """A held head's life: no load beside a living agent, the queue of its acts,
 the wait before a load, ``release`` and ``stop``, a wish laid over the entry,
-a change's bound, the entry's writes, the time of a touch, the owed start, what
-a load says, a compaction, the start after a compaction Sakshi did not send,
-the fill a look gives and the notice's turn, a failed close, a prompt of blocks
-and its sender's cancel, and the record of what the session said with the
-readers of it."""
+a change's bound, the entry's writes, the owed start, what a load says, a
+compaction, the start after a compaction Sakshi did not send, a failed close,
+a prompt of blocks and its sender's cancel, and the record of what the session
+said with the readers of it."""
 
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ from sakshi.agent_session import (
     PAGE_BOUNDS,
     AgentFailure,
     CompactionCompleted,
-    ContextFill,
     HeadSaid,
     HoldReason,
     TurnEnd,
@@ -28,7 +26,6 @@ from sakshi.agent_session import (
     TurnLost,
 )
 from sakshi.claude_runtime import ClaudeRuntime
-from sakshi.context_cycle import ContextCycle
 from sakshi.held_head import (
     ClosedBy,
     GateClosed,
@@ -38,7 +35,7 @@ from sakshi.held_head import (
     agent_environment,
 )
 from sakshi.held_list import HeldEntry
-from sakshi.session_record import RecordEntry
+from sakshi.session_record import RecordEntry, SessionRecord
 from tests.held_fakes import (
     BOTH,
     COMPACT,
@@ -56,6 +53,8 @@ from tests.held_fakes import (
     TURN,
     WALL,
     FakeSession,
+    OtherRuntime,
+    PromptCalls,
     Stand,
     compacts_on,
     end_of,
@@ -291,7 +290,7 @@ def test_a_new_session_waits_for_nothing(tmp_path):
 def test_heads_loaded_together_wait_side_by_side(tmp_path):
     async def main():
         other = HeldEntry(OTHER_FOLDER, "claude", "session-2", "opus", "high",
-                          False, PUT, None, WALL)
+                          False, PUT)
         stand = Stand(tmp_path, ENTRY, other)
         heads = [stand.head(FOLDER), stand.head(OTHER_FOLDER)]
         loads = [asyncio.create_task(head.load()) for head in heads]
@@ -567,8 +566,7 @@ def test_queued_wishes_are_each_laid_over_what_the_one_before_left(tmp_path):
         last = stand.opener.openings[-1]
         assert (last.session_id, last.model) == ("new-1", "sonnet")
         assert stand.entry == HeldEntry(
-            FOLDER, "claude", "new-1", "sonnet", "high", False, WALL, None,
-            WALL)
+            FOLDER, "claude", "new-1", "sonnet", "high", False, WALL)
         assert stand.opener.violations == []
 
     asyncio.run(main())
@@ -621,11 +619,12 @@ def test_a_change_cuts_the_running_turn_at_its_bound(tmp_path):
 def test_a_turn_queued_before_an_overdue_change_is_not_handed_over(tmp_path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
         gate = stand.opener.gate = asyncio.Event()
         first = asyncio.create_task(head.load())
         await stand.clock.advance(LOAD_WAIT)
-        turn = asyncio.create_task(head.turn("queued"))
+        turn = asyncio.create_task(head.turn("queued", window_text="queued"))
         opened = future()
         change = asyncio.create_task(head.load(SONNET, opened))
         await stand.clock.advance(TURN)
@@ -637,6 +636,7 @@ def test_a_turn_queued_before_an_overdue_change_is_not_handed_over(tmp_path):
         await soon(asyncio.gather(first, change))
         session = stand.opener.sessions[0]
         assert session.texts == []
+        assert calls == []
         assert session.closed
         assert stand.opener.openings[-1].model == "sonnet"
         assert opened.result() == "session-1"
@@ -707,8 +707,7 @@ def test_the_entry_is_written_once_after_the_opening(tmp_path):
         assert await soon(opened) == "new-1"
         assert stand.entries.writes == 1
         assert stand.entry == HeldEntry(
-            FOLDER, "claude", "new-1", "opus", "high", True, WALL, None,
-            WALL)
+            FOLDER, "claude", "new-1", "opus", "high", True, WALL)
         stand.opener.sessions[0].release_turn()
         await soon(load)
 
@@ -727,7 +726,6 @@ def test_a_newly_listed_head_takes_its_since_at_the_write(tmp_path):
         stand.opener.gate.set()
         await soon(load)
         assert stand.entry.since == WALL + 60.0
-        assert stand.entry.share is None
 
     asyncio.run(main())
 
@@ -736,72 +734,49 @@ def test_a_newly_listed_head_takes_its_since_at_the_write(tmp_path):
     HeldWish(None, None, None, "session-2", False),
     NEW,
 ])
-def test_another_session_begins_since_and_share_anew(tmp_path, wish):
+def test_another_session_begins_since_anew(tmp_path, wish):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6, touched=None))
+        stand = Stand(tmp_path, ENTRY)
         head = stand.head()
         load = asyncio.create_task(head.load(wish))
         await stand.clock.advance(LOAD_WAIT)
         await soon(load)
         assert stand.entry.since == WALL
-        assert stand.entry.share is None
-        assert stand.entry.touched == stand.entry.since
 
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("touched", [WALL - 60.0, None])
 @pytest.mark.parametrize("wish, model, effort", [
     (SONNET, "sonnet", "high"),
     (HeldWish(None, None, "medium", None, False), "opus", "medium"),
 ])
-def test_a_changed_model_or_effort_keeps_since_and_share(
-        tmp_path, wish, model, effort, touched):
+def test_a_changed_model_or_effort_keeps_since(
+        tmp_path, wish, model, effort):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6, touched=touched))
+        stand = Stand(tmp_path, ENTRY)
         head = stand.head()
         load = asyncio.create_task(head.load(wish))
         await stand.clock.advance(LOAD_WAIT)
         await soon(load)
         assert (stand.entry.model, stand.entry.effort) == (model, effort)
-        assert (stand.entry.since, stand.entry.share) == (PUT, 0.6)
-        assert stand.entry.touched == touched
+        assert stand.entry.since == PUT
 
     asyncio.run(main())
 
 
-class TouchReader:
-    """A listener that keeps, with each word, the entry's ``touched`` as it
-    stands when the word is told."""
-
-    def __init__(self, stand: Stand) -> None:
-        self.stand = stand
-        self.heard: list[tuple[str, float | None]] = []
-
-    def said(self, text: str) -> None:
-        self.heard.append((text, self.stand.entry.touched))
-
-    def filled(self, fill: ContextFill) -> None:
-        pass
-
-
-@pytest.mark.parametrize("listened", [True, False],
-                         ids=["a-listener", "no-listener"])
-def test_a_turns_end_is_written_as_the_last_touch(tmp_path, listened):
+def test_head_said_reaches_the_listener_without_writing_the_entry(tmp_path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
         head = stand.head()
-        listener = TouchReader(stand)
-        if listened:
-            head.listen(listener)
+        listener = Listener()
+        head.listen(listener)
         session = await stand.loaded(head)
-        stand.wall.now = WALL + 60.0
+        writes = stand.entries.writes
 
         session.tell(HeadSaid("done"))
 
-        assert (stand.entry.since, stand.entry.touched) == (PUT, WALL + 60.0)
-        assert listener.heard == (
-            [("done", WALL + 60.0)] if listened else [])
+        assert listener.texts == ["done"]
+        assert stand.entries.writes == writes
         await soon(head.stop())
 
     asyncio.run(main())
@@ -973,6 +948,144 @@ def test_the_start_is_no_longer_owed_when_it_is_handed_over(tmp_path):
 
 #: The head's line of a folder with no record on disk.
 UNRECORDED = f"Your folder: {FOLDER}. Your roles: none recorded."
+
+
+@pytest.mark.parametrize("act,source,script_text", [
+    ("owed load", "startup", "start notice"),
+    ("settled load", None, None),
+    ("completed compact", "compact", "reload skills"),
+    ("external compact", "compact", "reload skills"),
+    ("unconfirmed compact", "startup", None),
+])
+def test_start_scripts_run_only_for_an_owed_start(
+        tmp_path, act, source, script_text):
+    async def main():
+        calls = []
+        handed = []
+
+        async def scripts(folder, session_id, source):
+            calls.append((folder, session_id, source, stand.entry.start_owed))
+            return script_text
+
+        entry = OWING if act == "owed load" else ENTRY
+        stand = Stand(tmp_path, replace(entry, runtime="other"),
+                      runtimes={"other": OtherRuntime(scripts)})
+
+        def prepare(session):
+            def on_turn(text):
+                handed.append((text, stand.entry.start_owed))
+                if text == COMPACT and act == "completed compact":
+                    session.tell(CompactionCompleted())
+            session.on_turn = on_turn
+
+        stand.opener.prepare = prepare
+        head = stand.head()
+        session = await stand.loaded(head)
+        expected = []
+        if act in {"completed compact", "unconfirmed compact"}:
+            assert head.compact()
+            expected.append((COMPACT, True))
+        elif act == "external compact":
+            session.tell(CompactionCompleted())
+        await settle()
+        if source is not None:
+            assert calls == [(FOLDER, session.session_id, source, True)]
+            prompt = f"$other-architect {UNRECORDED}"
+            if script_text is not None:
+                prompt += f"\n\n{script_text}"
+            expected.append((prompt, False))
+        else:
+            assert calls == []
+        assert handed == expected
+        assert stand.entry.start_owed is False
+        await soon(head.stop())
+        assert stand.not_compacted == (
+            [FOLDER] if act == "unconfirmed compact" else [])
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("returns_text_on_cancel", [False, True])
+def test_stop_cuts_start_scripts_and_leaves_the_start_owed(
+        tmp_path, returns_text_on_cancel):
+    async def main():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def scripts(folder, session_id, source):
+            entered.set()
+            try:
+                await finish.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                if returns_text_on_cancel:
+                    return "start notice"
+                raise
+
+        stand = Stand(tmp_path, replace(OWING, runtime="other"),
+                      runtimes={"other": OtherRuntime(scripts)})
+        head = stand.head()
+        load = asyncio.create_task(head.load())
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(entered.wait())
+        assert stand.entry.start_owed is True
+        await soon(head.stop())
+        if returns_text_on_cancel:
+            await soon(load)
+        else:
+            with pytest.raises(GateClosed) as closed:
+                await soon(load)
+            assert closed.value.by is ClosedBy.STOP
+        assert cancelled.is_set()
+        assert stand.opener.sessions[0].prompts == []
+        assert stand.entry.start_owed is True
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("sent_compact", [False, True])
+def test_compaction_during_start_scripts_keeps_the_original_source(
+        tmp_path, sent_compact):
+    async def main():
+        entered = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+
+        async def scripts(folder, session_id, source):
+            calls.append((folder, session_id, source))
+            entered.set()
+            await finish.wait()
+            return "start notice"
+
+        entry = replace(ENTRY if sent_compact else OWING, runtime="other")
+        stand = Stand(tmp_path, entry, runtimes={"other": OtherRuntime(scripts)})
+        head = stand.head()
+        load = asyncio.create_task(head.load())
+        await stand.clock.advance(LOAD_WAIT)
+        before = []
+        if sent_compact:
+            await soon(load)
+            assert head.compact()
+            before.append(COMPACT)
+        await soon(entered.wait())
+        session = stand.opener.sessions[0]
+        assert session.prompts == before
+        assert stand.entry.start_owed is True
+        await stand.wall.advance(100)
+        session.tell(CompactionCompleted())
+        finish.set()
+        await soon(load)
+        await settle()
+        assert calls == [(FOLDER, session.session_id, "startup")]
+        assert session.prompts == [
+            *before, f"$other-architect {UNRECORDED}\n\nstart notice"]
+        assert stand.entry.since == WALL + 100
+        assert stand.entry.start_owed is False
+        await soon(head.stop())
+        assert stand.not_compacted == []
+
+    asyncio.run(main())
 
 
 def test_a_runtime_that_names_no_session_is_handed_the_start_alone(tmp_path):
@@ -1314,18 +1427,18 @@ def test_a_compaction_asked_during_a_load_s_rename_takes_the_start(tmp_path):
 def test_the_list_holds_the_start_owed_from_the_compaction_to_the_start(
         tmp_path):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6))
+        stand = Stand(tmp_path, ENTRY)
         head = stand.head()
         session = await stand.loaded(head)
-        handed: list[tuple[str, bool, float | None]] = []
+        handed: list[tuple[str, bool]] = []
         session.on_turn = lambda text: handed.append(
-            (text, stand.entry.start_owed, stand.entry.share))
+            (text, stand.entry.start_owed))
         assert head.compact()
         await settle()
         assert handed == [
-            (COMPACT, True, None),
-            (RENAME, True, None),
-            (START, False, None),
+            (COMPACT, True),
+            (RENAME, True),
+            (START, False),
         ]
         await soon(head.stop())
 
@@ -1516,7 +1629,7 @@ def test_a_compaction_during_a_turn_is_followed_by_the_start_before_what_waits(
 def test_a_compaction_of_an_idle_head_is_followed_by_the_start_at_once(
         tmp_path):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6))
+        stand = Stand(tmp_path, ENTRY)
         head = stand.head()
         session = await stand.loaded(head)
         await stand.wall.advance(100)
@@ -1611,7 +1724,7 @@ def test_a_compaction_of_a_head_taken_off_the_list_does_nothing(tmp_path):
 def test_a_compaction_heard_once_new_acts_are_refused_leaves_the_start_owed(
         tmp_path):
     async def main():
-        stand = Stand(tmp_path, replace(ENTRY, share=0.6))
+        stand = Stand(tmp_path, ENTRY)
         head = stand.head()
         session = await stand.loaded(head)
         head.refuse_new()
@@ -1626,179 +1739,14 @@ def test_a_compaction_heard_once_new_acts_are_refused_leaves_the_start_owed(
     asyncio.run(main())
 
 
-# The notice
-
-HALF = ContextFill(100_000, 200_000)
-
-
 class Listener:
     """Records what a head gives its listener."""
 
     def __init__(self) -> None:
         self.texts: list[str] = []
-        self.fills: list[ContextFill] = []
 
     def said(self, text: str) -> None:
         self.texts.append(text)
-
-    def filled(self, fill: ContextFill) -> None:
-        self.fills.append(fill)
-
-
-def cycled(stand: Stand) -> HeldHead:
-    """A head with its context cycle as its listener."""
-    head = stand.head()
-    head.listen(ContextCycle(FOLDER, head=head, entries=stand.entries))
-    return head
-
-
-def test_a_look_gives_the_last_fill_the_agent_told(tmp_path):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
-        listener = Listener()
-        head.listen(listener)
-        session = await stand.loaded(head)
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == []
-        session.tell(ContextFill(10, 100))
-        assert listener.fills == []
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == [ContextFill(10, 100)]
-        session.tell(ContextFill(20, 100))
-        session.tell(ContextFill(30, 100))
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == [ContextFill(10, 100), ContextFill(30, 100)]
-        await soon(head.stop())
-
-    asyncio.run(main())
-
-
-def test_no_fill_is_given_while_an_act_runs_or_waits(tmp_path):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
-        listener = Listener()
-        head.listen(listener)
-        session = await stand.loaded(head)
-        session.blocked.update({"one", "two"})
-        first = asyncio.create_task(head.turn("one"))
-        second = asyncio.create_task(head.turn("two"))
-        await settle()
-        session.tell(HALF)
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == []
-        session.release_turn()
-        await soon(first)
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == []
-        session.release_turn()
-        await soon(second)
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == [HALF]
-        await soon(head.stop())
-
-    asyncio.run(main())
-
-
-def test_a_fill_of_the_agent_before_is_not_given(tmp_path):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
-        listener = Listener()
-        head.listen(listener)
-        first = await stand.loaded(head)
-        first.tell(HALF)
-        load = asyncio.create_task(head.load(SONNET))
-        await stand.clock.advance(LOAD_WAIT)
-        await soon(load)
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == []
-        stand.opener.sessions[1].tell(ContextFill(10, 100))
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == [ContextFill(10, 100)]
-        await soon(head.stop())
-
-    asyncio.run(main())
-
-
-def test_no_fill_is_given_once_new_acts_are_refused(tmp_path):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
-        listener = Listener()
-        head.listen(listener)
-        session = await stand.loaded(head)
-        session.tell(HALF)
-        head.refuse_new()
-        await stand.clock.advance(IDLE_LOOK)
-        assert listener.fills == []
-        await soon(head.stop())
-
-    asyncio.run(main())
-
-
-def test_the_list_holds_since_and_share_when_the_notice_is_handed_over(
-        tmp_path):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = cycled(stand)
-        session = await stand.loaded(head)
-        handed: list[tuple[float, float | None]] = []
-        session.on_turn = lambda text: handed.append(
-            (stand.entry.since, stand.entry.share))
-        await stand.wall.advance(100)
-        session.tell(HALF)
-        assert session.texts == []
-        await stand.clock.advance(IDLE_LOOK)
-        assert handed == [(WALL + 100, 0.5)]
-        assert len(session.texts) == 1
-        await soon(head.stop())
-
-    asyncio.run(main())
-
-
-def test_a_notice_refused_for_the_quota_is_one_line_and_not_sent_again(
-        tmp_path, capsys):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = cycled(stand)
-        session = await stand.loaded(head)
-        session.on_turn = lambda text: session.answers.update(
-            {text: TurnFailed("quota", "the provider's words")})
-        session.tell(HALF)
-        await stand.clock.advance(IDLE_LOOK)
-        assert (stand.entry.since, stand.entry.share) == (WALL, 0.5)
-        await stand.clock.advance(IDLE_LOOK)
-        assert len(session.texts) == 1
-        assert (stand.entry.since, stand.entry.share) == (WALL, 0.5)
-        await soon(head.stop())
-
-    asyncio.run(main())
-    assert lines(capsys) == [f"Head {FOLDER}: the notice failed (quota)"]
-
-
-def test_a_notice_that_cannot_be_recorded_leaves_the_watch_standing(
-        tmp_path, capsys):
-    async def main():
-        stand = Stand(tmp_path, ENTRY)
-        head = cycled(stand)
-        session = await stand.loaded(head)
-        stand.entries.failing = {1}
-        session.tell(HALF)
-        await stand.clock.advance(IDLE_LOOK)
-        assert session.texts == []
-        assert stand.entry == ENTRY
-        session.end()
-        await stand.clock.advance(IDLE_LOOK)
-        await stand.clock.advance(LOAD_WAIT)
-        assert len(stand.opener.openings) == 2
-        await soon(head.stop())
-
-    asyncio.run(main())
-    [line] = lines(capsys)
-    assert line.startswith(f"Head {FOLDER}: since, share could not be written")
-
 
 # A failed close
 
@@ -2090,9 +2038,11 @@ def test_a_load_the_head_queued_and_the_gate_cut_tells_nothing(
 
 def test_a_turn_with_no_agent_is_not_held(tmp_path):
     async def main():
-        head = Stand(tmp_path, ENTRY).head()
+        calls = PromptCalls()
+        head = Stand(tmp_path, ENTRY).head(prompt_scripts=calls.record)
         with pytest.raises(NotHeld):
-            await soon(head.turn("hello"))
+            await soon(head.turn("hello", window_text="hello"))
+        assert calls == []
 
     asyncio.run(main())
 
@@ -2100,16 +2050,18 @@ def test_a_turn_with_no_agent_is_not_held(tmp_path):
 def test_a_turn_s_outcomes_reach_its_caller(tmp_path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
         session = await stand.loaded(head)
         session.answers = {"failed": TurnFailed("transient", "no"),
                            "lost": TurnLost("gone")}
         with pytest.raises(TurnFailed):
-            await soon(head.turn("failed"))
+            await soon(head.turn("failed", window_text="failed"))
         assert head.held
         with pytest.raises(TurnLost):
             await soon(head.turn("lost"))
         assert session.texts == ["failed", "lost"]
+        assert calls == [(FOLDER, session.session_id, "failed")]
 
     asyncio.run(main())
 
@@ -2153,12 +2105,13 @@ def test_blocks_reach_the_port_as_given_and_stand_with_their_sender(tmp_path):
 def test_a_cancel_takes_a_waiting_turn_out(tmp_path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
         session = await stand.loaded(head)
         session.blocked.add("one")
         his = object()
         one = asyncio.create_task(head.turn("one", his))
-        two = asyncio.create_task(head.turn("two", his))
+        two = asyncio.create_task(head.turn("two", his, window_text="two"))
         three = asyncio.create_task(head.turn("three", object()))
         await settle()
         head.cancel(his)
@@ -2170,6 +2123,7 @@ def test_a_cancel_takes_a_waiting_turn_out(tmp_path):
         assert await soon(one) == usual("one")
         assert await soon(three) == usual("three")
         assert session.texts == ["one", "three"]
+        assert calls == []
         assert [entry.update["content"]["text"]
                 for entry in await shown(head)] == ["one", "three"]
 
@@ -2179,10 +2133,11 @@ def test_a_cancel_takes_a_waiting_turn_out(tmp_path):
 def test_a_cancel_before_the_hand_over_takes_a_begun_turn_out(tmp_path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
         session = await stand.loaded(head)
         his = object()
-        turn = asyncio.create_task(head.turn("hello", his))
+        turn = asyncio.create_task(head.turn("hello", his, window_text="hello"))
         # One step of the loop: the caller has queued its act and the act has
         # begun, and the act's own task has not taken its first step.
         await asyncio.sleep(0)
@@ -2192,6 +2147,7 @@ def test_a_cancel_before_the_hand_over_takes_a_begun_turn_out(tmp_path):
         assert session.texts == []
         assert session.cancels == 0
         assert await shown(head) == []
+        assert calls == []
         assert await soon(head.turn("again", his)) == usual("again")
 
     asyncio.run(main())
@@ -2200,11 +2156,12 @@ def test_a_cancel_before_the_hand_over_takes_a_begun_turn_out(tmp_path):
 def test_a_cancel_of_the_running_turn_asks_the_port_once(tmp_path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
-        head = stand.head()
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
         session = await stand.loaded(head)
         session.blocked.add("work")
         his = object()
-        work = asyncio.create_task(head.turn("work", his))
+        work = asyncio.create_task(head.turn("work", his, window_text="work"))
         following = asyncio.create_task(head.turn("next", object()))
         await settle()
         head.cancel(his)
@@ -2213,6 +2170,8 @@ def test_a_cancel_of_the_running_turn_asks_the_port_once(tmp_path):
         assert head.held
         assert await soon(following) == usual("next")
         assert session.cancels == 1
+        assert session.texts == ["work", "next"]
+        assert calls == [(FOLDER, session.session_id, "work")]
 
     asyncio.run(main())
 
@@ -2266,11 +2225,11 @@ def test_a_cancel_while_sakshi_s_own_turns_run_reaches_nothing(tmp_path):
         session = await stand.loaded(head)
         his = object()
         await soon(head.turn("hello", his))
-        own = [COMPACT, RENAME, START, "[sakshi]\nthe notice"]
+        own = [COMPACT, RENAME, START, "[sakshi]\nthe message"]
         compacts_on(session, COMPACT)
         session.blocked.update(own)
         assert head.compact()
-        head.ask("the notice", 0.5)
+        head.tell("the message")
         for word in own:
             await settle()
             assert session.texts[-1] == word
@@ -2302,6 +2261,33 @@ def test_a_cancel_on_an_idle_head_reaches_nothing(tmp_path):
 # The record
 
 
+def test_a_prompt_whose_record_write_fails_is_not_handed_over(
+        tmp_path, monkeypatch):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
+        session = await stand.loaded(head)
+        add = SessionRecord.add
+        error = RuntimeError("second block could not be recorded")
+
+        def fail_second(record, update, sender=None):
+            if update["content"]["text"] == "second":
+                raise error
+            return add(record, update, sender)
+
+        monkeypatch.setattr(SessionRecord, "add", fail_second)
+        blocks = [{"type": "text", "text": text} for text in ("first", "second")]
+        with pytest.raises(RuntimeError) as caught:
+            await soon(head.turn(blocks, window_text="first\n\nsecond"))
+        assert caught.value is error
+        assert session.prompts == []
+        assert calls == []
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
 def test_every_prompt_stands_in_the_record_before_what_is_said_to_it(tmp_path):
     async def main():
         stand = Stand(tmp_path, OWING)
@@ -2313,12 +2299,12 @@ def test_every_prompt_stands_in_the_record_before_what_is_said_to_it(tmp_path):
 
         stand.opener.prepare = prepare
         await stand.loaded(head)
-        head.ask("the notice", 0.5)
+        head.tell("the message")
         await settle()
         await soon(head.turn("hello"))
 
         entries = await shown(head)
-        prompts = [RENAME, START, "[sakshi]\nthe notice", "hello"]
+        prompts = [RENAME, START, "[sakshi]\nthe message", "hello"]
         assert [entry.update["content"]["text"] for entry in entries] == [
             text for prompt in prompts for text in (prompt, f"to {prompt}")]
         handed = [entry.update for entry in entries[::2]]
@@ -2476,6 +2462,7 @@ def test_the_agent_s_environment_is_the_parent_s_made_the_head_s():
         "CODEX_SESSION_ID": "parent-session",
         "CODEX_TOOL_CALL_ID": "parent-call",
         "SAKSHI_HEAD": "another-head",
+        "SAKSHI_STATE_DIR": "/state/sakshi",
         "DISABLE_AUTO_COMPACT": "0",
         "": "empty",
         "A=B": "equals",
@@ -2488,5 +2475,6 @@ def test_the_agent_s_environment_is_the_parent_s_made_the_head_s():
         "PATH": "/usr/bin",
         "HOME": "/home/someone",
         "SAKSHI_HEAD": FOLDER,
+        "SAKSHI_STATE_DIR": "/state/sakshi",
         "DISABLE_AUTO_COMPACT": "1",
     }

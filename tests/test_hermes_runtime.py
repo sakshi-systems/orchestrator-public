@@ -1,7 +1,7 @@
 """What a Hermes head's runtime gives: its name, no command for a session's
 name, the role's start with the head's line, the command of the held heads'
-profile, the environment without the head's address, and a reader for each
-opening."""
+profile, the environment without Sakshi's head and state paths, and a reader
+for each opening."""
 
 from __future__ import annotations
 
@@ -22,9 +22,9 @@ def test_the_command_is_hermes_under_the_heads_profile() -> None:
         "hermes", "-p", "sakshi-heads", "acp"]
 
 
-def test_the_environment_loses_the_head_s_address_alone() -> None:
+def test_the_environment_loses_sakshi_s_head_and_state_paths() -> None:
     base = {"PATH": "/usr/bin", "HOME": "/home/someone",
-            "SAKSHI_HEAD": "/work/head"}
+            "SAKSHI_HEAD": "/work/head", "SAKSHI_STATE_DIR": "/state/sakshi"}
     given = dict(base)
 
     environment = HermesRuntime().environment(base)

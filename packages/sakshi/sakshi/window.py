@@ -112,7 +112,8 @@ class WindowHeadsProtocol(Protocol):
         wait alone."""
 
     async def prompt(self, folder: str, blocks: list,
-                     sender: object | None) -> str:
+                     sender: object | None, *,
+                     window_text: str | None = None) -> str:
         """Hand the blocks to that head as they came, as one turn of this
         sender, and give the turn's stop reason once it has ended.  Raises
         ``HeadRefused``.
@@ -424,9 +425,15 @@ class _Window:
                    sender: _Place | None) -> None:
         """Hand a prompt to its head and answer it once its turn has ended and
         everything the turn said has been sent."""
+        window_text = "\n\n".join(
+            block["text"] for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        )
         outcome: str | _Refused
         try:
-            outcome = await self._heads.prompt(folder, blocks, sender)
+            outcome = await self._heads.prompt(
+                folder, blocks, sender, window_text=window_text)
         except HeadRefused as refused:
             outcome = _prompt_refused(refused, folder)
         # Nothing is awaited from the turn's return to the first look, so the

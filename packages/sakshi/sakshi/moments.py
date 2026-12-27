@@ -8,9 +8,11 @@ Nothing is printed here: a line is returned, and saying it is the caller's.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from typing import BinaryIO
 
 from foundation.locator import FolderFormFault
 
@@ -20,6 +22,25 @@ from .team_record import head_sentence
 _SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "fish"))
 
 PS_TIMEOUT = 5  # seconds, the bound of one `ps` call
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"{value} is not a JSON constant")
+
+
+def read_session_start(stdin: BinaryIO) -> tuple[str, str] | None:
+    """Read the native session ID and source, preserving the harness's values."""
+    try:
+        payload = json.loads(
+            stdin.read().decode("utf-8"), parse_constant=_reject_constant)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    session_id, source = payload.get("session_id"), payload.get("source")
+    if isinstance(session_id, str) and session_id and isinstance(source, str) and source:
+        return session_id, source
+    return None
 
 
 def session_start_text(environment: Mapping[str, str]) -> str | None:

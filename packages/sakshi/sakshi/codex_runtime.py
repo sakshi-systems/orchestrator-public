@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .adapter import CODEX, adapter_folder, commands_folder, installed
 from .codex_reader import CodexReader
+from .held_runtime import StartScriptsProtocol
 
 # The two hooks Sakshi gives a held head's Codex, each with the hash by which
 # Codex trusts it.  Codex silently passes over a hook whose hash does not fit,
@@ -47,6 +48,7 @@ class CodexRuntime:
 
     name = "codex"
     name_command = "/rename"
+    start_scripts: StartScriptsProtocol | None = None
 
     def __init__(self, state: Path) -> None:
         # Nothing is read here: the runtime is made on machines without Codex

@@ -1,52 +1,28 @@
 """One head's context cycle over real files: a good snapshot compacts once, a
 path through a link names the same file, any other file is refused in one text,
 a text that ends in no word does nothing, and nor does a word while a
-compaction is under way or one of a head with no entry.
-
-A fill asks for one notice at half of the window and one at each further tenth,
-below a half the notices begin anew, and a head with no entry is asked
-nothing."""
+compaction is under way or one of a head with no entry."""
 
 from __future__ import annotations
 
 import os
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from sakshi.agent_session import ContextFill
 from sakshi.context_cycle import ContextCycle
 from sakshi.held_list import HeldEntry, HeldList
-from tests.held_fakes import PUT, WALL
+from tests.held_fakes import PUT
 
 
 class Head:
     """A stand-in for the head: it counts the compactions asked of it, records
-    what it is told and asked, and writes each share over its entry as the head
-    does."""
+    what it is told."""
 
     def __init__(self, *, compacting: bool = False) -> None:
         self.compacting = compacting
         self.compactions = 0
         self.told: list[str] = []
-        self.asked: list[tuple[str, float]] = []
-        self.begun_anew = 0
-        #: The list and the folder whose entry takes each share.
-        self.entries: HeldList | None = None
-        self.folder: str | None = None
-
-    def ask(self, text: str, share: float) -> None:
-        self.asked.append((text, share))
-        self._write_share(share)
-
-    def begin_notices_anew(self) -> None:
-        self.begun_anew += 1
-        self._write_share(None)
-
-    def _write_share(self, share: float | None) -> None:
-        entry = self.entries.get(self.folder)
-        self.entries.put(replace(entry, share=share))
 
     def compact(self) -> bool:
         self.compactions += 1
@@ -62,13 +38,11 @@ def folder_of(tmp_path: Path) -> Path:
     return folder
 
 
-def cycle_of(tmp_path: Path, folder: Path, head: Head,
-             share: float | None = None) -> ContextCycle:
+def cycle_of(tmp_path: Path, folder: Path, head: Head) -> ContextCycle:
     """The cycle of a listed head of the folder."""
     entry = HeldEntry(str(folder), "claude", "session-1", "opus", "high", False,
-                      PUT, share, WALL)
+                      PUT)
     entries = HeldList(tmp_path / "heads.json", [entry])
-    head.entries, head.folder = entries, str(folder)
     return ContextCycle(str(folder), head=head, entries=entries)
 
 
@@ -82,19 +56,9 @@ def written(path: Path, at: float = PUT + 1) -> Path:
 def refusal_of(folder: Path) -> str:
     return (
         "Not compacted: the path you named is no file of yours that lies in "
-        f"{folder} and is newer than the last notice or compaction. Write "
+        f"{folder} and is newer than the last compaction. Write "
         "your snapshot there, then say it again, on the last line of an "
         "answer and alone on it:\n"
-        "COMPACT_READY <absolute path of the snapshot>")
-
-
-def notice_of(folder: Path, percent: int, used: int, size: int) -> str:
-    return (
-        f"Your context is {percent}% full: {used} of {size} tokens. When your "
-        "work comes to a pause, are you ready to compact? Write your snapshot "
-        f"into {folder} first, after this message. Then end any answer with "
-        "this as its last line, alone on it, and Sakshi compacts the session "
-        "and starts you again:\n"
         "COMPACT_READY <absolute path of the snapshot>")
 
 
@@ -255,68 +219,3 @@ def test_a_word_of_a_head_not_listed_does_nothing(tmp_path: Path):
 
     assert head.compactions == 0
     assert head.told == []
-
-
-def test_a_notice_is_asked_at_half_and_at_each_further_tenth(tmp_path: Path):
-    folder = folder_of(tmp_path)
-    head = Head()
-    cycle = cycle_of(tmp_path, folder, head)
-
-    cycle.filled(ContextFill(98_000, 200_000))
-    assert head.asked == []
-
-    cycle.filled(ContextFill(100_000, 200_000))
-    half = (notice_of(folder, 50, 100_000, 200_000), 0.5)
-    assert head.asked == [half]
-
-    cycle.filled(ContextFill(118_000, 200_000))
-    assert head.asked == [half]
-
-    cycle.filled(ContextFill(120_000, 200_000))
-    sixth = (notice_of(folder, 60, 120_000, 200_000), 0.6)
-    assert head.asked == [half, sixth]
-
-    cycle.filled(ContextFill(120_000, 200_000))
-    assert head.asked == [half, sixth]
-    assert head.begun_anew == 0
-
-
-def test_a_fill_that_jumps_tenths_asks_one_notice(tmp_path: Path):
-    folder = folder_of(tmp_path)
-    head = Head()
-    cycle = cycle_of(tmp_path, folder, head)
-
-    cycle.filled(ContextFill(90_000, 200_000))
-    cycle.filled(ContextFill(144_000, 200_000))
-
-    assert head.asked == [(notice_of(folder, 72, 144_000, 200_000), 0.7)]
-
-
-def test_a_fill_below_a_half_begins_the_notices_anew(tmp_path: Path):
-    folder = folder_of(tmp_path)
-    head = Head()
-    cycle = cycle_of(tmp_path, folder, head, share=0.7)
-
-    cycle.filled(ContextFill(90_000, 200_000))
-
-    assert head.begun_anew == 1
-    assert head.entries.get(str(folder)).share is None
-    assert head.asked == []
-
-    cycle.filled(ContextFill(100_000, 200_000))
-
-    assert head.asked == [(notice_of(folder, 50, 100_000, 200_000), 0.5)]
-
-
-def test_a_fill_of_a_head_not_listed_asks_nothing(tmp_path: Path):
-    folder = folder_of(tmp_path)
-    head = Head()
-    cycle = ContextCycle(str(folder), head=head, entries=HeldList(
-        tmp_path / "heads.json", []))
-
-    cycle.filled(ContextFill(100_000, 200_000))
-    cycle.filled(ContextFill(90_000, 200_000))
-
-    assert head.asked == []
-    assert head.begun_anew == 0
-    assert not (tmp_path / "heads.json").exists()

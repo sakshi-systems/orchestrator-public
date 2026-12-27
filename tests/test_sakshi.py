@@ -45,7 +45,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from pwd import struct_passwd
 
@@ -67,18 +68,19 @@ from sakshi.heads_door import (
     serve_heads,
 )
 from sakshi.login_service import LoginService
-from sakshi.memory_word import Said, read_said
 from sakshi.review_door import ask
 from sakshi.review_intake import ReviewIntake
 from sakshi.reviews import ReviewRequest
 from sakshi.sakshi import DoorFault, _run_for_a_service, _stay
-from sakshi.sakshi_settings import PARENT_SESSION_NAMES
+from sakshi.sakshi_settings import PARENT_SESSION_NAMES, HookEvent, SakshiSettings
 from sakshi.seeds import SeedFault
 from sakshi.system_daemon import SystemDaemon
 from sakshi.systemd_service import SystemdService
 from sakshi.ticket_state import ProjectState, read_record
 
-from tests.held_fakes import ENTRY, FOLDER, FakeClock, FakeOpener
+from tests.held_fakes import (
+    ENTRY, FOLDER, FakeClock, FakeOpener, settle, soon, until,
+)
 from tests.test_adapter import lay
 from tests.test_review_run import FakeRuntime
 
@@ -830,12 +832,13 @@ def test_the_stop_ends_the_heads_between_the_reviews_and_the_runtime(
     assert order == ["cancelled", "heads", "runtime"]
 
 
-def _command(*args: str) -> subprocess.CompletedProcess:
+def _command(*args: str, input_data: bytes | None = None,
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """One run of the `sakshi` command to its end."""
     return subprocess.run(
         [sys.executable, "-m", "sakshi.sakshi", *args],
-        cwd=str(REPO), stdin=subprocess.DEVNULL, capture_output=True,
-        timeout=TIMEOUT,
+        cwd=str(REPO), stdin=subprocess.DEVNULL if input_data is None else None,
+        input=input_data, env=env, capture_output=True, timeout=TIMEOUT,
     )
 
 
@@ -967,6 +970,83 @@ def test_the_root_holds_a_head_on_every_runtime(tmp_path) -> None:
     assert sakshi_module._HELD_RUNTIMES["hermes"](tmp_path).name == "hermes"
     [command] = sakshi_module._HELD_RUNTIMES["codex"](tmp_path).command()
     assert Path(command).is_relative_to(tmp_path)
+
+
+def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
+    state = _short("state")
+    repository = _short("repo")
+    owner = repository / ".ai-factory/architects/someone"
+    claude = replace(ENTRY, folder=str(owner / "01"))
+    codex = replace(ENTRY, folder=str(owner / "02"), runtime="codex",
+                    session="session-2")
+    hermes = replace(ENTRY, folder=str(owner / "03"), runtime="hermes",
+                     session="session-3", start_owed=True)
+    (state / "heads.json").write_text(
+        json.dumps({"heads": [asdict(entry) for entry in (claude, codex, hermes)]}),
+        encoding="utf-8")
+    opener = FakeOpener(FakeClock(),
+                        heads_by_session={hermes.session: hermes.folder})
+    runtimes = {}
+    runners = []
+    calls = []
+    real_held_heads = sakshi_module.HeldHeads
+
+    class Runner:
+        def __init__(self, *, state_dir, **kwargs):
+            runners.append(state_dir)
+
+        async def run(self, event, folder, session_id, **fields):
+            calls.append((event, folder, session_id, fields))
+            return "start notice"
+
+    def held_heads(**kwargs):
+        runtimes.update(kwargs["runtimes"])
+        return real_held_heads(**kwargs)
+
+    monkeypatch.setattr(sakshi_module, "HookRunner", Runner)
+    monkeypatch.setattr(sakshi_module, "HeldHeads", held_heads)
+    monkeypatch.setattr(sakshi_module, "AcpOpener", lambda bounds: opener)
+    monkeypatch.setattr(sakshi_module, "PAGE_BOUNDS", PAGE_BOUNDS._replace(load_wait=0.0))
+    inherited = str(repository / "other-state")
+    monkeypatch.setenv("SAKSHI_STATE_DIR", inherited)
+
+    async def scenario() -> None:
+        staying = asyncio.create_task(_stay(state))
+        try:
+            async with asyncio.timeout(TIMEOUT):
+                while (len(opener.openings) < 3
+                       or not any(session.prompts for session in opener.sessions
+                                  if session.session_id == hermes.session)):
+                    if staying.done():
+                        staying.result()
+                    await asyncio.sleep(0.05)
+        finally:
+            staying.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+
+    assert {opening.runtime: opening.environment["SAKSHI_STATE_DIR"]
+            for opening in opener.openings
+            if opening.runtime != "hermes"} == {
+                "claude": str(state), "codex": str(state)}
+    [hermes_opening] = [opening for opening in opener.openings
+                        if opening.runtime == "hermes"]
+    assert "SAKSHI_HEAD" not in hermes_opening.environment
+    assert "SAKSHI_STATE_DIR" not in hermes_opening.environment
+    assert os.environ["SAKSHI_STATE_DIR"] == inherited
+    assert {name for name, runtime in runtimes.items()
+            if runtime.start_scripts is not None} == {"hermes"}
+    assert sakshi_module._HELD_RUNTIMES["hermes"](state).start_scripts is None
+    assert runners == [state]
+    assert calls == [
+        (HookEvent.SESSION_START, hermes.folder, hermes.session, {"source": "startup"})]
+    [session] = [session for session in opener.sessions
+                 if session.session_id == hermes.session]
+    assert session.prompts == [
+        f"/agent-architect Your folder: {hermes.folder}. "
+        "Your roles: none recorded.\n\nstart notice"]
 
 
 def test_an_unknown_runtime_is_a_usage_error() -> None:
@@ -1206,6 +1286,102 @@ def test_an_open_window_is_closed_after_the_heads_have_stopped(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("runtime", ["claude", "codex", "hermes"])
+def test_a_window_prompt_runs_its_scripts_and_drains_before_windows_close(
+        runtime, monkeypatch) -> None:
+    state = _short("state")
+    repository = _short("repo")
+    folder = str(repository / ".ai-factory/architects/someone/01")
+    entry = replace(ENTRY, folder=folder, runtime=runtime)
+    (state / "heads.json").write_text(
+        json.dumps({"heads": [asdict(entry)]}), encoding="utf-8")
+    (state / "sakshi.json").write_text(json.dumps({"hooks": [
+        {"event": "UserPromptSubmit", "command": "record-words"},
+    ]}), encoding="utf-8")
+    opener = FakeOpener(FakeClock(), heads_by_session={entry.session: folder})
+    monkeypatch.setattr(sakshi_module, "AcpOpener", lambda bounds: opener)
+    monkeypatch.setattr(sakshi_module, "PAGE_BOUNDS",
+                        PAGE_BOUNDS._replace(load_wait=0.0))
+    blocks = [
+        {"type": "text", "text": "  [sakshi]\nhello "},
+        {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+        {"type": "text", "text": "\tagain\n"},
+    ]
+    calls = []
+
+    async def scenario() -> None:
+        first_job = asyncio.get_running_loop().create_future()
+        second_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def call(argv, *, cwd, environment, bound, stdin):
+            calls.append((argv, cwd, json.loads(stdin)))
+            if len(calls) == 1:
+                first_job.set_result(asyncio.current_task())
+                return OutsideResult(0, b"script stdout\n", b"")
+            second_started.set()
+            await soon(release.wait())
+            return OutsideResult(0, b"", b"")
+
+        monkeypatch.setattr(sakshi_module, "call_outside", call)
+        staying = asyncio.create_task(_stay(state))
+        try:
+            async with (_window(state) as (observer, observer_writer),
+                        _window(state) as (reader, writer)):
+                loaded = await _window_answer(
+                    reader, writer, 1, "session/load", {"sessionId": folder})
+                assert loaded["result"] == {}
+                answer = await _window_answer(
+                    reader, writer, 2, "session/prompt",
+                    {"sessionId": folder, "prompt": blocks})
+                assert answer["result"] == {"stopReason": "end_turn"}
+                job = await soon(first_job)
+                await soon(job)
+                await settle()
+                [session] = opener.sessions
+                assert not session.closed
+                assert session.prompts == [blocks]
+
+                answer = await _window_answer(
+                    reader, writer, 3, "session/prompt",
+                    {"sessionId": folder, "prompt": blocks})
+                assert answer["result"] == {"stopReason": "end_turn"}
+                await soon(second_started.wait())
+                assert session.prompts == [blocks, blocks]
+                writer.close()
+                await soon(writer.wait_closed())
+
+                os.kill(os.getpid(), signal.SIGTERM)
+                await until(lambda: session.closed)
+                assert not staying.done()
+                listed = await _window_answer(
+                    observer, observer_writer, 1, "session/list", {})
+                assert [head["sessionId"]
+                        for head in listed["result"]["sessions"]] == [folder]
+
+                release.set()
+                assert await _window_end(observer) == b""
+            await soon(staying)
+            assert session.prompts == [blocks, blocks]
+        finally:
+            release.set()
+            if not staying.done():
+                staying.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await soon(staying)
+
+    asyncio.run(scenario())
+    expected = (["/bin/sh", "-c", "record-words"], repository, {
+        "hook_event_name": "UserPromptSubmit",
+        "folder": folder,
+        "session_id": entry.session,
+        "cwd": str(repository),
+        "roles": [],
+        "prompt": "  [sakshi]\nhello \n\n\tagain\n",
+    })
+    assert calls == [expected, expected]
+
+
 def _ticket_projects() -> tuple[Path, list[dict]]:
     """A checkout and the `tickets` of a settings file that list it."""
     checkout = _short("checkout")
@@ -1293,25 +1469,15 @@ def test_with_no_project_listed_no_outside_call_is_made(
     assert calls == []
 
 
-def _listed_tickets() -> dict:
-    """The settings' key under which a project's tickets are looked at."""
-    return {"tickets": _ticket_projects()[1]}
-
-
-def _listed_memory() -> dict:
-    """The settings' key under which a repository's memory is looked at."""
-    return {"retrospectives": [str(_short("memory"))]}
-
-
-@pytest.mark.parametrize("listed", [_listed_tickets, _listed_memory])
 def test_the_stop_cuts_a_look_before_the_doors_close(
-        git_stand, monkeypatch, listed) -> None:
+        git_stand, monkeypatch) -> None:
     order: list[str] = []
     state = _stop_fixture(git_stand)
     settings_path = state / "sakshi.json"
     payload = json.loads(settings_path.read_text(encoding="utf-8"))
+    _checkout, tickets = _ticket_projects()
     settings_path.write_text(
-        json.dumps({**payload, **listed()}), encoding="utf-8")
+        json.dumps({**payload, "tickets": tickets}), encoding="utf-8")
 
     class RecordingIntake(ReviewIntake):
         def stop(self) -> None:
@@ -1460,50 +1626,6 @@ def test_the_looks_wait_for_the_first_asking_and_go_on_after_it_failed(
 
     asyncio.run(scenario())
     assert not (folder / "hosts.yml").exists()
-
-
-def test_the_memory_is_looked_at_while_the_first_asking_has_not_ended(
-        tmp_path, monkeypatch, sent) -> None:
-    state = _short("state")
-    grown = _short("grown")
-    small = _short("small")
-    (state / "sakshi.json").write_text(json.dumps({
-        **ALERTING, "github_app": _GITHUB_APP,
-        "retrospectives": [str(grown), str(small)]}), encoding="utf-8")
-    _sign_in_folder(tmp_path, monkeypatch)
-    parent_name = PARENT_SESSION_NAMES[0]
-    monkeypatch.setenv(parent_name, "of the parent")
-    calls: list[tuple[list[str], Path, dict]] = []
-    lines = {grown: 200, small: 0}
-
-    class HangingApp(_StandInApp):
-        async def installation(self):
-            await asyncio.sleep(30)
-
-    async def call(argv, *, cwd, environment, bound):
-        calls.append((list(argv), cwd, dict(environment)))
-        return OutsideResult(0, json.dumps({"roadmaps": [
-            {"roadmap": "ROADMAP", "lines": lines[cwd]}]}).encode(), b"")
-
-    monkeypatch.setattr(github_app_module, "GitHubApp", HangingApp)
-    monkeypatch.setattr(sakshi_module, "call_outside", call)
-    alert = f"Time for a retrospective: {grown}\n"
-
-    async def scenario() -> None:
-        staying = asyncio.ensure_future(_stay(state))
-        async with asyncio.timeout(TIMEOUT):
-            while len(calls) < 2 or not any(alert in text for text in sent):
-                await asyncio.sleep(0.05)
-        os.kill(os.getpid(), signal.SIGTERM)
-        await asyncio.wait_for(staying, TIMEOUT)
-
-    asyncio.run(scenario())
-    assert sorted((argv, cwd) for argv, cwd, _environment in calls) == sorted(
-        (["orchestrator", "closed", "--project-dir", str(repository)],
-         repository) for repository in (grown, small))
-    for _argv, _cwd, environment in calls:
-        assert parent_name not in environment
-    assert read_said(state / "retrospectives", grown) is Said.TOLD
 
 
 def test_the_token_is_laid_where_no_project_is_listed(
@@ -1733,6 +1855,375 @@ def test_team_without_a_repository_is_a_usage_error() -> None:
     assert _command("team").returncode == 2
 
 
+def test_buffer_uses_stdin_and_preserves_the_folder_spelling(tmp_path) -> None:
+    head = tmp_path / "tête"
+    head.mkdir()
+    # The byte count exceeds the threshold even though the character count does not.
+    (head / "buffer.md").write_bytes("é".encode() * 8192 + b"x")
+    folder = f"{head}/."
+    other_head = tmp_path / "other"
+    other_head.mkdir()
+    state = tmp_path / "state"
+
+    ended = _command(
+        "--state-dir", str(state), "script", "buffer",
+        input_data=json.dumps({"folder": folder}).encode(),
+        env={**os.environ, "SAKSHI_HEAD": str(other_head),
+             "PYTHONIOENCODING": "ascii:strict"},
+    )
+
+    assert (ended.returncode, ended.stderr) == (0, b"")
+    assert os.fsdecode(ended.stdout) == (
+        f"Your buffer {folder}/buffer.md is 16385 bytes, over 16 KB. Write a "
+        "snapshot out of it, distilled from the buffer and not from this "
+        "conversation, with where things stand; its first line says that it "
+        "was pressed out of the buffer. Then cut the buffer below 16384 bytes: "
+        "keep what nothing else would remind you to look for.\n"
+    )
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("size", [None, 16_383, 16_384],
+                         ids=["missing", "below-limit", "at-limit"])
+def test_buffer_is_silent_until_it_exceeds_the_limit(tmp_path, size) -> None:
+    if size is not None:
+        (tmp_path / "buffer.md").write_bytes(b"x" * size)
+    ended = _command("script", "buffer",
+                     input_data=json.dumps({"folder": str(tmp_path)}).encode())
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+
+
+def test_buffer_reports_a_metadata_failure(tmp_path) -> None:
+    folder = tmp_path / "file"
+    folder.touch()
+    ended = _command("script", "buffer",
+                     input_data=json.dumps({"folder": str(folder)}).encode())
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert str(folder / "buffer.md").encode() in ended.stderr
+
+
+def test_buffer_reports_a_failed_notice_write(tmp_path) -> None:
+    (tmp_path / "buffer.md").write_bytes(b"x" * 16_385)
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as sink:
+        ended = subprocess.run(
+            [sys.executable, "-m", "sakshi.sakshi", "script", "buffer"],
+            cwd=str(REPO),
+            input=json.dumps({"folder": str(tmp_path)}).encode(),
+            stdout=sink, stderr=subprocess.PIPE, timeout=TIMEOUT,
+        )
+
+    assert ended.returncode == 1
+    assert b"Cannot write buffer notice" in ended.stderr
+
+
+@pytest.mark.parametrize("payload", [
+    b"", b"{", b"[]", b"{}", b'{"folder": 1}', b'{"folder": "relative"}',
+    b'{"folder": "/head"} {}',
+    b'{"folder": "/head", "context_used": NaN}',
+    b'{"folder": "/head", "context_used": Infinity}',
+    b'{"folder": "/head", "context_used": -Infinity}',
+])
+def test_buffer_rejects_malformed_stdin(payload) -> None:
+    ended = _command("script", "buffer", input_data=payload)
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert ended.stderr
+
+
+@pytest.mark.parametrize("source", ["compact", "startup", "resume", "unknown", None])
+def test_start_uses_the_stdin_folder_and_speaks_for_the_source(tmp_path, source) -> None:
+    folder = tmp_path / "repo" / ".ai-factory" / "architects" / "request-owner" / "01"
+    other = folder.parent.parent / "environment-owner" / "02"
+    state = tmp_path / "state"
+    payload = {"folder": str(folder)}
+    if source is not None:
+        payload["source"] = source
+
+    ended = _command(
+        "--state-dir", str(state), "script", "start",
+        input_data=json.dumps(payload).encode(),
+        env={**os.environ, "SAKSHI_HEAD": str(other), "SAKSHI_STATE_DIR": str(state)},
+    )
+
+    expected = b"The user's slug: request-owner\n"
+    if source == "compact":
+        expected += (
+            b"This compaction unloaded every skill: what still stands of a skill in "
+            b"your context is an excerpt and not a load, so a skill is loaded again "
+            b"when its time comes. A head runs its start before anything else, the "
+            b"next step of the summary included: the summary is not its memory.\n"
+        )
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, expected, b"")
+    assert not folder.exists()
+    assert not state.exists()
+
+
+def test_start_accepts_utf8_with_ascii_standard_streams() -> None:
+    payload = '{"folder": "/repo/.ai-factory/architects/café/01"}'
+    ended = _command(
+        "script", "start", input_data=payload.encode("utf-8"),
+        env={**os.environ, "PYTHONIOENCODING": "ascii:strict"},
+    )
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (
+        0, "The user's slug: café\n".encode("utf-8"), b"",
+    )
+
+
+def test_start_rejects_invalid_utf8_with_surrogateescape() -> None:
+    ended = _command(
+        "script", "start",
+        input_data=b'{"folder": "/repo/.ai-factory/architects/owner\xff/01"}',
+        env={**os.environ, "PYTHONIOENCODING": "utf-8:surrogateescape"},
+    )
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert b"Cannot read start input" in ended.stderr
+
+
+@pytest.mark.parametrize("payload, diagnostic", [
+    (b"{", b"Cannot read start input"),
+    (b'{"folder": "/repo/.ai-factory/architects/owner/01"} {}', b"Cannot read start input"),
+    (b"[]", b"'folder'"),
+    (b"{}", b"'folder'"),
+    (b'{"folder": 1}', b"'folder'"),
+    (b'{"folder": "relative"}', b"Invalid start folder"),
+    (b'{"folder": "/repo/.ai-factory/architects/owner/./01"}', b"Invalid start folder"),
+    (b'{"folder": "/repo/.ai-factory/architects/owner/head"}', b"Invalid start folder"),
+])
+def test_start_rejects_malformed_stdin_and_invalid_folders(payload, diagnostic) -> None:
+    ended = _command("script", "start", input_data=payload)
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert diagnostic in ended.stderr
+
+
+def test_compaction_runs_without_a_daemon(tmp_path) -> None:
+    folder = tmp_path / ".ai-factory/architects/café/01"
+    state = tmp_path / "state"
+    state.mkdir()
+    ended = _command(
+        "script", "compaction",
+        input_data=json.dumps({
+            "folder": str(folder), "context_used": 50, "context_size": 100,
+        }).encode("utf-8"),
+        env={**os.environ, "SAKSHI_STATE_DIR": str(state), "PYTHONIOENCODING": "ascii:strict"},
+    )
+
+    assert (ended.returncode, ended.stderr) == (0, b"")
+    assert os.fsencode(folder) in ended.stdout
+    assert ended.stdout.endswith(b"COMPACT_READY <absolute path of the snapshot of this conversation>\n")
+
+
+def test_retrospective_runs_without_a_daemon(tmp_path) -> None:
+    repository = tmp_path / "dépôt"
+    memory = repository / ".ai-factory"
+    memory.mkdir(parents=True)
+    (memory / "ROADMAP.md").write_text("- [x] finished\n" * 60, encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    ended = _command(
+        "script", "retrospective", str(other), str(repository),
+        input_data=json.dumps({"cwd": str(repository), "roles": ["builder"]}).encode("utf-8"),
+        env={**os.environ, "SAKSHI_STATE_DIR": str(state), "PYTHONIOENCODING": "ascii:strict"},
+    )
+
+    assert (ended.returncode, ended.stderr) == (0, b"")
+    assert ended.stdout.startswith(f"It is time for a retrospective of {repository.resolve()}.\n".encode())
+
+
+def _user_words(*folders: Path, **payload) -> subprocess.CompletedProcess:
+    return _command(
+        "script", "user-words", *(str(folder) for folder in folders),
+        input_data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    )
+
+
+def test_user_words_appends_exact_utf8_with_the_local_date_and_time(tmp_path) -> None:
+    root = tmp_path / "family"
+    repository = root / "dépôt"
+    repository.mkdir(parents=True)
+    directory = root / "user-words"
+    directory.mkdir()
+    zone = timezone(timedelta(hours=6))
+    before = datetime.now(zone)
+    previous = "Earlier entry · déjà\n".encode("utf-8")
+    for day in (before, before + timedelta(days=1)):
+        (directory / f"{day:%Y-%m-%d}.md").write_bytes(previous)
+    prompt = "  Привет\n\n café\n  "
+    payload = {"cwd": str(repository), "prompt": prompt,
+               "session_id": "abcdefghijk", "hook_event_name": "UserPromptSubmit"}
+
+    ended = _command(
+        "--state-dir", str(tmp_path / "state"), "script", "user-words", str(root),
+        input_data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        env={**os.environ, "TZ": "UTC-6", "PYTHONIOENCODING": "ascii:strict"},
+    )
+
+    after = datetime.now(zone)
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+    assert not (tmp_path / "state").exists()
+    changed = [path for path in directory.iterdir() if path.read_bytes() != previous]
+    assert len(changed) == 1
+    assert (changed[0].name, changed[0].read_bytes()) in [
+        (f"{stamp:%Y-%m-%d}.md",
+         previous + f"## {stamp:%H:%M} +0600 · dépôt · abcdefgh\n\n{prompt}\n\n".encode("utf-8"))
+        for stamp in (before, after)
+    ]
+
+
+@pytest.mark.parametrize("inner_first", [False, True])
+def test_user_words_uses_the_first_resolved_folder_including_equality(
+    tmp_path, inner_first,
+) -> None:
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    folder_link = tmp_path / "folder-link"
+    folder_link.symlink_to(inner, target_is_directory=True)
+    cwd_link = tmp_path / "cwd-link"
+    cwd_link.symlink_to(inner, target_is_directory=True)
+    folders = (folder_link, outer) if inner_first else (outer, folder_link)
+    chosen, other = (inner, outer) if inner_first else (outer, inner)
+
+    ended = _user_words(*folders, cwd=str(cwd_link), prompt=" \t\n ", session_id="short")
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+    daily, = (chosen / "user-words").glob("*.md")
+    assert daily.read_bytes().endswith(" · inner · short\n\n \t\n \n\n".encode("utf-8"))
+    assert not (other / "user-words").exists()
+
+
+@pytest.mark.parametrize(("repository_name", "prompt"), [
+    ("family-extra", "outside"),
+    ("family", ""),
+])
+def test_user_words_skips_nonmatching_folders_and_empty_messages(
+    tmp_path, repository_name, prompt,
+) -> None:
+    root = tmp_path / "family"
+    root.mkdir()
+    repository = tmp_path / repository_name
+    repository.mkdir(exist_ok=True)
+
+    ended = _user_words(root, cwd=str(repository), prompt=prompt, session_id="test")
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+    assert not (root / "user-words").exists()
+    assert not (repository / "user-words").exists()
+
+
+@pytest.mark.parametrize(("payload", "diagnostic"), [
+    (b"{", b"Cannot read user-words input"),
+    (b"{} {}", b"Cannot read user-words input"),
+    (b'{"prompt":"\xff"}', b"Cannot read user-words input"),
+    (b"[]", b"JSON object"),
+    (b'{"prompt":true,"cwd":"/repo","session_id":"s"}', b"'prompt'"),
+    (b'{"prompt":"","cwd":"","session_id":"s"}', b"'cwd'"),
+    (b'{"prompt":"x","cwd":"/repo\\u0000","session_id":"s"}', b"'cwd'"),
+    (b'{"prompt":"x","cwd":1,"session_id":"s"}', b"'cwd'"),
+    (b'{"prompt":"x","cwd":"/repo","session_id":""}', b"'session_id'"),
+    (b'{"prompt":"x","cwd":"/repo","session_id":1}', b"'session_id'"),
+])
+def test_user_words_refuses_bad_input(tmp_path, payload, diagnostic) -> None:
+    ended = _command("script", "user-words", str(tmp_path), input_data=payload)
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert diagnostic in ended.stderr
+    assert not (tmp_path / "user-words").exists()
+
+
+def test_user_words_reports_a_filesystem_failure(tmp_path) -> None:
+    occupied = tmp_path / "user-words"
+    occupied.write_bytes(b"existing file")
+
+    ended = _user_words(tmp_path, cwd=str(tmp_path), prompt="text", session_id="test")
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert b"Cannot record user-words" in ended.stderr
+    assert occupied.read_bytes() == b"existing file"
+
+
+def test_user_words_refuses_a_repository_path_to_a_file(tmp_path) -> None:
+    repository = tmp_path / "repo"
+    repository.touch()
+
+    ended = _user_words(tmp_path, cwd=str(repository), prompt="text", session_id="test")
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    assert b"'cwd' must point to a directory" in ended.stderr
+    assert not (tmp_path / "user-words").exists()
+
+
+@pytest.mark.parametrize("component", ["directory", "daily-file"])
+def test_user_words_appends_through_symlinks_in_the_journal_destination(
+    tmp_path, component,
+) -> None:
+    root = tmp_path / "family"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    journal = root / "user-words"
+    if component == "directory":
+        journal.symlink_to(outside, target_is_directory=True)
+    else:
+        journal.mkdir()
+
+    zone = timezone(timedelta(hours=6))
+    before = datetime.now(zone)
+    previous = "Earlier entry · déjà\n".encode("utf-8")
+    existing = {}
+    for day in (before, before + timedelta(days=1)):
+        name = f"{day:%Y-%m-%d}.md"
+        target = outside / name
+        existing[name] = previous
+        target.write_bytes(previous)
+        if component == "daily-file":
+            (journal / name).symlink_to(target)
+
+    prompt = "  Привет\n\n café\n  "
+    payload = {"cwd": str(root), "prompt": prompt, "session_id": "abcdefghijk"}
+    ended = _command(
+        "script", "user-words", str(root),
+        input_data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        env={**os.environ, "TZ": "UTC-6", "PYTHONIOENCODING": "ascii:strict"},
+    )
+
+    after = datetime.now(zone)
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+    actual = {path.name: path.read_bytes() for path in outside.iterdir()}
+    assert actual in [
+        {
+            **existing,
+            f"{stamp:%Y-%m-%d}.md": previous
+            + f"## {stamp:%H:%M} +0600 · family · abcdefgh\n\n{prompt}\n\n".encode("utf-8"),
+        }
+        for stamp in (before, after)
+    ]
+
+
+@pytest.mark.parametrize("args", [
+    ("script",),
+    ("script", "unknown"),
+    ("script", "buffer", "extra"),
+    ("script", "compaction", "extra"),
+    ("script", "start", "extra"),
+    ("script", "retrospective"),
+    ("script", "user-words"),
+])
+def test_a_malformed_script_call_is_a_usage_error(args) -> None:
+    ended = _command(*args)
+
+    assert (ended.returncode, ended.stdout) == (2, b"")
+    assert ended.stderr.startswith(b"usage:")
+
+
 @pytest.mark.parametrize("args", [
     ("hook",),
     ("hook", "compact"),
@@ -1758,32 +2249,217 @@ HEAD_LINE = f"Your folder: {HEAD_FOLDER}. Your roles: none recorded.\n"
 def test_the_hook_asks_about_no_process_of_a_session_said_to_be_held(
         monkeypatch, capfd, held, head, out, asks) -> None:
     asked: list[int] = []
+    read = []
+    loaded = []
+    write = os.write
+    stdout = sys.stdout.fileno()
 
     def read_process(pid, columns) -> None:
         asked.append(pid)
 
+    class EmptyInput(io.BytesIO):
+        def read(self, *args):
+            read.append(capfd.readouterr().out)
+            return b""
+
+    def short_write(descriptor, data):
+        return write(descriptor, data[:7] if descriptor == stdout else data)
+
     monkeypatch.setattr(sakshi_module, "read_process", read_process)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(EmptyInput()))
+    monkeypatch.setattr(sakshi_module, "load_sakshi_settings", loaded.append)
     if head is None:
         monkeypatch.delenv("SAKSHI_HEAD", raising=False)
     else:
         monkeypatch.setenv("SAKSHI_HEAD", head)
 
-    status = sakshi_module._hook(
-        argparse.Namespace(moment="session-start", held=held))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", short_write)
+        status = sakshi_module._hook(
+            argparse.Namespace(moment="session-start", held=held))
 
     assert status == 0
-    assert capfd.readouterr().out == out
+    assert read == ([out] if out else [])
+    assert capfd.readouterr().out == ""
     assert bool(asked) is asks
+    assert loaded == []
 
 
+@pytest.mark.parametrize("payload", [None, b"{", b"\xff", b'{"session_id":"native-id"}'])
 def test_the_held_flag_of_the_hook_command_prints_the_head_s_line(
-        monkeypatch) -> None:
+        monkeypatch, payload) -> None:
     monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
 
-    ended = _command("hook", "session-start", "--held")
+    ended = _command("hook", "session-start", "--held", input_data=payload)
 
     assert ended.returncode == 0
     assert ended.stdout.decode() == HEAD_LINE
+
+
+def _native_start_input(
+        monkeypatch, source="startup", session_id="native-id") -> bytes:
+    payload = json.dumps({"session_id": session_id, "source": source,
+                          "cwd": "/harness/cwd", "roles": ["ignored"]}).encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
+    return payload
+
+
+def _held_start_hook() -> int:
+    return sakshi_module._hook(argparse.Namespace(moment="session-start", held=True))
+
+
+def test_a_native_start_with_broken_settings_keeps_the_head_line(
+        tmp_path, monkeypatch) -> None:
+    (tmp_path / "sakshi.json").write_text("{", encoding="utf-8")
+    payload = _native_start_input(monkeypatch)
+    ended = _command("hook", "session-start", "--held", input_data=payload,
+                     env={**os.environ, "SAKSHI_HEAD": HEAD_FOLDER,
+                          "SAKSHI_STATE_DIR": str(tmp_path)})
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, HEAD_LINE.encode(), b"")
+
+
+@pytest.mark.parametrize("selection", ["empty", "relative", "absolute", "absent"])
+def test_native_start_selects_only_an_absolute_override_or_the_process_home(
+        tmp_path, monkeypatch, capfd, selection) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    relative = repository / "state"
+    relative.mkdir()
+    home = tmp_path / "home"
+    default = home / ".local/state/sakshi"
+    default.mkdir(parents=True)
+    for directory in (repository, relative, default):
+        (directory / "sakshi.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(repository)
+    monkeypatch.setenv("HOME", str(home))
+    folder = str(repository / ".ai-factory/architects/someone/01")
+    monkeypatch.setenv("SAKSHI_HEAD", folder)
+    overrides = {"empty": "", "relative": "state", "absolute": str(relative)}
+    if selection == "absent":
+        monkeypatch.delenv("SAKSHI_STATE_DIR", raising=False)
+    else:
+        monkeypatch.setenv("SAKSHI_STATE_DIR", overrides[selection])
+    _native_start_input(monkeypatch)
+    loaded = []
+    resolved = []
+    built = []
+    calls = []
+    resolve = sakshi_module._state_dir
+
+    def resolve_state(value):
+        resolved.append(value)
+        return resolve(value)
+
+    def load(path):
+        loaded.append(path)
+        return SakshiSettings()
+
+    class Runner:
+        def __init__(self, *, state_dir, **kwargs):
+            built.append(state_dir)
+
+        async def run(self, event, folder, session_id, *, source):
+            calls.append((event, folder, session_id, source))
+            return "start notice"
+
+    monkeypatch.setattr(sakshi_module, "_state_dir", resolve_state)
+    monkeypatch.setattr(sakshi_module, "load_sakshi_settings", load)
+    monkeypatch.setattr(sakshi_module, "HookRunner", Runner)
+
+    assert _held_start_hook() == 0
+    line = f"Your folder: {folder}. Your roles: none recorded.\n"
+    if selection in {"empty", "relative"}:
+        assert capfd.readouterr().out == line
+        assert resolved == loaded == built == calls == []
+    else:
+        state = (default if selection == "absent" else relative).resolve()
+        assert capfd.readouterr().out == line + "start notice\n"
+        assert resolved == [overrides.get(selection)]
+        assert loaded == [state / "sakshi.json"]
+        assert built == [state]
+        assert calls == [(HookEvent.SESSION_START, folder, "native-id", "startup")]
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "compact", "future-source"])
+def test_native_start_runs_the_packaged_start_script(
+        tmp_path, monkeypatch, capfd, source) -> None:
+    monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(tmp_path))
+    _native_start_input(monkeypatch, source)
+    commands = []
+
+    async def outside(argv, *, stdin, **kwargs):
+        commands.append(argv)
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout:
+            stderr = io.StringIO()
+            status = sakshi_module.run_start_script(io.BytesIO(stdin), stdout, stderr)
+            stdout.seek(0)
+            return OutsideResult(status, stdout.read().encode(), stderr.getvalue().encode())
+
+    monkeypatch.setattr(sakshi_module, "call_outside", outside)
+
+    assert _held_start_hook() == 0
+    assert commands == [["/bin/sh", "-c", "sakshi script start"]]
+    expected = HEAD_LINE + "The user's slug: someone\n"
+    if source == "compact":
+        expected += (
+            "This compaction unloaded every skill: what still stands of a skill in "
+            "your context is an excerpt and not a load, so a skill is loaded again "
+            "when its time comes. A head runs its start before anything else, the "
+            "next step of the summary included: the summary is not its memory.\n")
+    assert capfd.readouterr().out == expected
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "compact", " future source "])
+def test_native_start_runs_only_start_entries_and_keeps_successful_text(
+        tmp_path, monkeypatch, capfdbinary, source) -> None:
+    repository = tmp_path / "repo"
+    folder = repository / ".ai-factory/architects/someone/01"
+    folder.mkdir(parents=True)
+    (folder.parent / "team.json").write_text(
+        '{"heads":[{"folder":"01","roles":["razor","navigator"]}]}', encoding="utf-8")
+    (tmp_path / "sakshi.json").write_text(json.dumps({"hooks": [
+        {"event": "SessionStart", "command": "first"},
+        {"event": "Stop", "command": "stop"},
+        {"event": "SessionStart", "command": "broken"},
+        {"event": "SessionStart", "command": "last"},
+    ]}), encoding="utf-8")
+    monkeypatch.setenv("SAKSHI_HEAD", str(folder))
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(tmp_path))
+    session_id = " native id "
+    _native_start_input(monkeypatch, source, session_id)
+    calls = []
+    fsencode = os.fsencode
+    head_line = f"Your folder: {folder}. Your roles: razor, navigator.\n"
+    encoded_hook_lines = []
+
+    def encode_path(value):
+        if isinstance(value, str) and value.endswith("\n"):
+            encoded_hook_lines.append(value)
+        return fsencode(value)
+
+    async def outside(argv, *, cwd, stdin, **kwargs):
+        command = argv[-1]
+        calls.append((argv, cwd, json.loads(stdin)))
+        output = "café" if command == "last" else command
+        return OutsideResult(int(command == "broken"), output.encode("utf-8") + b"\n", b"")
+
+    monkeypatch.setattr(sakshi_module, "call_outside", outside)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsencode", encode_path)
+        assert _held_start_hook() == 0
+    assert encoded_hook_lines == [head_line]
+    assert capfdbinary.readouterr().out == fsencode(head_line) + "first\n\ncafé\n".encode("utf-8")
+    payload = {
+        "hook_event_name": "SessionStart", "session_id": session_id, "source": source,
+        "cwd": str(repository), "folder": str(folder), "roles": ["razor", "navigator"],
+    }
+    assert calls == [
+        (["/bin/sh", "-c", command], repository, payload)
+        for command in ("first", "broken", "last")
+    ]
 
 
 def test_whether_a_sakshi_lives_is_asked_of_her_lock() -> None:

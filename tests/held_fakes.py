@@ -24,9 +24,11 @@ from sakshi.agent_session import (
     TurnLost,
 )
 from sakshi.claude_runtime import ClaudeRuntime
-from sakshi.held_head import ClosedBy, HeldHead, HeldWish
+from sakshi.held_head import (
+    ClosedBy, HeldHead, HeldWish, PromptScriptsProtocol, StopScriptsProtocol,
+)
 from sakshi.held_list import HeldEntry, HeldList
-from sakshi.held_runtime import HeldRuntimeProtocol
+from sakshi.held_runtime import HeldRuntimeProtocol, StartScriptsProtocol
 from sakshi.session_reader import SessionReader
 from sakshi.session_record import RecordEntry
 
@@ -54,6 +56,11 @@ async def until(predicate: Callable[[], object]) -> None:
     async with asyncio.timeout(WAIT):
         while not predicate():
             await asyncio.sleep(0.001)
+
+
+class PromptCalls(list[tuple[str, str, str]]):
+    async def record(self, folder: str, session_id: str, prompt: str) -> None:
+        self.append((folder, session_id, prompt))
 
 
 class FakeClock:
@@ -234,6 +241,9 @@ class OtherRuntime:
     name = "other"
     name_command = None
 
+    def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
+        self.start_scripts = start_scripts
+
     def role_start(self, line: str) -> str:
         return f"$other-architect {line}"
 
@@ -267,8 +277,10 @@ class FakeOpener:
     beside an agent that has not been closed, of the same session or of the
     same head."""
 
-    def __init__(self, clock: FakeClock) -> None:
+    def __init__(self, clock: FakeClock, *,
+                 heads_by_session: Mapping[str, str] | None = None) -> None:
         self._clock = clock
+        self._heads_by_session = dict(heads_by_session or {})
         self.openings: list[Opening] = []
         self.sessions: list[FakeSession] = []
         self.violations: list[str] = []
@@ -295,7 +307,10 @@ class FakeOpener:
             tell: Callable[[SessionEvent], None] | None = None,
             updates: SessionUpdatesProtocol | None = None,
     ) -> FakeSession:
-        head = environment["SAKSHI_HEAD"]
+        if session_id is not None and session_id in self._heads_by_session:
+            head = self._heads_by_session[session_id]
+        else:
+            head = environment["SAKSHI_HEAD"]
         self.openings.append(Opening(
             cwd, model, effort, session_id, dict(environment),
             self._clock.now, runtime.name))
@@ -387,9 +402,9 @@ PUT = 1_700_000_000.0
 WALL = 1_800_000_000.0
 
 ENTRY = HeldEntry(
-    FOLDER, "claude", "session-1", "opus", "high", False, PUT, None, WALL)
+    FOLDER, "claude", "session-1", "opus", "high", False, PUT)
 OWING = HeldEntry(
-    FOLDER, "claude", "session-1", "opus", "high", True, PUT, None, WALL)
+    FOLDER, "claude", "session-1", "opus", "high", True, PUT)
 
 NOTHING = HeldWish(None, None, None, None, False)
 SONNET = HeldWish(None, "sonnet", None, None, False)
@@ -405,7 +420,8 @@ class Stand:
     """A list, an opener, the two clocks and a report, and the heads over
     them."""
 
-    def __init__(self, tmp_path: Path, *entries: HeldEntry) -> None:
+    def __init__(self, tmp_path: Path, *entries: HeldEntry,
+                 runtimes: Mapping[str, HeldRuntimeProtocol] = RUNTIMES) -> None:
         self.clock = FakeClock()
         self.wall = FakeClock(WALL)
         self.opener = FakeOpener(self.clock)
@@ -413,15 +429,19 @@ class Stand:
         #: The folder of each report of a head not compacted.
         self.not_compacted: list[str] = []
         self.entries = CountingHeldList(tmp_path / "heads.json", entries)
+        self.runtimes = runtimes
 
-    def head(self, folder: str = FOLDER) -> HeldHead:
+    def head(self, folder: str = FOLDER, *,
+             stop_scripts: StopScriptsProtocol | None = None,
+             prompt_scripts: PromptScriptsProtocol | None = None) -> HeldHead:
         return HeldHead(
-            folder, opener=self.opener, runtimes=RUNTIMES,
+            folder, opener=self.opener, runtimes=self.runtimes,
             entries=self.entries,
             bounds=PAGE_BOUNDS, report=self.report,
             report_not_compacted=self.not_compacted.append, clock=self.clock,
             wall_clock=self.wall, sleep=self.clock.sleep,
-            parent_environment=PARENT)
+            parent_environment=PARENT, stop_scripts=stop_scripts,
+            prompt_scripts=prompt_scripts)
 
     @property
     def entry(self) -> HeldEntry | None:

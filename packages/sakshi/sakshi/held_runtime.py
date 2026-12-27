@@ -1,7 +1,7 @@
 """What differs between the runtimes of a held head, as a port: the agent the
 client library starts and its command, what the agent's environment gets and
 loses, the reader of its stream, the command that names its session, where
-there is one, and the text of the role's start.
+there is one, the text of the role's start, and the optional start scripts.
 
 Standard library only at run time; of the package it names, for annotations
 alone, the events a session tells.
@@ -32,6 +32,14 @@ class StreamReaderProtocol(Protocol):
         ...
 
 
+class StartScriptsProtocol(Protocol):
+    """Run the scripts for an owed start and return what the head is told."""
+
+    async def __call__(self, folder: str, session_id: str,
+                       source: str) -> str | None:
+        ...
+
+
 class HeldRuntimeProtocol(Protocol):
     """One runtime of a held head."""
 
@@ -40,6 +48,8 @@ class HeldRuntimeProtocol(Protocol):
     #: The command that names a session, sent with the name after it, or
     #: ``None`` where the runtime gives a session no name.
     name_command: str | None
+    #: Scripts run by the held-head gate where the runtime needs them.
+    start_scripts: StartScriptsProtocol | None
 
     def role_start(self, line: str) -> str:
         """The text that starts the role, made from the head's line, the

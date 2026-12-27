@@ -1,9 +1,8 @@
 """Sakshi, the always-running process: it starts, claims the machine
 once, holds the heads of its list, serves the review door, the heads' door
 and the window's door, runs the reviews it accepts, looks at the tickets
-of the projects its settings list and at the memory of the repositories they
-list for it, and keeps the token of the GitHub App they name, where they name
-one.  Its commands send a review request, a hold and a release to the running
+of the projects its settings list, and keeps the token of the GitHub App
+where one is named.  Its commands send a review request, a hold and a release to the running
 process, and `window` joins its standard streams to it; `team` reads a
 repository's heads without it, and `hook` prints a moment's line for the
 provider's hook, without it too.  `git-credential` gives git the App's token
@@ -36,22 +35,23 @@ from foundation.locator import LocatorFault
 from foundation.outside_call import call_outside
 
 from .acp_session import AcpOpener
-from .agent_session import PAGE_BOUNDS
+from .agent_session import PAGE_BOUNDS, ContextFill
 from .alerts import (
     report_head_not_compacted,
     report_head_not_held,
-    report_memory_not_looked_at,
     report_review_failure,
+    report_script_failure,
     report_start_refused,
     report_ticket_not_started,
     report_ticket_stopped,
     report_tickets_not_looked_at,
-    report_time_for_retrospective,
     report_token_not_renewed,
 )
+from .buffer_script import run as run_buffer_script
 from .claude_head import ClaudeHeadRuntime
 from .claude_runtime import ClaudeRuntime
 from .codex_runtime import CodexRuntime
+from .compaction_script import run as run_compaction_script
 from .failures import say, words_of
 from .gh_sign_in import GhSignIn, hosts_file
 from .git_credential import GitCredentialError, answer_to
@@ -60,10 +60,11 @@ from .held_list import LIST_NAME, HeldList
 from .held_runtime import HeldRuntimeProtocol
 from .heads_door import HeadsDoorUnavailable, ask_heads, serve_heads
 from .hermes_runtime import HermesRuntime
+from .hook_runner import HookRunner
 from .login_service import LoginService
 from .machine_setup import Machine, run_command, set_up, start_anew, take_away
-from .memory_look import MemoryLook
-from .moments import read_process, session_start_line, session_start_text
+from .moments import read_process, read_session_start, session_start_line, session_start_text
+from .retrospective_script import run as run_retrospective_script
 from .review_door import ReviewDoorUnavailable, ask, serve
 from .review_intake import AcceptedReview, ReviewIntake
 from .review_run import ReviewRun
@@ -71,16 +72,19 @@ from .review_workspace import ReviewWorkspaces
 from .sakshi_settings import (
     SETTINGS_NAME,
     GitHubAppSettings,
+    HookEvent,
     load_sakshi_settings,
 )
 from .seeds import SeedFault, lay_seeds
 from .service import ServiceProtocol
+from .start_script import run as run_start_script
 from .system_daemon import SystemDaemon, daemon_file
 from .systemd_service import SystemdService
 from .team_heads import TeamHead, heads_of
 from .team_record import TeamRecordFault
 from .tickets import TicketLook
 from .token_renewal import AppProtocol, TokenRenewal
+from .user_words_script import run as run_user_words_script
 from .waiting import wait_out
 from .window import WINDOW_SOCKET_NAME, serve_window
 from .window_pipe import WindowUnavailable, join_window
@@ -204,8 +208,7 @@ class DoorProtocol(Protocol):
 async def _stay(directory: Path) -> bool:
     """Load the settings, bind its doors, hold the listed heads, run
     the reviews it accepts, keep the named GitHub App's token, look at
-    the listed projects' tickets and the listed repositories' memory
-    and stop in order.
+    the listed projects' tickets and stop in order.
 
     The settings are loaded first, so a bad file stops the start with
     the loader's message and the lock released by _run, and the seeds
@@ -219,10 +222,8 @@ async def _stay(directory: Path) -> bool:
     the name its message uses, under one rule. The startup line comes
     after the handlers are installed and every door is bound, and the
     first loads of the heads begin after it, so no head's wait or hang
-    delays it. The looks at the memory, one for each repository listed
-    for it, begin at once beside the first loads, with a GitHub App
-    named too, since they ask GitHub nothing. With an App named, the
-    renewal of its token begins beside the first loads, also with no
+    delays it. With an App named, the renewal of its token begins
+    beside the first loads, also with no
     project listed, and the looks at tickets, one for each project
     listed, begin when its first asking has ended, well or not; the
     heads and the doors wait for nothing. With none named nothing of
@@ -238,8 +239,8 @@ async def _stay(directory: Path) -> bool:
     the doors closed to new connections, the reviews, the looks and the
     renewal, the heads, the doors' open connections, the runtime, the
     door tasks awaited last, so an idle connection never holds a
-    review's cancellation. The looks, at tickets and at the memory, are
-    cancelled first, so no run is started from the stop on; a run
+    review's cancellation. The ticket looks are cancelled first,
+    so no run is started from the stop on; a run
     already started lives on. A cancellation of Sakshi during the stop
     waits for the stop to end and then surfaces. A review admitted
     before the refusal has begun when it is cut, its own run recording
@@ -276,10 +277,36 @@ async def _stay(directory: Path) -> bool:
             runtime=runtime, intake=intake,
             workspaces=ReviewWorkspaces(settings.workspace_root),
             report_failure=partial(report_review_failure, settings)))
+    hooks = HookRunner(
+        entries=settings.hooks, call=call_outside,
+        parent_environment=os.environ, state_dir=directory,
+        report_failure=partial(report_script_failure, settings,
+                               directory / LOG_NAME))
+
+    async def start_scripts(folder: str, session_id: str,
+                            source: str) -> str | None:
+        return await hooks.run(
+            HookEvent.SESSION_START, folder, session_id, source=source)
+
+    async def stop_scripts(folder: str, session_id: str,
+                           fill: ContextFill | None) -> str | None:
+        fields = {} if fill is None else {
+            "context_used": fill.used, "context_size": fill.size,
+        }
+        return await hooks.run(HookEvent.STOP, folder, session_id, **fields)
+
+    async def prompt_scripts(folder: str, session_id: str, prompt: str) -> None:
+        await hooks.run(
+            HookEvent.USER_PROMPT_SUBMIT, folder, session_id, prompt=prompt)
+
+    runtime_factories = {
+        **_HELD_RUNTIMES,
+        HermesRuntime.name: lambda _directory: HermesRuntime(start_scripts),
+    }
     held = HeldHeads(
         opener=AcpOpener(PAGE_BOUNDS),
         runtimes={name: make(directory)
-                  for name, make in _HELD_RUNTIMES.items()},
+                  for name, make in runtime_factories.items()},
         entries=entries,
         bounds=PAGE_BOUNDS,
         report=partial(report_head_not_held, settings),
@@ -287,7 +314,9 @@ async def _stay(directory: Path) -> bool:
         clock=time.monotonic,
         wall_clock=time.time,
         sleep=asyncio.sleep,
-        parent_environment=os.environ)
+        parent_environment={**os.environ, "SAKSHI_STATE_DIR": str(directory)},
+        stop_scripts=stop_scripts,
+        prompt_scripts=prompt_scripts)
     doors: list[tuple[str, DoorProtocol]] = [
         ("review", serve(directory, intake)),
         ("heads'", serve_heads(directory, held, _HELD_RUNTIMES.keys())),
@@ -300,14 +329,14 @@ async def _stay(directory: Path) -> bool:
     door_tasks = [asyncio.ensure_future(door.serve()) for _, door in doors]
     print(f"Sakshi is running. State directory: {directory}")
     signal_wait = asyncio.ensure_future(stopped.wait())
-    # the looks, at tickets and at the memory, and the renewal, which the
-    # stop ends before all else
+    # The stop cancels the ticket looks and token renewal before closing
+    # the doors.
     ended_first: list[asyncio.Task] = []
 
     async def run_every_step() -> Exception | None:
-        """The stop in order — the looks at tickets and at the memory
-        and the renewal of the App's token cancelled, the intake and the
-        heads closed to new acts, the doors closed to new connections,
+        """The stop in order — the ticket looks and token renewal
+        cancelled, the intake and the heads closed to new acts, the
+        doors closed to new connections,
         the reviews, the looks and the renewal waited for, the heads,
         the doors' open connections, the runtime, the door tasks awaited
         last — every step run whatever an earlier one raised, the first
@@ -416,21 +445,6 @@ async def _stay(directory: Path) -> bool:
                 parent_environment=os.environ)
             ended_first.append(asyncio.ensure_future(
                 look_after_the_first_asking(look, renewal)))
-        for repository in settings.retrospectives:
-            memory_look = MemoryLook(
-                repository=repository,
-                records=directory / "retrospectives",
-                call=call_outside,
-                tell_heads=held.tell_repository,
-                report_time=partial(report_time_for_retrospective, settings),
-                report_not_looked_at=partial(
-                    report_memory_not_looked_at, settings,
-                    directory / LOG_NAME),
-                sleep=asyncio.sleep,
-                parent_environment=os.environ)
-            # not after the App's first asking: this look asks GitHub
-            # nothing
-            ended_first.append(asyncio.ensure_future(memory_look.run()))
         done, _ = await asyncio.wait({signal_wait, *door_tasks},
                                      return_when=asyncio.FIRST_COMPLETED)
         stopped_by_signal = (signal_wait in done
@@ -596,23 +610,75 @@ def _team(args: argparse.Namespace) -> int:
     return 1 if found.record_faults else 0
 
 
+def _write_hook_bytes(descriptor: int, data: bytes) -> None:
+    remaining = memoryview(data)
+    while remaining:
+        written = os.write(descriptor, remaining)
+        if written == 0:
+            raise OSError("stdout accepted no bytes")
+        remaining = remaining[written:]
+
+
 def _hook(args: argparse.Namespace) -> int:
-    """Print the moment's line, where there is one, for the provider's hook."""
+    """Print the admitted head's line and any native SessionStart script text."""
     try:
         line = (session_start_text(os.environ) if args.held
                 else session_start_line(
                     os.environ, os.getppid(), read_process))
-        if line is not None:
-            # Written straight to the descriptor: a folder's surrogate escapes,
-            # which a strict standard output refuses, come out as the bytes they
-            # stand for, and nothing stays buffered, so a closed pipe cannot
-            # turn the interpreter's exit flush into another status.
-            os.write(sys.stdout.fileno(), os.fsencode(line + "\n"))
-    except Exception:
+        if line is None:
+            return 0
+        descriptor = sys.stdout.fileno()
+        # Preserve filesystem bytes in the head's address.
+        _write_hook_bytes(descriptor, os.fsencode(line + "\n"))
+        native = read_session_start(sys.stdin.buffer)
+        if native is None:
+            return 0
+        session_id, source = native
+        override = os.environ.get("SAKSHI_STATE_DIR")
+        if override is not None and not Path(override).is_absolute():
+            return 0
+        directory = _state_dir(override)
+        settings = load_sakshi_settings(directory / SETTINGS_NAME)
+        runner = HookRunner(
+            entries=settings.hooks, call=call_outside,
+            parent_environment=os.environ, state_dir=directory,
+            report_failure=lambda _command: None)
+        text = asyncio.run(runner.run(
+            HookEvent.SESSION_START, os.environ["SAKSHI_HEAD"], session_id,
+            source=source))
+        if text:
+            _write_hook_bytes(descriptor, text.encode("utf-8") + b"\n")
+    except (Exception, SystemExit):
         # A session starts behind this command, so no fault may give another
         # status.
         pass
     return 0
+
+
+def _script_buffer(args: argparse.Namespace) -> int:
+    return run_buffer_script(sys.stdin, sys.stdout, sys.stderr)
+
+
+def _script_start(args: argparse.Namespace) -> int:
+    return run_start_script(sys.stdin.buffer, sys.stdout, sys.stderr)
+
+
+def _script_compaction(args: argparse.Namespace) -> int:
+    def write_stdout(data: bytes) -> None:
+        _write_hook_bytes(sys.stdout.fileno(), data)
+
+    return run_compaction_script(sys.stdin.buffer, write_stdout, sys.stderr)
+
+
+def _script_retrospective(args: argparse.Namespace) -> int:
+    def write_stdout(data: bytes) -> None:
+        _write_hook_bytes(sys.stdout.fileno(), data)
+
+    return run_retrospective_script(args.repositories, sys.stdin.buffer, write_stdout, sys.stderr)
+
+
+def _script_user_words(args: argparse.Namespace) -> int:
+    return run_user_words_script(args.folders, sys.stdin.buffer, sys.stderr)
 
 
 def _git_credential(args: argparse.Namespace) -> int:
@@ -742,12 +808,26 @@ def cli() -> None:
     team = commands.add_parser(
         "team", help="print the heads of a repository, their roles and where they are")
     team.add_argument("repository", help="the repository's directory")
-    hook = commands.add_parser(
-        "hook", help="print a moment's line for the provider's hook")
+    hook_description = "Print the head's line and configured SessionStart output for held sessions"
+    hook = commands.add_parser("hook", help=hook_description, description=hook_description)
     hook.add_argument("moment", choices=["session-start"], help="the moment")
     hook.add_argument("--held", action="store_true",
                       help="the caller knows the session to be held, so no "
                            "process is asked about")
+    script = commands.add_parser("script", help="run a shipped script")
+    scripts = script.add_subparsers(dest="script", required=True)
+    start = scripts.add_parser("start", help="print a head's start notice")
+    start.set_defaults(handler=_script_start)
+    buffer = scripts.add_parser("buffer", help="check a head's buffer size")
+    buffer.set_defaults(handler=_script_buffer)
+    compaction = scripts.add_parser("compaction", help="check a head's context fill")
+    compaction.set_defaults(handler=_script_compaction)
+    retrospective = scripts.add_parser("retrospective", help="check whether a memory is due for a retrospective")
+    retrospective.add_argument("repositories", metavar="repository", nargs="+")
+    retrospective.set_defaults(handler=_script_retrospective)
+    user_words = scripts.add_parser("user-words", help="record the person's message")
+    user_words.add_argument("folders", metavar="folder", nargs="+")
+    user_words.set_defaults(handler=_script_user_words)
     git_credential = commands.add_parser(
         "git-credential", help="give git the App's token, as its credential helper")
     git_credential.add_argument("operation", help="the operation git names")
@@ -765,8 +845,9 @@ def cli() -> None:
     handlers = {"review": _review, "hold": _hold, "release": _release,
                 "window": _window, "team": _team, "hook": _hook,
                 "git-credential": _git_credential, "setup": _setup}
-    if args.command in handlers:
-        raise SystemExit(handlers[args.command](args))
+    handler = handlers.get(args.command, getattr(args, "handler", None))
+    if handler is not None:
+        raise SystemExit(handler(args))
     # The log of the process that stays is read while it works, so each line
     # is written out when it is printed, into a file or a pipe too.
     sys.stdout.reconfigure(line_buffering=True)

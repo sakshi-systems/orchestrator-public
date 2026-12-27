@@ -14,7 +14,7 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in for the same user, where you want heads on it; `hermes acp --check` says whether the extra is there, and `hermes pm install --extra acp` adds it
 - [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.17.0` or newer, since a refactorer and a retrospective need them
 - Zed, for the window
-- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.3.0 or newer, where he is to start the work of tickets or to say that it is time for a retrospective, and for tickets [gh](https://cli.github.com) too, signed in for the same user or left to him to sign in as [a GitHub App](#a-github-app)
+- [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.3.0 or newer, where he is to start the work of tickets, and [gh](https://cli.github.com) too, signed in for the same user or left to him to sign in as [a GitHub App](#a-github-app)
 
 ## Install
 
@@ -153,17 +153,43 @@ An App needs no account made and invited. It belongs to the user of the machine 
 
 `owner` is the organization or the account whose projects stand under `tickets`; those of another owner get a user of their own. git is not bound to it: it reaches the repositories of every owner the App is installed on, so a project's `.ai-factory` may lie with another. He asks GitHub for a new token for `gh` every half hour, and for one for git whenever git asks. The mention is `@` and the App's name in its address on GitHub.
 
-## Retrospectives
+## Hooks
 
-A project's memory grows by its finished phases and by the snapshots of its heads. The orchestrator's scenario `retrospective` has the heads read it, write down what the project has become and clean it. List a repository in `sakshi.json`, and Sakshi tells its heads when it is time, and reminds them once:
+At the start of a head, at your message to it and at the end of its turn Sakshi runs scripts, and what a script prints is said to the head, alike on Claude, Codex and Hermes. Three come with him and run by themselves: they tell a head at its start what it cannot know, have it cut a buffer that has grown, and ask it in time to get ready for a compaction.
+
+Two more want a path of yours. To add them, or a command of your own, write the list into `sakshi.json`. It takes the place of the shipped one, so keep the first three lines, above all the third: nothing else asks a head to compact.
 
 ```json
 {
-  "retrospectives": ["/path/to/clone"]
+  "hooks": [
+    {"event": "SessionStart", "command": "sakshi script start"},
+    {"event": "Stop", "command": "sakshi script buffer"},
+    {"event": "Stop", "command": "sakshi script compaction"},
+    {"event": "Stop", "command": "sakshi script retrospective /path/to/clone"},
+    {"event": "UserPromptSubmit", "command": "sakshi script user-words /path/to/folder"}
+  ]
 }
 ```
 
-He starts nothing: the heads agree on the moment, and one of them starts the scenario. What it needs is on [its own page](https://github.com/sakshi-systems/orchestrator-public/blob/main/docs/scenario-engine/retrospective-scenario.md), so have the heads make a first one before you list the repository. Where two people's Sakshis hold heads of one project's memory, one of them lists it. He reads the file at his start, so call `sakshi setup --restart` after a change. `orchestrator` has to be on the `PATH` the set-up took.
+- **`retrospective`** tells the builder of that repository that its memory has grown. That is the head whose recorded roles hold `builder`, which `sakshi team <repository>` shows; where none does, nobody is told. He settles the moment with the other heads and starts the retrospective without asking you, and what was read is cleared away, so read [its page](https://github.com/sakshi-systems/orchestrator-public/blob/main/docs/scenario-engine/retrospective-scenario.md) first. Where two people work on one memory, one of them adds the line. The builder needs `orchestrator-launch` on their `PATH` to start the retrospective.
+- **`user-words`** writes every message you send to a head whose repository lies under that folder into `user-words/<date>.md` there.
+
+**A script of your own** is a line for the shell. It runs in the head's repository and is handed one JSON object on its standard input:
+
+| Field | At | What it is |
+|---|---|---|
+| `hook_event_name` | all | `SessionStart`, `UserPromptSubmit` or `Stop` |
+| `session_id` | all | The session's id |
+| `cwd` | all | The head's repository |
+| `folder` | all | The head's folder |
+| `roles` | all | The head's recorded roles, a list |
+| `source` | `SessionStart` | `startup`, `resume` or `compact`, among the harness's words |
+| `prompt` | `UserPromptSubmit` | Your message as you typed it |
+| `context_used`, `context_size` | `Stop` | How much of the session's window is filled and its size, in tokens; both absent until the session has told them |
+
+At a start and at the end of a turn, what it prints is said to the head, and nothing printed is silence; at your message nothing is said. The scripts of one moment have ten seconds together. One that ends with a status other than `0`, or is not done in time, says nothing.
+
+Sakshi reads the file at his start, so call `sakshi setup --restart` after a change.
 
 ## Updating
 
@@ -199,7 +225,7 @@ He can tell you by a Telegram bot. His settings file, `~/.local/state/sakshi/sak
 }
 ```
 
-The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, of a memory he could not look at, and of a retrospective that is due where he holds no head. He reads the file at his start, so after a change call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
+The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, and of a script that failed three times running. He reads the file at his start, so after a change call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
 
 ## The way back
 

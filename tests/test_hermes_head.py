@@ -11,7 +11,7 @@ import os
 import pytest
 
 from sakshi.acp_session import AcpOpener
-from sakshi.agent_session import PAGE_BOUNDS, AgentFailure, HoldReason
+from sakshi.agent_session import PAGE_BOUNDS, AgentFailure, ContextFill, HoldReason
 from sakshi.heads_door import HeadsAnswer, HeadsRequest
 from sakshi.held_heads import HeldHeads
 from sakshi.hermes_runtime import HermesRuntime
@@ -57,16 +57,24 @@ def test_a_hermes_head_is_held_compacted_and_started_again(
     head_folder = tmp_path / "repo/.ai-factory/architects/someone/01"
     head_folder.mkdir(parents=True)
     folder = str(head_folder)
-    # newer than the time the notice writes, which is the wall clock's
+    # Newer than the floor recorded when the head is listed.
     snapshot = head_folder / "snapshot.md"
     snapshot.write_text("snapshot", encoding="utf-8")
     os.utime(snapshot, (WALL + 1, WALL + 1))
     start = (f"/agent-architect Your folder: {folder}. "
              "Your roles: razor, navigator.")
+    initial = f"{start}\n\nStartup notice"
+    compacted = f"{start}\n\nCompaction notice"
     starts: list[str] = []
+    script_calls: list[tuple[str, str, str]] = []
+
+    async def start_scripts(folder: str, session_id: str,
+                            source: str) -> str:
+        script_calls.append((folder, session_id, source))
+        return {"startup": "Startup notice", "compact": "Compaction notice"}[source]
 
     def answer(prompt: str | list[dict]) -> list[dict]:
-        if prompt == start:
+        if prompt in (initial, compacted):
             starts.append(prompt)
             # half of the window on the first start, little on the second
             return _turn("started", 300000 if len(starts) == 1 else 1010,
@@ -82,16 +90,27 @@ def test_a_hermes_head_is_held_compacted_and_started_again(
     def prompts() -> list:
         return [call.args[0] for call in library.agent.called("prompt")]
 
+    fills: list[ContextFill | None] = []
+
+    async def stop_scripts(address: str, session_id: str,
+                           fill: ContextFill | None) -> str | None:
+        assert (address, session_id) == (folder, "s-new")
+        fills.append(fill)
+        if fill is not None and fill.used * 2 >= fill.size:
+            return "Your context is half full. Prepare to compact."
+        return None
+
     async def scenario() -> None:
         stand = Stand(tmp_path)
         heads = HeldHeads(
             opener=AcpOpener(PAGE_BOUNDS),
-            runtimes={"hermes": HermesRuntime()},
+            runtimes={"hermes": HermesRuntime(start_scripts)},
             entries=stand.entries, bounds=PAGE_BOUNDS,
             report=stand.report,
             report_not_compacted=stand.not_compacted.append,
             clock=stand.clock, wall_clock=stand.wall,
             sleep=stand.clock.sleep,
+            stop_scripts=stop_scripts,
             parent_environment={**PARENT, "SAKSHI_HEAD": "/another/head"})
 
         held = await soon(heads.hold(HeadsRequest(
@@ -108,12 +127,20 @@ def test_a_hermes_head_is_held_compacted_and_started_again(
 
         await until(lambda: len(prompts()) >= 4)
         await until(lambda: (entry := stand.entries.get(folder)) is not None
-                    and not entry.start_owed and entry.share is None)
+                    and not entry.start_owed)
+
+        async with asyncio.timeout(WAIT):
+            while len(fills) < 2:
+                await stand.clock.advance(PAGE_BOUNDS.idle_look)
+                await asyncio.sleep(0.001)
+        assert fills == [ContextFill(300000, 600000), ContextFill(1010, 600000)]
 
         given = prompts()
         assert len(given) == 4
         assert given[1].startswith(NOTICE)
-        assert [given[0], *given[2:]] == [start, "/compact", start]
+        assert [given[0], *given[2:]] == [initial, "/compact", compacted]
+        assert script_calls == [
+            (folder, "s-new", "startup"), (folder, "s-new", "compact")]
         assert not any(prompt.startswith("/rename") for prompt in given)
 
         [call] = library.calls
