@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from foundation.whole_file import write_whole
 
 from sakshi.held_list import LIST_NAME, HeldEntry, HeldList
 
@@ -86,6 +87,28 @@ def test_a_list_keeps_legacy_entries_and_drops_retired_keys_on_write(tmp_path) -
         _fields("01"), _fields("02", start_owed=True),
         _fields("03", model="sonnet"),
     ]
+
+
+def test_a_list_holding_a_head_and_its_hand_reads(tmp_path) -> None:
+    hand = _fields("01", folder=f"{_fields('01')['folder']}/editor",
+                   session="session-hand")
+    path = _list_file(tmp_path, {"heads": [_fields("01"), hand]})
+
+    held = HeldList.read(path, _RUNTIMES)
+
+    assert held.entries() == (_entry("01"), HeldEntry(**hand))
+
+
+def test_a_heads_hand_is_answered_where_the_list_holds_it(tmp_path) -> None:
+    head, alone = _fields("01")["folder"], _fields("02")["folder"]
+    hand = _fields("01", folder=f"{head}/editor", session="session-hand")
+    path = _list_file(tmp_path, {"heads": [_fields("01"), hand, _fields("02")]})
+
+    held = HeldList.read(path, _RUNTIMES)
+
+    assert held.listed_hand(head) == hand["folder"]
+    assert held.listed_hand(alone) is None
+    assert held.listed_hand(hand["folder"]) is None
 
 
 def test_an_entry_with_no_runtime_is_claudes_until_a_write_puts_it_in(
@@ -191,6 +214,28 @@ def test_entries_keep_the_order_they_were_put_in(tmp_path) -> None:
     held.put(first)
     assert held.entries() == (replaced, third, first)
     assert HeldList.read(path, _RUNTIMES).entries() == (replaced, third, first)
+
+
+def test_several_folders_leave_the_list_in_one_write(
+        tmp_path, monkeypatch) -> None:
+    path = tmp_path / LIST_NAME
+    held = HeldList.read(path, _RUNTIMES)
+    first, second, third = _entry("01"), _entry("02"), _entry("03")
+    for entry in (first, second, third):
+        held.put(entry)
+    writes = []
+
+    def counting(*args, **kwargs):
+        writes.append(args)
+        write_whole(*args, **kwargs)
+
+    monkeypatch.setattr("sakshi.held_list.write_whole", counting)
+
+    held.remove(first.folder, third.folder)
+
+    assert len(writes) == 1
+    assert held.entries() == (second,)
+    assert HeldList.read(path, _RUNTIMES).entries() == (second,)
 
 
 def test_an_entry_is_found_by_folder_and_by_session(tmp_path) -> None:

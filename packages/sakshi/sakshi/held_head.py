@@ -14,6 +14,10 @@ a running act nor lets the next one in beside it.  ``release`` and ``stop``
 end the agent's use and do not queue.  A close that failed is tried again
 outside the gate until it succeeds, and nothing is opened before that.
 
+At each opening the head writes its session's address, before anything is said
+to that session.  A write that fails is one line on standard error and ends
+nothing.
+
 A turn may carry its sender, and the sender's cancel does not queue either.  It
 takes out that sender's turn that was not handed over yet, or stops the one
 that runs, and reaches neither Sakshi's own turns nor another sender's.
@@ -56,7 +60,12 @@ from enum import StrEnum
 from functools import partial
 from typing import NamedTuple, NoReturn, Protocol
 
-from foundation.locator import identity_of_folder, session_name
+from foundation.locator import (
+    HeadAddress,
+    HeadIdentity,
+    identity_of_folder,
+    session_name,
+)
 
 from .agent_opener import AgentOpenerProtocol
 from .agent_session import (
@@ -89,13 +98,17 @@ _FIXED_LINE = "[sakshi]"
 
 class HeldWish(NamedTuple):
     """What a command was given and nothing else: ``None`` where it gave no
-    value, and ``new`` true where a new session is asked for."""
+    value, and ``new`` true where a new session is asked for.
+
+    A wish ``only_unlisted`` is laid over nothing where the folder has an entry
+    by the time it is judged, and the entry then stands as it is."""
 
     runtime: str | None
     model: str | None
     effort: str | None
     session: str | None
     new: bool
+    only_unlisted: bool = False
 
 
 class WishLacks(StrEnum):
@@ -119,6 +132,8 @@ def lacking(wish: HeldWish, entry: HeldEntry | None) -> WishLacks | None:
     With no entry the wish has to give the runtime, the model and the effort.
     Another runtime than the entry's wants a model and an effort of its own, and
     then a session or a new one, since a session belongs to its runtime."""
+    if entry is not None and wish.only_unlisted:
+        return None
     if entry is None:
         if None in (wish.runtime, wish.model, wish.effort):
             return WishLacks.RUNTIME_MODEL_AND_EFFORT
@@ -220,7 +235,7 @@ def _laid_over(wish: HeldWish | None, entry: HeldEntry | None) -> _Under:
     if entry is not None:
         runtime, model = entry.runtime, entry.model
         effort, session = entry.effort, entry.session
-    if wish is not None:
+    if wish is not None and not (entry is not None and wish.only_unlisted):
         if wish.runtime is not None:
             runtime = wish.runtime
         if wish.model is not None:
@@ -303,6 +318,11 @@ def _retrieve(future: asyncio.Future) -> None:
         future.exception()
 
 
+async def _wait_out(ending: asyncio.Task) -> None:
+    """Wait for a task to end; a cancelled wait leaves it running."""
+    await asyncio.shield(ending)
+
+
 class HeldHead:
     """One head's life over the port, its gate found by the head's folder."""
 
@@ -311,6 +331,7 @@ class HeldHead:
                  entries: HeldList, bounds: HeldBounds,
                  report: Callable[[str, HoldReason], None],
                  report_not_compacted: Callable[[str], None],
+                 write_address: Callable[[HeadIdentity, HeadAddress], None],
                  clock: Callable[[], float],
                  wall_clock: Callable[[], float],
                  sleep: Callable[[float], Awaitable[None]],
@@ -325,6 +346,7 @@ class HeldHead:
         self._bounds = bounds
         self._report = report
         self._report_not_compacted = report_not_compacted
+        self._write_address = write_address
         self._clock = clock
         # Seconds since 1970, comparable with a file's time; every wait and
         # bound stays on ``clock``.
@@ -385,6 +407,11 @@ class HeldHead:
         return self._agent is not None and not self._agent.ended()
 
     @property
+    def admits(self) -> bool:
+        """Whether the gate takes a new act now."""
+        return self._closed_to_new() is None
+
+    @property
     def session(self) -> str | None:
         """The id of the session an agent of this head has or is being opened
         with, until that agent's close has succeeded."""
@@ -412,11 +439,14 @@ class HeldHead:
         something for the entry the load finds fails it with ``WishRefused``,
         the standing agent and the entry left as they are.
 
-        ``opened`` is answered with the session's id once the agent stands and
-        the entry is written, and a failure up to then is set on it.  With no
-        ``opened`` waiting, an ``AgentFailure`` is reported.  Every failure but
-        the closed gate is one line on standard error either way, a failed
-        close only once, and ``GateClosed`` is the only failure raised.
+        ``opened`` is answered with the session's id once the agent stands, the
+        entry is written and, where this load opened the agent, its address was
+        written or that write failed; a failure up to then is set on it.  The
+        address of a session is written before anything is said to it, and a
+        write that fails is one line and ends nothing.  With no ``opened``
+        waiting, an ``AgentFailure`` is reported.  Every failure but the closed
+        gate is one line on standard error either way, a failed close only
+        once, and ``GateClosed`` is the only failure raised.
 
         ``say`` is a text given to the head as one turn, once ``opened`` is
         answered.  A load that finds its agent standing with nothing to change
@@ -564,15 +594,21 @@ class HeldHead:
         until ``stop`` ends it."""
         self._refusing_new = True
 
-    async def release(self) -> None:
+    def release(self) -> Coroutine[object, object, None]:
         """End the agent's use and open the gate again.
 
-        Raises the ``agent-not-ended`` failure where the agent could not be
-        ended within the bound; the retry goes on.
+        The gate closes and the end begins at this call.  What is given back is
+        awaited for the end, and a cancelled wait does not stop it.
+
+        That wait raises the ``agent-not-ended`` failure where the agent could
+        not be ended within the bound; the retry goes on.
         """
         self._releases += 1
         deadline = self._close_gate()
-        await asyncio.shield(self._spawn(self._released(deadline)))
+        ending = self._spawn(self._released(deadline))
+        # A failure counts as seen even where the wait is never begun.
+        ending.add_done_callback(_retrieve)
+        return _wait_out(ending)
 
     async def stop(self) -> None:
         """End the agent's use for good.  An agent that could not be ended
@@ -969,6 +1005,7 @@ class HeldHead:
         self._check_load()
         if wish is not None:
             await self._write_entry(under, agent.session_id)
+        self._publish_address(agent)
         self._answer(act.opened)
         self._reloaded_at = self._clock() if act.after_end else None
         # Read afresh: the entry's write above, or a compaction heard during
@@ -1059,6 +1096,16 @@ class HeldHead:
         except OSError:
             await self._end_agent()
             raise
+
+    def _publish_address(self, agent: AgentSessionProtocol) -> None:
+        """Write the address of the session just opened.  A write that fails is
+        one line and ends nothing."""
+        address = self._runtime.address(agent.session_id,
+                                        session_name(self._identity))
+        try:
+            self._write_address(self._identity, address)
+        except OSError as error:
+            self._line(f"its address was not written ({type(error).__name__})")
 
     def _answer(self, opened: asyncio.Future | None) -> None:
         if opened is not None and not opened.done():
@@ -1278,7 +1325,10 @@ class HeldHead:
         # before the compaction has run.
         self._end_compaction()
         # Made here, so that it says the team's record as it stands when sent.
-        text = self._runtime.role_start(head_sentence(self._folder))
+        skill = "agent-hand" if self._identity.hand else "agent-architect"
+        line = head_sentence(self._folder,
+                             self._entries.listed_hand(self._folder))
+        text = self._runtime.role_start(skill, line)
         if script_text:
             text = f"{text}\n\n{script_text}"
         start = _Turn(self._agent)

@@ -1,4 +1,5 @@
-"""The one reader of a head's locator: both forms, by name, with typed faults."""
+"""The one reader and writer of a head's locator: both forms read by name, with
+typed faults, and `address.json` written whole."""
 
 import json
 from pathlib import Path
@@ -9,10 +10,12 @@ from foundation.locator import (
     FolderFormFault,
     HeadAddress,
     HeadIdentity,
+    hand_folder,
     identity_of_folder,
     read_address,
     session_name,
     snapshot_number,
+    write_address,
 )
 
 OWNER = "max"
@@ -113,7 +116,24 @@ def test_a_head_folder_is_read_into_its_parts(number):
     identity = identity_of_folder(f"/srv/code/orchestrator/.ai-factory/architects/max/{number}")
 
     assert identity == HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder=number)
+    assert identity.hand is False
     assert isinstance(identity.repository, Path)
+
+
+def test_a_hands_folder_is_read_into_its_heads_parts():
+    identity = identity_of_folder("/srv/code/orchestrator/.ai-factory/architects/max/01/editor")
+
+    assert identity == HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder="01",
+                                    hand=True)
+
+
+def test_a_heads_hand_folder_lies_beneath_it_and_reads_as_a_hands():
+    head = "/srv/code/orchestrator/.ai-factory/architects/max/01"
+
+    hand = hand_folder(head)
+
+    assert hand == f"{head}/editor"
+    assert identity_of_folder(hand).hand is True
 
 
 def test_a_folder_through_a_link_is_read_as_its_text(tmp_path):
@@ -141,6 +161,8 @@ def test_a_folder_through_a_link_is_read_as_its_text(tmp_path):
     "/srv/code/.ai-factory/architects/max/\u0660\u0661",
     "/.ai-factory/architects/max/01",
     "/srv/co\x00de/.ai-factory/architects/max/01",
+    "/srv/code/.ai-factory/architects/max/01/editor/editor",
+    "/srv/code/.ai-factory/architects/max/01/other",
 ])
 def test_a_folder_outside_the_form_is_refused(folder):
     with pytest.raises(FolderFormFault):
@@ -153,6 +175,12 @@ def test_a_session_is_named_after_its_repository_and_folder():
     assert session_name(identity) == "orchestrator-01"
 
 
+def test_a_hands_session_name_says_it_is_a_hands():
+    identity = HeadIdentity(repository=Path("/srv/code/orchestrator"), owner="max", folder="01", hand=True)
+
+    assert session_name(identity) == "orchestrator-01-hand"
+
+
 @pytest.mark.parametrize(("name", "number"), [
     ("9-old.md", 9),
     ("010-later.md", 10),
@@ -163,3 +191,54 @@ def test_a_session_is_named_after_its_repository_and_folder():
 ])
 def test_a_snapshot_is_told_by_its_name_and_gives_its_number(name, number):
     assert snapshot_number(name) == number
+
+
+@pytest.mark.parametrize("address", [
+    HeadAddress(runtime="claude", session_id="session-1",
+                session_name="repo-01", permission_mode="bypassPermissions"),
+    HeadAddress(runtime="codex", session_id="session-2",
+                session_name=None, permission_mode=None),
+], ids=["claude", "codex"])
+def test_a_written_address_reads_back_equal(tmp_path, address):
+    assert not _folder_of(tmp_path).exists()
+
+    write_address(_identity(tmp_path), address)
+
+    assert read_address(_identity(tmp_path)) == address
+
+
+def test_a_head_and_its_hand_each_have_an_address_of_their_own(tmp_path):
+    head = _identity(tmp_path)
+    hand = head._replace(hand=True)
+    heads_address = HeadAddress("codex", "head-session", None, None)
+    hands_address = HeadAddress("codex", "hand-session", None, None)
+    head_file = _folder_of(tmp_path) / "address.json"
+    hand_file = _folder_of(tmp_path) / "editor" / "address.json"
+    write_address(head, heads_address)
+    write_address(hand, hands_address)
+
+    assert read_address(head) == heads_address
+    assert read_address(hand) == hands_address
+
+    hand_before = hand_file.read_bytes()
+    write_address(head, heads_address._replace(session_id="head-again"))
+    assert hand_file.read_bytes() == hand_before
+
+    head_before = head_file.read_bytes()
+    write_address(hand, hands_address._replace(session_id="hand-again"))
+    assert head_file.read_bytes() == head_before
+
+
+def test_a_write_keeps_nothing_of_the_file_before(tmp_path):
+    _write_json(tmp_path, {
+        "session-id": "old-session", "runtime": "claude",
+        "session-name": "old name", "permission-mode": "plan",
+        "unknown": {"anything": True},
+    })
+
+    write_address(_identity(tmp_path),
+                  HeadAddress("codex", "session-2", None, None))
+
+    path = _folder_of(tmp_path) / "address.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "session-id": "session-2", "runtime": "codex"}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from foundation.locator import HeadAddress
+
 from .held_runtime import StartScriptsProtocol
 from .hermes_profile import PROFILE
 from .hermes_reader import HermesReader
@@ -20,10 +22,14 @@ class HermesRuntime:
     def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
         self.start_scripts = start_scripts
 
-    def role_start(self, line: str) -> str:
+    def role_start(self, skill: str, line: str) -> str:
         # No hook of Sakshi's runs in a Hermes head, so the start carries the
         # line.
-        return f"/agent-architect {line}"
+        return f"/{skill} {line}"
+
+    def address(self, session_id: str, name: str) -> HeadAddress:
+        return HeadAddress(runtime=self.name, session_id=session_id,
+                           session_name=None, permission_mode=None)
 
     def command(self) -> Sequence[str]:
         return ["hermes", "-p", PROFILE, "acp"]

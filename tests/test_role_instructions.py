@@ -48,12 +48,10 @@ def _factory_dir(project_dir):
 
 
 def _assert_composition(instructions: str, expected: list[str]) -> None:
-    """The execution canary once, then exactly the expected role canaries once each, in order."""
-    assert instructions.count(_canary("execution")) == 1
+    """Exactly the expected canaries once each, in order, and no other, the execution one included."""
     for name in _PROMPT_NAMES:
-        wanted = name == "execution" or name in expected
-        assert instructions.count(_canary(name)) == (1 if wanted else 0), name
-    positions = [instructions.index(_canary(name)) for name in ["execution", *expected]]
+        assert instructions.count(_canary(name)) == (1 if name in expected else 0), name
+    positions = [instructions.index(_canary(name)) for name in expected]
     assert positions == sorted(set(positions))
 
 
@@ -80,8 +78,12 @@ def test_planner_instructions_are_the_whole_string_in_order_with_separators(cana
     Planner(project_dir, backend).plan("Title", "Description", plan)
 
     assert backend.calls[0].instructions == (
-        "<<canary:execution>>\n\n---\n\n<<canary:planner>>\n\n---\n\n<<canary:escalation>>"
+        "<<canary:planner>>\n\n---\n\n<<canary:escalation>>"
     )
+
+
+def test_instructions_of_a_call_with_no_role_prompt_are_the_escalation_alone(canary_prompts):
+    assert shared_instructions.compose_instructions(None) == _canary("escalation")
 
 
 def test_code_reviewer_carries_reviewer_composition_across_review_and_re_review(

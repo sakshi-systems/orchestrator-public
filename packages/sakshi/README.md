@@ -12,7 +12,7 @@ Sakshi is the one process on your machine that holds your heads and shows them i
 - Claude Code, installed and logged in for the same user
 - Codex, installed and logged in for the same user, where you want heads on it
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) with its `acp` extra, installed and logged in for the same user, where you want heads on it; `hermes acp --check` says whether the extra is there, and `hermes pm install --extra acp` adds it
-- [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.17.0` or newer, since a refactorer and a retrospective need them
+- [the family's skills](https://github.com/sakshi-systems/skills-public) `v0.19.0` or newer, since a head's hand needs them
 - Zed, for the window
 - [the orchestrator](https://github.com/sakshi-systems/orchestrator-public), v1.3.0 or newer, where he is to start the work of tickets, and [gh](https://cli.github.com) too, signed in for the same user or left to him to sign in as [a GitHub App](#a-github-app)
 
@@ -76,13 +76,27 @@ sakshi hold <repository>/.ai-factory/architects/<owner>/<NN> --runtime <runtime>
 
 `<owner>` is made from the part of `git config user.email`, as that repository has it, before the `@`: in lower case, with every run of characters other than the letters a to z and digits made one hyphen, and none left at either end. So `Jane.Doe` gives `jane-doe`. Where that yields nothing, it is made from `git config user.name` in the same way. `sakshi hold` takes any name here and does not check it, so under another name the head lies apart from your roadmap and your run settings.
 
-The folder is the head's memory, and the head founds it where it is not there. The command answers when the session is open and prints the session's id. Sakshi then names the session and starts the head.
+The folder is the head's memory. Sakshi makes it where it is not there, and the head founds its memory in it. The command answers when the session is open and prints the session's id. Sakshi then names the session and starts the head.
 
 **A held head asks no permission.** Every session Sakshi holds runs in the mode that asks nothing, Claude's `bypassPermissions`, Codex's full access, and Hermes with every request of its granted, also one that lived under another mode before. Hold only a head you would let work that way.
 
 **A session that lives already** is taken in with its history by adding `--session <id>`, where it is a session of that repository. The id of a Claude session is the name of its `.jsonl` file under `~/.claude/projects/`; Codex shows a session's id by `/status`, and a Hermes session has to lie in the profile `sakshi-heads`, whose sessions `hermes -p sakshi-heads sessions list` shows. First close a chat of that session that is open anywhere else, in Zed or in a terminal: two processes on one session would write one transcript. Close it and do not delete it, since that may delete the transcript.
 
 **Another runtime for a head you have** is another session: add `--runtime`, `--model` and `--effort`, and `--new`, or `--session <id>` for a session of that runtime. The new session cannot read the old conversation: it raises itself from the head's folder. So first have the head write its snapshot, and note the `session-id` in its `address.json`: with it as `--session`, and the old runtime, model and effort, the head is back in its old conversation.
+
+### Its hand
+
+A head can have a hand: a second session that does the long work while you talk with the head. Name what the hands run on in `sakshi.json`:
+
+```json
+{
+  "hand": {"runtime": "claude", "model": "<model>", "effort": "<effort>"}
+}
+```
+
+Call `sakshi setup --restart`, since he reads the file at his start. From then on every head you hold gets its hand with it. A head he holds already gets one by a `sakshi hold <its folder>` with nothing more. Where that call is refused, look at `hand` first: his log names the folder whose session did not open. A hand is one more running session, some 300 MB for one on Claude.
+
+The hand lives in `editor`, in its head's folder, and is a row of its own in the window. `sakshi hold` and `sakshi release` take that folder too: change the model of one hand by it, or take one hand away. A head you release takes its hand with it.
 
 ## The window
 
@@ -103,7 +117,7 @@ The set-up ends by printing an entry of `agent_servers`, with the real path of `
 
 Put it into Zed's settings. Where these have `agent_servers` already, put the `"Sakshi"` part into it.
 
-Then import Sakshi's threads from Zed's history, once. Each head is a row there, opened like any chat. A head added later wants the import once more. A new chat of Sakshi's in Zed makes no head, and is refused with words that say how one is held.
+Then import Sakshi's threads from Zed's history, once. Each head is a row there, opened like any chat, and so is each hand. A head or a hand added later wants the import once more. A new chat of Sakshi's in Zed makes no head, and is refused with words that say how one is held.
 
 ## Tickets
 
@@ -182,7 +196,7 @@ Two more want a path of yours. To add them, or a command of your own, write the 
 | `session_id` | all | The session's id |
 | `cwd` | all | The head's repository |
 | `folder` | all | The head's folder |
-| `roles` | all | The head's recorded roles, a list |
+| `roles` | all | The head's recorded roles, a list, empty for a hand |
 | `source` | `SessionStart` | `startup`, `resume` or `compact`, among the harness's words |
 | `prompt` | `UserPromptSubmit` | Your message as you typed it |
 | `context_used`, `context_size` | `Stop` | How much of the session's window is filled and its size, in tokens; both absent until the session has told them |

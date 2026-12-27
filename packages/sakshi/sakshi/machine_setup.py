@@ -71,8 +71,9 @@ class Machine:
     of the call, Sakshi's state directory and his log.
 
     ``living`` says whether a Sakshi lives, ``runtimes`` are the names a listed
-    head's runtime may have, ``run`` takes an argument list and gives the exit
-    status and the output. ``monotonic`` and ``sleep`` measure and schedule waits."""
+    head's runtime and a hand's may have, ``run`` takes an argument list and
+    gives the exit status and the output. ``monotonic`` and ``sleep`` measure
+    and schedule waits."""
 
     home: Path
     environment: Mapping[str, str]
@@ -143,7 +144,7 @@ def _refuse_in_a_head(machine: Machine) -> None:
 def _ask_state(machine: Machine) -> None:
     """Read Sakshi's settings and his list for their refusals alone: a file that
     would refuse his start refuses the act."""
-    load_sakshi_settings(machine.state / SETTINGS_NAME)
+    load_sakshi_settings(machine.state / SETTINGS_NAME, machine.runtimes)
     HeldList.read(machine.state / LIST_NAME, machine.runtimes)
 
 

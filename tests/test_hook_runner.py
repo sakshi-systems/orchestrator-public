@@ -92,6 +92,22 @@ def test_matching_scripts_share_payload_environment_and_elapsed_budget(tmp_path)
         }
 
 
+def test_a_hands_script_is_handed_no_roles(tmp_path):
+    head = folder_of(tmp_path)
+    head.mkdir(parents=True)
+    (head.parent / "team.json").write_text(
+        '{"heads":[{"folder":"1","roles":["builder"]}]}', encoding="utf-8")
+    hand = head / "editor"
+    calls = Calls((0, OK))
+    runner = runner_for(tmp_path, [HookEntry(STOP, "one")], calls, [])
+
+    asyncio.run(runner.run(STOP, str(hand), "session"))
+
+    payload = json.loads(calls.calls[0][1]["stdin"])
+    assert payload["roles"] == []
+    assert payload["folder"] == str(hand)
+
+
 def test_failure_rows_follow_list_positions_across_heads(tmp_path, capsys):
     reports = []
     # Equal commands still have independent rows. The second stays successful.

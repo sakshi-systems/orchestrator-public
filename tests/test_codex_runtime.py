@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+from foundation.locator import HeadAddress
 
 from sakshi.codex_reader import CodexReader
 from sakshi.codex_runtime import CodexRuntime
@@ -57,8 +58,16 @@ def test_the_runtime_is_codex_and_starts_the_role_as_codex_spells_it(
     runtime = CodexRuntime(tmp_path)
 
     assert runtime.name == "codex"
-    assert runtime.role_start("Any line.") == "$agent-architect"
+    assert runtime.role_start(
+        "agent-architect", "Any line.") == "$agent-architect"
+    assert runtime.role_start("agent-hand", "Any line.") == "$agent-hand"
     assert runtime.name_command == "/rename"
+
+
+def test_the_address_carries_neither_a_name_nor_a_mode(tmp_path) -> None:
+    assert CodexRuntime(tmp_path).address(
+        "session-1", "repo-01") == HeadAddress(
+            "codex", "session-1", None, None)
 
 
 def test_the_command_is_the_adapter_laid_in_the_state_directory(

@@ -1,11 +1,13 @@
-"""The one home of reading a head's locator: a head's address in its folder,
-of the rule a name passes to be one path component, of the rule of what a
-head's number is, and of the rule of what a snapshot's file is called.
+"""The one home of reading and writing a head's locator: a head's address in its
+folder, of the rule a name passes to be one path component, of the rule of what a
+head's number is, of the rule of what a snapshot's file is called, and of the
+rule of where a hand's folder lies.
 
 A head's folder is `<repository>/.ai-factory/architects/<owner>/<folder>/`,
-holding `address.json` or the legacy `address.md`. The way back, from such a
-folder's path to the head's identity, is read here too, with the name of the
-head's session. The module imports nothing of the package.
+holding `address.json` or the legacy `address.md`. Its hand's folder lies
+directly beneath it. The way back, from either folder's path to the identity,
+is read here too, with the name of its session. Of its package the module
+imports the whole write alone.
 """
 
 from __future__ import annotations
@@ -16,8 +18,11 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+from foundation.whole_file import write_whole
+
 JSON_ADDRESS = "address.json"
 LEGACY_ADDRESS = "address.md"
+HAND_FOLDER_NAME = "editor"
 
 _ACCEPTED_RUNTIMES = ("claude", "codex")
 _PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
@@ -25,15 +30,20 @@ _SNAPSHOT_NAME = re.compile(r"([0-9]+)-.*\.md")
 
 
 class HeadIdentity(NamedTuple):
-    """A head's identity: the repository it works in, its owner and its folder."""
+    """A head's identity: the repository it works in, its owner and its folder.
+
+    A hand carries its head's repository, owner and folder, with `hand` true.
+    """
 
     repository: Path
     owner: str
     folder: str
+    hand: bool = False
 
 
 class HeadAddress(NamedTuple):
-    """A head's address, read fresh from its locator at every call."""
+    """A head's address, as its locator holds it. A reader takes it fresh at
+    every call."""
 
     runtime: str
     session_id: str
@@ -50,7 +60,7 @@ class LocatorFault(Exception):
 
 
 class FolderFormFault(ValueError):
-    """A path outside the form of a head's folder."""
+    """A path outside the form of a head's folder and of its hand's."""
 
 
 def _where(identity: HeadIdentity) -> str:
@@ -205,6 +215,28 @@ def _present(path: Path, folder: Path, identity: HeadIdentity) -> bool:
     return True
 
 
+def _address_folder(identity: HeadIdentity) -> Path:
+    """The folder that holds the address of a head, or of its hand."""
+    folder = identity.repository / ".ai-factory" / "architects" / identity.owner / identity.folder
+    return folder / HAND_FOLDER_NAME if identity.hand else folder
+
+
+def write_address(identity: HeadIdentity, address: HeadAddress) -> None:
+    """Write an address into its folder as `address.json`, whole, in place of
+    what stands there.
+
+    `session-name` and `permission-mode` are written only where the address has
+    them. Nothing of the file before is kept, a legacy `address.md` is left
+    alone, and an `OSError` of the write is raised.
+    """
+    fields = {"session-id": address.session_id, "runtime": address.runtime}
+    if address.session_name is not None:
+        fields["session-name"] = address.session_name
+    if address.permission_mode is not None:
+        fields["permission-mode"] = address.permission_mode
+    write_whole(_address_folder(identity) / JSON_ADDRESS, json.dumps(fields) + "\n")
+
+
 def read_address(identity: HeadIdentity) -> HeadAddress:
     """Read a head's address from its folder, fresh at every call.
 
@@ -220,7 +252,7 @@ def read_address(identity: HeadIdentity) -> HeadAddress:
     """
     _component(identity, "owner", identity.owner)
     _component(identity, "folder", identity.folder)
-    folder = identity.repository / ".ai-factory" / "architects" / identity.owner / identity.folder
+    folder = _address_folder(identity)
     json_path = folder / JSON_ADDRESS
     legacy_path = folder / LEGACY_ADDRESS
     if _present(json_path, folder, identity):
@@ -230,22 +262,33 @@ def read_address(identity: HeadIdentity) -> HeadAddress:
     raise _fault("missing", identity, f"no {JSON_ADDRESS} or {LEGACY_ADDRESS} in {folder}")
 
 
+def _head_segments(folder: str) -> tuple[list[str], bool]:
+    """The segments of the head's folder that an absolute path's text names, and
+    whether the path is its hand's: a last segment of the hand's name is
+    dropped, once."""
+    segments = folder.split("/")[1:]
+    if segments[-1] == HAND_FOLDER_NAME:
+        return segments[:-1], True
+    return segments, False
+
+
 def _why_not_head_folder(folder: str) -> str | None:
-    """Why a path is outside the form of a head's folder, or None where it is
-    in it."""
+    """Why a path is outside the form of a head's folder and of its hand's, or
+    None where it is in one of them."""
     why = _why_not_path_text(folder)
     if why is not None:
         return why
     if not folder.startswith("/"):
         return "is not an absolute path"
-    segments = folder.split("/")[1:]
-    if any(segment in ("", ".", "..") for segment in segments):
+    if any(segment in ("", ".", "..") for segment in folder.split("/")[1:]):
         return "has an empty, `.` or `..` segment"
+    segments, _ = _head_segments(folder)
     if len(segments) < 5:
         return "has no repository before `.ai-factory/architects/<owner>/<folder>`"
     ai_factory, architects, owner, number = segments[-4:]
     if ai_factory != ".ai-factory" or architects != "architects":
-        return "does not end in `.ai-factory/architects/<owner>/<folder>`"
+        return ("does not end in `.ai-factory/architects/<owner>/<folder>`, "
+                "or in the hand's folder beneath it")
     if not is_single_component(owner):
         return "has an owner that is not a single path component"
     if not is_head_number(number):
@@ -254,7 +297,8 @@ def _why_not_head_folder(folder: str) -> str | None:
 
 
 def identity_of_folder(folder: str) -> HeadIdentity:
-    """Read a head's identity from the path of its folder, by its text alone.
+    """Read an identity from the path of a head's folder or of its hand's, by
+    its text alone. A hand's folder gives its head's parts, with `hand` true.
 
     No link is resolved and the filesystem is not asked: a head's folder may
     lie behind a link into the memory's own repository, and resolved it would
@@ -264,12 +308,19 @@ def identity_of_folder(folder: str) -> HeadIdentity:
     why = _why_not_head_folder(folder)
     if why is not None:
         raise FolderFormFault(f"the head's folder {folder!r} {why}")
-    segments = folder.split("/")[1:]
+    segments, hand = _head_segments(folder)
     return HeadIdentity(repository=Path("/" + "/".join(segments[:-4])),
-                        owner=segments[-2], folder=segments[-1])
+                        owner=segments[-2], folder=segments[-1], hand=hand)
+
+
+def hand_folder(folder: str) -> str:
+    """The folder of a head's hand, from the head's folder as written, by its
+    text alone: no path is normalised and the filesystem is not asked."""
+    return f"{folder}/{HAND_FOLDER_NAME}"
 
 
 def session_name(identity: HeadIdentity) -> str:
     """The name of a head's session: its repository's directory name, a hyphen
-    and its folder."""
-    return f"{identity.repository.name}-{identity.folder}"
+    and its folder. A hand's ends in `-hand`."""
+    name = f"{identity.repository.name}-{identity.folder}"
+    return f"{name}-hand" if identity.hand else name

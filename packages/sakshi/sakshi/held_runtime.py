@@ -1,10 +1,11 @@
 """What differs between the runtimes of a held head, as a port: the agent the
 client library starts and its command, what the agent's environment gets and
 loses, the reader of its stream, the command that names its session, where
-there is one, the text of the role's start, and the optional start scripts.
+there is one, the text of the role's start, what its address carries, and the
+optional start scripts.
 
-Standard library only at run time; of the package it names, for annotations
-alone, the events a session tells.
+Standard library only at run time; for annotations alone it names the events a
+session of the package tells and the foundation's form of an address.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from foundation.locator import HeadAddress
+
     from .agent_session import SessionEvent
 
 
@@ -51,10 +54,18 @@ class HeldRuntimeProtocol(Protocol):
     #: Scripts run by the held-head gate where the runtime needs them.
     start_scripts: StartScriptsProtocol | None
 
-    def role_start(self, line: str) -> str:
-        """The text that starts the role, made from the head's line, the
-        sentence that tells the head its folder and its roles.  A runtime
-        whose own hook says that line may leave it out."""
+    def role_start(self, skill: str, line: str) -> str:
+        """The text that starts the role, made from the skill of the start and
+        from the head's line, the sentence that tells the head its folder and
+        its roles.  ``skill`` is the skill's bare name, and the runtime gives
+        it its own spelling.  A runtime whose own hook says that line may
+        leave it out."""
+        ...
+
+    def address(self, session_id: str, name: str) -> HeadAddress:
+        """The address of a session opened under this runtime.  ``name`` is
+        the name Sakshi gives the session; a runtime whose address carries no
+        name leaves it out."""
         ...
 
     def command(self) -> Sequence[str] | None:

@@ -12,6 +12,7 @@ from orchestrator.courier import SendResult
 from orchestrator.errors import HeadNotReachedError
 from orchestrator.exchange import answer_command, exchange_paths, exchange_root, standing_id
 from orchestrator.head_backend import HeadAgentBackend
+from orchestrator.instructions import compose_instructions, load_shared_prompt
 from orchestrator.ports import Repository
 from orchestrator.roles import AgentRole
 from tests.conftest import bounded_sleep
@@ -72,10 +73,10 @@ def _backend(project, sender, sleeper=None):
     )
 
 
-def _run(backend, project, exchange_name=EXCHANGE):
+def _run(backend, project, exchange_name=EXCHANGE, *, instructions=INSTRUCTIONS):
     return backend.run(
         role=AgentRole.CODE_REVIEWER, prompt=PROMPT, cwd=str(project),
-        instructions=INSTRUCTIONS, session_id=None, exchange=exchange_name,
+        instructions=instructions, session_id=None, exchange=exchange_name,
     )
 
 
@@ -109,6 +110,25 @@ def test_the_message_holds_the_turn_the_instructions_the_assignment_and_the_comm
     assert str(paths.answer) in how_to
     assert "An answer is owed in every case" in how_to
     assert "`## Escalation`" in how_to
+
+
+@pytest.mark.parametrize("role_prompt", ["The reviewer's prompt.", None])
+def test_the_message_lays_the_instructions_verbatim_and_no_execution_instructions(tmp_path, role_prompt):
+    project = tmp_path / "project"
+    project.mkdir()
+    sleeper = Sleeper(exchange_root(project), EXCHANGE, "the head's answer\n")
+    backend = _backend(project, Sender(), sleeper)
+
+    _run(backend, project, instructions=compose_instructions(role_prompt))
+
+    message = sleeper.observed_message
+    assert f"## Instructions\n\n{compose_instructions(role_prompt)}\n\n## Assignment" in message
+    for line in load_shared_prompt("execution").splitlines():
+        if line.strip():
+            assert line not in message
+    how_to = message.split("## How to answer", 1)[1]
+    assert how_to.endswith("`ESCALATION` following on its own last line.\n")
+    assert "Where the instructions call the last message the result" not in message
 
 
 def test_a_send_writes_the_marker_and_a_non_send_raises_the_halt(tmp_path):

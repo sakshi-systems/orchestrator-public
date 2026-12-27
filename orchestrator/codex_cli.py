@@ -25,6 +25,7 @@ from typing import Any, NamedTuple
 
 from . import state
 from .errors import NetworkError, RateLimitError
+from .instructions import with_execution_instructions
 from .ports import RoleSetting, resolve_role_settings
 from .process_control import kill_process_group, register_usage_read, unregister_usage_read
 
@@ -507,10 +508,10 @@ def _evidence(primary: str | None, run: _Completed) -> str:
 class CodexAgentBackend:
     """Codex implementation of the agent-runtime port.
 
-    Resolves model and effort at construction and delivers the instructions
-    in the developer layer only when it creates a thread; a continuation keeps
-    the initial policy natively. Construction resolves the executable without
-    invoking a model.
+    Resolves model and effort at construction and delivers the instructions,
+    the shared execution instructions laid before them, in the developer layer
+    only when it creates a thread; a continuation keeps the initial policy
+    natively. Construction resolves the executable without invoking a model.
     """
 
     def __init__(self, agents: Mapping[str, Mapping[str, str]]) -> None:
@@ -566,7 +567,7 @@ class CodexAgentBackend:
                 argv = _resume_argv(self._bin, settings, cwd, target)
             else:
                 resumed_id = None
-                argv = _fresh_argv(self._bin, settings, cwd, instructions)
+                argv = _fresh_argv(self._bin, settings, cwd, with_execution_instructions(instructions))
 
             run_ = _communicate_once(argv, cwd, prompt)
 

@@ -12,6 +12,7 @@ import pytest
 from orchestrator import hermes_api
 from orchestrator.errors import NetworkError
 from orchestrator.hermes_api import HermesAgentBackend
+from orchestrator.instructions import load_shared_prompt
 from orchestrator.roles import AgentRole
 
 KEY = "stand-key-never-to-appear"
@@ -155,7 +156,8 @@ def test_a_new_session_sends_the_instructions_and_returns_the_echoed_session(tmp
     assert request.content_type == "application/json"
     assert request.body["model"] == "hermes-agent"
     assert [m["role"] for m in request.body["messages"]] == ["system", "user"]
-    assert request.body["messages"][0]["content"] == "the role's instructions"
+    sent = load_shared_prompt("execution") + "\n\n---\n\n" + "the role's instructions"
+    assert request.body["messages"][0]["content"] == sent
     user = request.body["messages"][1]["content"]
     assert user.startswith(f"The project's tree is at {tmp_path}. ")
     assert user.endswith("\n\nPlan the task.")
@@ -254,7 +256,8 @@ def test_a_refused_connection_is_made_again_and_answers(tmp_path, key_file, monk
     assert [[m["role"] for m in body["messages"]] for body in bodies] == [
         ["system", "user"], ["system", "user"],
     ]
-    assert all(body["messages"][0]["content"] == "i" for body in bodies)
+    sent = load_shared_prompt("execution") + "\n\n---\n\n" + "i"
+    assert all(body["messages"][0]["content"] == sent for body in bodies)
     sessions = {request.get_header("X-hermes-session-id") for request in attempts}
     assert len(sessions) == 1 and uuid.UUID(sessions.pop())
 

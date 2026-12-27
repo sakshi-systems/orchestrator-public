@@ -14,7 +14,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from typing import BinaryIO
 
-from foundation.locator import FolderFormFault
+from foundation.locator import FolderFormFault, identity_of_folder
 
 from .team_record import head_sentence
 
@@ -43,18 +43,31 @@ def read_session_start(stdin: BinaryIO) -> tuple[str, str] | None:
     return None
 
 
-def session_start_text(environment: Mapping[str, str]) -> str | None:
-    """The head's line of the session-start moment: the folder of
-    `SAKSHI_HEAD` and the head's roles. None where the variable is absent or is
-    not the path of a head's folder. Whether the session is held is not asked.
-    """
+def _head_of(environment: Mapping[str, str]) -> str | None:
+    """The folder of `SAKSHI_HEAD`, or None where the variable is absent or is
+    not the path of a head's folder or of its hand's."""
     folder = environment.get("SAKSHI_HEAD")
     if folder is None:
         return None
     try:
-        return head_sentence(folder)
+        identity_of_folder(folder)
     except FolderFormFault:
         return None
+    return folder
+
+
+def session_start_text(
+        environment: Mapping[str, str],
+        listed_hand: Callable[[str], str | None]) -> str | None:
+    """The head's line of the session-start moment: the folder of
+    `SAKSHI_HEAD`, the head's roles and the hand `listed_hand` answers for that
+    folder. None where the variable is absent or is not the path of a head's
+    folder or of its hand's. Whether the session is held is not asked.
+    """
+    folder = _head_of(environment)
+    if folder is None:
+        return None
+    return head_sentence(folder, listed_hand(folder))
 
 
 def read_process(pid: int, columns: Sequence[str]) -> str | None:
@@ -118,11 +131,12 @@ def session_is_held(
 
 def session_start_line(
         environment: Mapping[str, str], parent: int,
-        ask: Callable[[int, Sequence[str]], str | None]) -> str | None:
+        ask: Callable[[int, Sequence[str]], str | None],
+        listed_hand: Callable[[str], str | None]) -> str | None:
     """What the session-start hook says: the head's line in a session held over
     the protocol, otherwise None. No process is asked about where there is no
-    line to say."""
-    text = session_start_text(environment)
-    if text is None or not session_is_held(parent, ask):
+    head's folder, and `listed_hand` is not asked in a session that is not
+    held."""
+    if _head_of(environment) is None or not session_is_held(parent, ask):
         return None
-    return text
+    return session_start_text(environment, listed_hand)

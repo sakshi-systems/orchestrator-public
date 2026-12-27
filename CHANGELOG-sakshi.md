@@ -2,6 +2,31 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.8.0 — 2026-12-27
+
+Every head can now have a hand: a second session beside it that does the long work while you talk with the head. Sakshi opens it, names it, has it compacted and starts it again, as he does with a head, and tells the head where it is at every start. And he now writes the file by which a head is found, which each head wrote for itself before.
+
+**How far this was tried.** Live on macOS with Claude, with a small skill standing in for the real start of a hand: a new head opened with its hand, a hand given to a head that was already held, a hand taken away and given back, a head released together with its hand, a hand that could not open, and a restart. Not tried live: Codex, Hermes, the compaction of a hand, and letters between a head and its hand.
+
+**What to do on upgrade**
+
+- **machine** — Install [our skills](https://github.com/sakshi-systems/skills-public) `v0.19.0` or newer first. A hand starts by the skill `agent-hand`, which they bring.
+- **machine** — If your heads play roles in runs of the orchestrator, take its `v1.3.1` first as well. Before it a head in a run is told that it cannot wait for an answer.
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it.
+- **machine** — If you want hands, add `hand` to `~/.local/state/sakshi/sakshi.json`, with a model and an effort of your choice, as [the README](packages/sakshi/README.md#its-hand) shows. Without it nothing changes for your heads. Each hand is one more running session, some 300 MB for one on Claude.
+- **machine** — Call `sakshi setup`, and then `sakshi setup --restart` in a terminal.
+- **machine** — If a hand of one of your heads already runs as a session of its own, end it where it runs and give it to Sakshi now, before the next step: `sakshi hold <the head's folder>/editor --session <its id> --runtime <runtime> --model <model> --effort <effort>`. Otherwise the head gets a second hand under the same name.
+- **machine** — If you set `hand`, call `sakshi hold <the head's folder>` once for each head you hold: that gives it its hand, and the head is told at once. A new head gets one when you hold it. In Zed, import Sakshi's threads once more to see the hands.
+
+If you ever go back to `sakshi-v0.7.0`, release the hands first, each by `sakshi release <the head's folder>/editor`, and take the key `hand` out of `sakshi.json`. The older one knows neither and would refuse to start.
+
+**What changed**
+
+- **A hand is held like a head.** It has a row of its own in Zed, where you can write to it. Its folder is `editor` in the head's folder, and `sakshi hold` and `sakshi release` take that folder too, to change one hand or to take it away. A head you release takes its hand with it.
+- **A hand has its head's roles** and is given none of its own. After you change the roles of a head, its hand hears of them at its next start.
+- **If a hand cannot open, the `hold` is refused** and the head stays as it was. Look at `hand` in the settings first: a wrong model there refuses every head that has no hand yet.
+- **Sakshi writes `address.json`** in the folder of each head and each hand, every time he opens its session. A field missing from that file could stop a run that called the head. As long as our skills have a head write the file too, the head's own comes last; a later release of the skills will leave it to him.
+
 ## sakshi-v0.7.0 — 2026-12-27
 
 What Sakshi says to a head at a start and at the end of a turn now comes from scripts. Three come with him and run by themselves. You can add scripts of your own, and they work alike for heads on Claude, Codex and Hermes. The question whether a head is ready to compact is one of these scripts, and so is the word that it is time for a retrospective.

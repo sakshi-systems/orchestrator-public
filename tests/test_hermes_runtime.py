@@ -5,6 +5,8 @@ for each opening."""
 
 from __future__ import annotations
 
+from foundation.locator import HeadAddress
+
 from sakshi.hermes_reader import HermesReader
 from sakshi.hermes_runtime import HermesRuntime
 
@@ -14,7 +16,15 @@ def test_the_runtime_is_hermes_and_its_start_carries_the_line() -> None:
 
     assert runtime.name == "hermes"
     assert runtime.name_command is None
-    assert runtime.role_start("Any line.") == "/agent-architect Any line."
+    assert runtime.role_start(
+        "agent-architect", "Any line.") == "/agent-architect Any line."
+    assert runtime.role_start(
+        "agent-hand", "Any line.") == "/agent-hand Any line."
+
+
+def test_the_address_carries_neither_a_name_nor_a_mode() -> None:
+    assert HermesRuntime().address("session-1", "repo-01") == HeadAddress(
+        "hermes", "session-1", None, None)
 
 
 def test_the_command_is_hermes_under_the_heads_profile() -> None:

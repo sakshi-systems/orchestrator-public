@@ -8,14 +8,21 @@ that applies, the session a ``hold`` was given held for its folder until its
 load has ended, what a command gives laid over the head's entry, the roles a
 ``hold`` was given recorded before its load begins and told by a turn, to a
 standing head where they differ and to a loaded one where no start is owed, and
-a failure that is no refusal told once and left unanswered.
+a failure that is no refusal told once and left unanswered.  A ``release`` of a
+head takes its listed hand with it, in one write, and answers once both agents
+have ended.
 
 A head's word that it is ready to compact reaches its cycle: the head is
 compacted and started again, or told what is missing in one turn.
 
 A window's prompt goes the whole way to the agent: behind a compaction and the
 start after it, handed over though the call that sent it is cancelled, and
-refused for a text that is no head's folder, for which no head is made."""
+refused for a text that is no head's folder, for which no head is made.
+
+Where the settings name what a hand runs on, a ``hold`` of a head with no
+listed hand opens the hand first and then loads the head, which is told of it.
+The order holds through a failure of either, a release, a stop, a cancelled
+command and ``hold``s that meet."""
 
 from __future__ import annotations
 
@@ -26,9 +33,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from foundation.locator import identity_of_folder
+from foundation.locator import HeadAddress, identity_of_folder
 
 from sakshi.agent_session import (
+    NOT_HELD_CLAUSES,
     PAGE_BOUNDS,
     CompactionCompleted,
     ContextFill,
@@ -48,6 +56,7 @@ from sakshi.held_head import (
 )
 from sakshi.held_heads import HeldHeads
 from sakshi.held_list import HeldEntry, HeldList
+from sakshi.sakshi_settings import HandSettings
 from sakshi.team_record import (
     RECORD_NAME,
     TeamRecordFault,
@@ -89,14 +98,16 @@ THIRD = HeldEntry(THIRD_FOLDER, "claude", "session-3", "sonnet", "medium",
 
 def heads_of(stand: Stand, *,
              stop_scripts: StopScriptsProtocol | None = None,
-             prompt_scripts: PromptScriptsProtocol | None = None) -> HeldHeads:
+             prompt_scripts: PromptScriptsProtocol | None = None,
+             hand: HandSettings | None = None) -> HeldHeads:
     return HeldHeads(
         opener=stand.opener, runtimes=RUNTIMES, entries=stand.entries,
         bounds=PAGE_BOUNDS,
         report=stand.report, report_not_compacted=stand.not_compacted.append,
+        write_address=stand.write_address,
         clock=stand.clock, wall_clock=stand.wall, sleep=stand.clock.sleep,
         parent_environment=PARENT, stop_scripts=stop_scripts,
-        prompt_scripts=prompt_scripts)
+        prompt_scripts=prompt_scripts, hand=hand)
 
 
 def test_loaded_heads_receive_the_stop_scripts(tmp_path: Path):
@@ -743,7 +754,7 @@ def test_a_head_takes_another_runtime_and_keeps_it_over_a_restart(
         opening = stand.opener.openings[-1]
         assert (opening.runtime, opening.session_id) == ("other", session)
         assert stand.opener.sessions[-1].texts == [
-            f"$other-architect Your folder: {folder}. "
+            f"$agent-architect Your folder: {folder}. "
             "Your roles: none recorded."]
         kept = entry_of(folder, session_id, since=WALL, runtime="other")
         assert stand.entries.get(folder) == kept
@@ -1108,6 +1119,599 @@ def test_a_hold_after_a_release_is_opened_by_the_same_head(tmp_path: Path):
     asyncio.run(main())
 
 
+# A head and its hand.
+
+
+def listed_with_hand(tmp_path: Path, folder: str) -> tuple[Stand, str]:
+    """A stand that lists a head and its hand, and the hand's folder."""
+    hand = f"{folder}/editor"
+    stand = Stand(tmp_path, entry_of(folder), entry_of(hand, "session-hand"))
+    return stand, hand
+
+
+async def both_loaded(stand: Stand, heads: HeldHeads, folder: str,
+                      hand: str) -> tuple[FakeSession, FakeSession]:
+    """Load the listed head and hand and give their agents."""
+    await first_loaded(stand, heads)
+    agents = {session.head: session for session in stand.opener.sessions}
+    return agents[folder], agents[hand]
+
+
+@pytest.mark.parametrize("last", ["head", "hand"])
+def test_a_release_of_a_head_ends_its_hand_with_it(tmp_path: Path, last: str):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand, hand = listed_with_hand(tmp_path, folder)
+        heads = heads_of(stand)
+        head_agent, hand_agent = await both_loaded(stand, heads, folder, hand)
+        head_agent.close_gate = asyncio.Event()
+        hand_agent.close_gate = asyncio.Event()
+        writes = stand.entries.writes
+
+        released = asyncio.create_task(heads.release(release_of(folder)))
+        await settle()
+        assert stand.entries.writes == writes + 1
+        assert stand.entries.get(folder) is None
+        assert stand.entries.get(hand) is None
+        assert (head_agent.closes, hand_agent.closes) == (1, 1)
+        assert not released.done()
+
+        sooner, later = ((hand_agent, head_agent) if last == "head"
+                         else (head_agent, hand_agent))
+        sooner.close_gate.set()
+        await settle()
+        assert not released.done()
+
+        later.close_gate.set()
+        assert await soon(released) == accepted()
+        assert head_agent.closed
+        assert hand_agent.closed
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_release_that_cannot_write_leaves_the_head_and_its_hand(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    folder = folder_in(tmp_path)
+
+    async def main():
+        stand, hand = listed_with_hand(tmp_path, folder)
+        heads = heads_of(stand)
+        head_agent, hand_agent = await both_loaded(stand, heads, folder, hand)
+        stand.entries.failing = {stand.entries.writes + 1}
+
+        with pytest.raises(HeadsUnanswered):
+            await soon(heads.release(release_of(folder)))
+
+        assert stand.entries.get(folder) == entry_of(folder)
+        assert stand.entries.get(hand) == entry_of(hand, "session-hand")
+        assert heads.head(folder).held
+        assert heads.head(hand).held
+        assert (head_agent.closes, hand_agent.closes) == (0, 0)
+        await soon(heads.stop())
+
+    asyncio.run(main())
+    assert capsys.readouterr() == (
+        "", f"Head {folder}: its release failed (OSError)\n")
+
+
+def test_a_release_of_a_hand_leaves_its_head(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand, hand = listed_with_hand(tmp_path, folder)
+        heads = heads_of(stand)
+        head_agent, hand_agent = await both_loaded(stand, heads, folder, hand)
+
+        assert await soon(heads.release(release_of(hand))) == accepted()
+
+        assert stand.entries.get(hand) is None
+        assert hand_agent.closed
+        assert stand.entries.get(folder) == entry_of(folder)
+        assert heads.head(folder).held
+        assert head_agent.closes == 0
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("head_fails", [False, True],
+                         ids=["head-ends", "head-fails"])
+def test_a_hand_that_cannot_be_ended_answers_the_heads_release(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch, head_fails: bool):
+    folder = folder_in(tmp_path)
+
+    async def main():
+        stand, hand = listed_with_hand(tmp_path, folder)
+        heads = heads_of(stand)
+        head_agent, hand_agent = await both_loaded(stand, heads, folder, hand)
+        hand_agent.close_failures = 100
+
+        async def close():
+            raise RuntimeError("the close failed")
+
+        if head_fails:
+            monkeypatch.setattr(head_agent, "close", close)
+
+        released = asyncio.create_task(heads.release(release_of(folder)))
+        await stand.clock.advance(TURN)
+
+        assert await soon(released) == refused(HeadsRefusal.AGENT_NOT_ENDED)
+        assert stand.entries.get(folder) is None
+        assert stand.entries.get(hand) is None
+        # Read before the stop, which has a line of its own for the hand.
+        told = (f"Head {folder}: its release failed (RuntimeError)\n"
+                if head_fails else "")
+        assert capsys.readouterr() == ("", told)
+        await stopped(stand, heads, TURN)
+
+    asyncio.run(main())
+
+
+def test_a_hands_end_that_fails_otherwise_leaves_the_release_unanswered(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch):
+    folder = folder_in(tmp_path)
+
+    async def main():
+        stand, hand = listed_with_hand(tmp_path, folder)
+        heads = heads_of(stand)
+        head_agent, hand_agent = await both_loaded(stand, heads, folder, hand)
+
+        async def close():
+            raise RuntimeError("the close failed")
+
+        monkeypatch.setattr(hand_agent, "close", close)
+
+        with pytest.raises(HeadsUnanswered):
+            await soon(heads.release(release_of(folder)))
+
+        assert stand.entries.get(folder) is None
+        assert stand.entries.get(hand) is None
+        assert head_agent.closed
+        await soon(heads.stop())
+
+    asyncio.run(main())
+    assert capsys.readouterr() == (
+        "", f"Head {folder}/editor: its release failed (RuntimeError)\n")
+
+
+# The release lands on each step of the loop around the opening's return.
+@pytest.mark.parametrize("turns", range(4))
+def test_a_change_of_a_hand_under_way_writes_no_entry_back(
+        tmp_path: Path, turns: int):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand, hand = listed_with_hand(tmp_path, folder)
+        heads = heads_of(stand)
+        await first_loaded(stand, heads)
+        releases: list[asyncio.Task[HeadsAnswer]] = []
+
+        async def release_later() -> HeadsAnswer:
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            return await heads.release(release_of(folder))
+
+        stand.opener.prepare = lambda _session: releases.append(
+            asyncio.create_task(release_later()))
+        command = asyncio.create_task(
+            heads.hold(hold_of(hand, model="sonnet")))
+        await stand.clock.advance(LOAD_WAIT)
+
+        [released] = releases
+        assert await soon(released) == accepted()
+        # Its answer depends on whether the load ended before the release.
+        await soon(command)
+        assert stand.entries.get(folder) is None
+        assert stand.entries.get(hand) is None
+        assert all(session.closed for session in stand.opener.sessions)
+        assert stand.opener.violations == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+# A hand given at a hold.
+
+#: What the hands of these tests run on, unlike any head here.
+HAND = HandSettings("claude", "sonnet", "low")
+
+
+def openings_of(stand: Stand, folder: str) -> int:
+    """How many openings were asked for one head."""
+    return sum(opening.environment["SAKSHI_HEAD"] == folder
+               for opening in stand.opener.openings)
+
+
+def test_a_new_heads_hand_opens_first_and_is_named_in_its_start(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+        listed_at_opening: list[bool] = []
+        open_session = stand.opener.open
+
+        async def reading(**kwargs):
+            listed_at_opening.append(stand.entries.get(hand) is not None)
+            return await open_session(**kwargs)
+
+        stand.opener.open = reading
+
+        command = asyncio.create_task(
+            heads.hold(hold_of(folder, "opus", "high", runtime="other")))
+        await settle()
+        [opening] = stand.opener.openings
+        assert opening.environment["SAKSHI_HEAD"] == hand
+        assert (opening.runtime, opening.model, opening.effort,
+                opening.session_id) == ("claude", "sonnet", "low", None)
+
+        gate.set()
+        assert await soon(command) == accepted("new-2")
+        await settle()
+
+        assert listed_at_opening == [False, True]
+        assert stand.opener.sessions[-1].texts == [
+            f"$agent-architect Your folder: {folder}. "
+            f"Your roles: none recorded. Your hand: {hand}."]
+        assert stand.entries.get(hand) == entry_of(
+            hand, "new-1", "sonnet", "low", since=WALL)
+        assert stand.opener.violations == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hold_writes_its_hands_address_before_its_heads(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", runtime="claude"))) == accepted("new-2")
+        await settle()
+
+        assert stand.addresses == [
+            (identity_of_folder(f"{folder}/editor"), HeadAddress(
+                "claude", "new-1", "repo-01-hand", "bypassPermissions")),
+            (identity_of_folder(folder), HeadAddress(
+                "claude", "new-2", "repo-01", "bypassPermissions")),
+        ]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hand_that_fails_to_open_leaves_its_head_as_it_was(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    folder = folder_in(tmp_path)
+    hand = f"{folder}/editor"
+
+    async def main():
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand, hand=HAND)
+        session = await first_loaded(stand, heads)
+        stand.opener.failures = [HoldReason.LOAD_REFUSED]
+
+        assert await soon(heads.hold(
+            hold_of(folder, "sonnet", roles=ROLES))) == refused(
+                HeadsRefusal.LOAD_REFUSED)
+        await settle()
+
+        assert heads.head(folder).held
+        assert session.closes == 0
+        assert session.texts == []
+        assert stand.entries.entries() == (entry_of(folder),)
+        assert len(stand.opener.openings) == 2
+        assert read_roles(Path(folder).parent) == {"01": ROLES}
+        assert stand.report.calls == []
+        # Read before the stop, which has nothing of its own to say.
+        assert capsys.readouterr() == (
+            "", f"Head {hand}: not held, "
+                f"{NOT_HELD_CLAUSES[HoldReason.LOAD_REFUSED]}\n")
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_release_during_the_hands_opening_cuts_the_hold(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand, hand=HAND)
+        await first_loaded(stand, heads)
+        stand.opener.gate = asyncio.Event()
+        command = asyncio.create_task(
+            heads.hold(hold_of(folder, model="sonnet")))
+        await settle()
+        assert len(stand.opener.openings) == 2
+
+        assert await soon(heads.release(release_of(folder))) == accepted()
+
+        assert await soon(command) == refused(HeadsRefusal.HEAD_NOT_LISTED)
+        await stand.clock.advance(LOAD_WAIT)
+        assert stand.opener.cuts == 1
+        assert len(stand.opener.openings) == 2
+        assert stand.entries.entries() == ()
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_release_after_the_hand_stands_cuts_the_hold(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand, hand=HAND)
+        await first_loaded(stand, heads)
+        releases: list[asyncio.Task[HeadsAnswer]] = []
+        put = stand.entries.put
+
+        def putting(entry: HeldEntry) -> None:
+            put(entry)
+            # Begun here, it runs before the waiting hold wakes.
+            if entry.folder == hand and not releases:
+                releases.append(asyncio.create_task(
+                    heads.release(release_of(folder))))
+
+        stand.entries.put = putting
+
+        command = asyncio.create_task(
+            heads.hold(hold_of(folder, model="sonnet")))
+
+        assert await soon(command) == refused(HeadsRefusal.HEAD_NOT_LISTED)
+        [released] = releases
+        assert await soon(released) == accepted()
+        await stand.clock.advance(LOAD_WAIT)
+        assert len(stand.opener.openings) == 2
+        assert stand.entries.entries() == ()
+        assert all(session.closed for session in stand.opener.sessions)
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hold_while_its_heads_release_is_ending_opens_no_hand(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand, hand=HAND)
+        session = await first_loaded(stand, heads)
+        session.close_gate = asyncio.Event()
+        released = asyncio.create_task(heads.release(release_of(folder)))
+        await settle()
+
+        assert await soon(heads.hold(
+            hold_of(folder, "opus", "high", runtime="claude"))) == refused(
+                HeadsRefusal.HEAD_NOT_LISTED)
+        assert len(stand.opener.openings) == 1
+
+        session.close_gate.set()
+        assert await soon(released) == accepted()
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("by", ["stop", "refusal-of-new-acts"])
+def test_a_stop_during_the_hands_opening_opens_no_head(
+        tmp_path: Path, by: str):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+        command = asyncio.create_task(
+            heads.hold(hold_of(folder, "opus", "high", runtime="claude")))
+        await settle()
+
+        if by == "stop":
+            await soon(heads.stop())
+        else:
+            heads.close_to_new()
+            gate.set()
+
+        assert await soon(command) == refused(HeadsRefusal.STOPPING)
+        await settle()
+        assert openings_of(stand, hand) == 1
+        assert openings_of(stand, folder) == 0
+        assert stand.entries.get(folder) is None
+        assert (stand.entries.get(hand) is None) is (by == "stop")
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_two_holds_of_one_new_head_open_one_hand(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+
+        request = hold_of(folder, "opus", "high", runtime="claude")
+        commands = [asyncio.create_task(heads.hold(request))
+                    for _ in range(2)]
+        await settle()
+        assert len(stand.opener.openings) == 1
+
+        gate.set()
+        for command in commands:
+            assert await soon(command) == accepted("new-2")
+        assert openings_of(stand, hand) == 1
+        assert openings_of(stand, folder) == 1
+        assert stand.opener.violations == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_cancelled_command_leaves_the_hand_and_the_head_loading(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+        command = asyncio.create_task(
+            heads.hold(hold_of(folder, "opus", "high", runtime="claude")))
+        await settle()
+
+        command.cancel()
+        await settle()
+        assert command.cancelled()
+        gate.set()
+        await settle()
+
+        assert stand.entries.get(hand) is not None
+        assert stand.entries.get(folder) is not None
+        assert len(stand.opener.openings) == 2
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_head_that_fails_after_its_hand_leaves_the_hand_listed(
+        tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+
+        def prepare(_session: FakeSession) -> None:
+            # The hand's session comes first: the next opening is the head's.
+            stand.opener.prepare = None
+            stand.opener.failures = [HoldReason.LOAD_REFUSED]
+
+        stand.opener.prepare = prepare
+        request = hold_of(folder, "opus", "high", runtime="claude")
+
+        assert await soon(heads.hold(request)) == refused(
+            HeadsRefusal.LOAD_REFUSED)
+        assert stand.entries.get(hand) is not None
+        assert stand.entries.get(folder) is None
+
+        assert await soon(heads.hold(request)) == accepted("new-2")
+        assert openings_of(stand, hand) == 1
+        assert openings_of(stand, folder) == 2
+        assert stand.opener.violations == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_standing_head_is_told_of_the_hand_it_is_given_once(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand, hand=HAND)
+        session = await first_loaded(stand, heads)
+        told = [f"[sakshi]\nYour folder: {folder}. "
+                f"Your roles: none recorded. Your hand: {hand}."]
+
+        for _ in range(2):
+            assert await soon(heads.hold(hold_of(folder))) == accepted(
+                "session-1")
+            await settle()
+            assert session.texts == told
+
+        assert openings_of(stand, hand) == 1
+        assert openings_of(stand, folder) == 1
+        assert session.closes == 0
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hand_listed_before_its_load_runs_keeps_what_it_has(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+        of_the_hand = asyncio.create_task(
+            heads.hold(hold_of(hand, "opus", "high", runtime="claude")))
+        await settle()
+        of_the_head = asyncio.create_task(
+            heads.hold(hold_of(folder, "opus", "high", runtime="claude")))
+        await settle()
+
+        gate.set()
+        assert await soon(of_the_hand) == accepted("new-1")
+        assert await soon(of_the_head) == accepted("new-2")
+
+        assert stand.entries.get(hand).model == "opus"
+        assert openings_of(stand, hand) == 1
+        assert stand.opener.violations == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_session_given_is_its_folders_while_the_hand_opens(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        other = folder_in(tmp_path, "02")
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+        gate = asyncio.Event()
+        stand.opener.gate = gate
+        first = asyncio.create_task(heads.hold(hold_of(
+            folder, "opus", "high", "session-1", runtime="claude")))
+        await settle()
+        assert openings_of(stand, folder) == 0
+
+        assert await soon(heads.hold(hold_of(
+            other, "opus", "high", "session-1", runtime="claude"))) == refused(
+                HeadsRefusal.SESSION_ALREADY_LISTED)
+
+        gate.set()
+        await stand.clock.advance(LOAD_WAIT)
+        assert await soon(first) == accepted("session-1")
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hands_own_folder_is_given_no_hand(tmp_path: Path):
+    async def main():
+        hand = f"{folder_in(tmp_path)}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand, hand=HAND)
+
+        assert await soon(heads.hold(hold_of(
+            hand, "opus", "high", runtime="claude"))) == accepted("new-1")
+        await settle()
+        assert [entry.folder for entry in stand.entries.entries()] == [hand]
+        assert await soon(heads.release(release_of(hand))) == accepted()
+
+        assert [opening.environment["SAKSHI_HEAD"]
+                for opening in stand.opener.openings] == [hand]
+        [session] = stand.opener.sessions
+        assert session.closed
+        assert stand.entries.entries() == ()
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
 # The team's record, in the folder that holds the owner's heads.
 
 ROLES = ("razor", "navigator")
@@ -1176,6 +1780,36 @@ def test_a_standing_head_is_told_other_roles_and_not_the_same_ones(
             assert session.texts == told
             assert len(stand.opener.openings) == 1
             assert session.closes == 0
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("held", [True, False],
+                         ids=["hand-held", "hand-listed"])
+def test_a_standing_head_is_told_the_hand_that_is_listed(
+        tmp_path: Path, held: bool):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path, entry_of(folder))
+        heads = heads_of(stand)
+        session = await first_loaded(stand, heads)
+        if held:
+            command = asyncio.create_task(heads.hold(
+                hold_of(hand, "opus", "high", runtime="claude")))
+            await stand.clock.advance(LOAD_WAIT)
+            assert await soon(command) == accepted("new-1")
+        else:
+            stand.entries.put(entry_of(hand, "session-hand"))
+
+        assert await soon(heads.hold(
+            hold_of(folder, roles=ROLES))) == accepted("session-1")
+        await settle()
+
+        assert session.texts == [
+            f"[sakshi]\nYour folder: {folder}. "
+            f"Your roles: razor, navigator. Your hand: {hand}."]
         await soon(heads.stop())
 
     asyncio.run(main())
@@ -1300,6 +1934,47 @@ def test_a_request_refused_for_another_reason_records_no_role(tmp_path: Path):
         assert not (Path(folder).parent / RECORD_NAME).exists()
         assert not (tmp_path / "gone").exists()
         assert stand.opener.openings == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hand_is_refused_roles_before_any_later_refusal(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        hand = f"{folder}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand)
+
+        for request in (
+                hold_of(hand, "opus", "high", "session-2", roles=ROLES,
+                        runtime="claude"),
+                # Would also lack a runtime, a model and an effort.
+                hold_of(hand, roles=ROLES)):
+            assert await soon(heads.hold(request)) == refused(
+                HeadsRefusal.HAND_HAS_ITS_HEADS_ROLES)
+
+        assert not (Path(folder).parent / RECORD_NAME).exists()
+        assert stand.entries.writes == 0
+        assert stand.opener.openings == []
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hand_is_held_by_a_session_and_no_roles(tmp_path: Path):
+    async def main():
+        hand = f"{folder_in(tmp_path)}/editor"
+        stand = Stand(tmp_path)
+        heads = heads_of(stand)
+
+        command = asyncio.create_task(heads.hold(hold_of(
+            hand, "opus", "high", "session-2", runtime="claude")))
+        await stand.clock.advance(LOAD_WAIT)
+
+        assert await soon(command) == accepted("session-2")
+        assert stand.opener.openings[-1].cwd == tmp_path / "repo"
+        assert stand.entries.get(hand).session == "session-2"
         await soon(heads.stop())
 
     asyncio.run(main())

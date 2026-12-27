@@ -38,8 +38,7 @@ def how_to_answer(paths: ExchangePaths) -> str:
         "result: pipe the result into that command. An answer is owed in every case: the run "
         "waits for it with no bound and does not read this chat. If you will not or cannot do "
         "the work, give as the result your reason under a `## Escalation` heading, with "
-        "`ESCALATION` following on its own last line. "
-        "Where the instructions call the last message the result, this is it.",
+        "`ESCALATION` following on its own last line.",
         "",
     ])
 

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from foundation.git_runner import as_bytes, run_git_sync
-from foundation.locator import is_head_number, snapshot_number
+from foundation.locator import HAND_FOLDER_NAME, is_head_number, snapshot_number
 
 from .errors import HaltError
 from .layout import _roadmap_names, _roadmap_relpath
@@ -261,9 +261,11 @@ def _reports_that_go(factory: Path, held: set[str], texts: Sequence[str]) -> tup
 
 def _is_snapshots_folder(folder: str) -> bool:
     """Whether a folder of the memory, named from there, is a head's or that of
-    its editor."""
+    its hand."""
     match folder.split("/"):
-        case ["architects", _, number] | ["architects", _, number, "editor"]:
+        case ["architects", _, number]:
+            return is_head_number(number)
+        case ["architects", _, number, hand] if hand == HAND_FOLDER_NAME:
             return is_head_number(number)
     return False
 

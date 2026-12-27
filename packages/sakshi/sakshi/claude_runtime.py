@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from foundation.claude_facts import COMPACTION_SWITCH
+from foundation.locator import HeadAddress
 
 from .held_runtime import StartScriptsProtocol
 from .session_reader import SessionReader
@@ -18,9 +19,15 @@ class ClaudeRuntime:
     name_command = "/rename"
     start_scripts: StartScriptsProtocol | None = None
 
-    def role_start(self, line: str) -> str:
+    def role_start(self, skill: str, line: str) -> str:
         # The session-start hook tells the head its line.
-        return "/agent-architect"
+        return f"/{skill}"
+
+    def address(self, session_id: str, name: str) -> HeadAddress:
+        # sakshi-acp opens every Claude session in this mode.
+        return HeadAddress(runtime=self.name, session_id=session_id,
+                           session_name=name,
+                           permission_mode="bypassPermissions")
 
     def command(self) -> Sequence[str] | None:
         return None

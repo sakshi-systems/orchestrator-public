@@ -23,6 +23,7 @@ from foundation.claude_facts import (
 
 from . import state
 from .errors import NetworkError, RateLimitError
+from .instructions import with_execution_instructions
 from .ports import RoleSetting, resolve_role_settings
 from .process_control import (
     kill_active_child,
@@ -233,9 +234,10 @@ class ClaudeAgentBackend:
     """Claude implementation of the agent-runtime port.
 
     Resolves model and effort at construction.
-    Delivers instructions as the system prompt only on a fresh session — a resumed
-    session already carries them. Construction validates that the executable
-    is available, without invoking it.
+    Delivers instructions as the system prompt only on a fresh session, the
+    shared execution instructions laid before them — a resumed session already
+    carries them. Construction validates that the executable is available,
+    without invoking it.
 
     `tell_limits` is told what each turn's stream said of the login's limits, as
     it came, every time a process of the turn ends and before its result is
@@ -277,7 +279,7 @@ class ClaudeAgentBackend:
             prompt=prompt,
             cwd=cwd,
             tell_limits=self._tell_limits,
-            system_prompt=instructions if not session_id else None,
+            system_prompt=with_execution_instructions(instructions) if not session_id else None,
             session_id=session_id,
             model=settings.model,
             effort=settings.effort,

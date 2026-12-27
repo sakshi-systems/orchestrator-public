@@ -26,9 +26,11 @@ def resolve_role_settings(agents: Mapping[str, Mapping[str, str]]) -> dict[str, 
 class AgentBackendProtocol(Protocol):
     """Carry out the role's turn in `cwd` and return (invocation output, session identity).
 
-    Invocation faults propagate. Instructions are complete on every call; the
-    backend decides whether a continuation needs them. No native tool names or
-    model/effort parameters cross this boundary.
+    Invocation faults propagate. The instructions every player shares cross on
+    every call, and an adapter whose player's answer is read from its turn adds
+    the shared execution instructions to them. The backend decides whether a
+    continuation needs the instructions. No native tool names or model/effort
+    parameters cross this boundary.
     """
 
     def run(

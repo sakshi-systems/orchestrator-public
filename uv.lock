@@ -974,7 +974,7 @@ wheels = [
 
 [[package]]
 name = "orchestrator"
-version = "1.3.0"
+version = "1.3.1"
 source = { editable = "." }
 dependencies = [
     { name = "ruamel-yaml" },
@@ -1388,7 +1388,7 @@ wheels = [
 
 [[package]]
 name = "sakshi"
-version = "0.7.0"
+version = "0.8.0"
 source = { editable = "packages/sakshi" }
 dependencies = [
     { name = "httpx" },

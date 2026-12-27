@@ -6,6 +6,8 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from foundation.locator import HeadAddress
+
 from .adapter import CODEX, adapter_folder, commands_folder, installed
 from .codex_reader import CodexReader
 from .held_runtime import StartScriptsProtocol
@@ -55,9 +57,13 @@ class CodexRuntime:
         # too.
         self._folder = adapter_folder(CODEX, state)
 
-    def role_start(self, line: str) -> str:
+    def role_start(self, skill: str, line: str) -> str:
         # The session-start hook tells the head its line.
-        return "$agent-architect"
+        return f"${skill}"
+
+    def address(self, session_id: str, name: str) -> HeadAddress:
+        return HeadAddress(runtime=self.name, session_id=session_id,
+                           session_name=None, permission_mode=None)
 
     def command(self) -> Sequence[str]:
         # Asked at every call, so that a set-up run while Sakshi lives is seen

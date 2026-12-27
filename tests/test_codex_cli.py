@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -33,6 +34,7 @@ import pytest
 from orchestrator import codex_cli, process_control, state
 from orchestrator.codex_cli import CodexAgentBackend
 from orchestrator.errors import NetworkError, RateLimitError
+from orchestrator.instructions import load_shared_prompt
 from orchestrator.ports import RoleSetting
 from orchestrator.roles import AgentRole
 from tests.fakes import shipped_agents
@@ -438,6 +440,9 @@ class TestCodexInvocation:
 
         assert observed.exc is None
         assert observed.result == ("done", CREATED_UUID)
+        (developer,) = [a for a in child_env.spawn.argvs[0] if a.startswith("developer_instructions=")]
+        sent = load_shared_prompt("execution") + "\n\n---\n\n" + "role policy"
+        assert tomllib.loads(developer)["developer_instructions"] == sent
         assert child_env.spawn.argvs == [[
             FAKE_BIN, "exec", "--json", "--color", "never",
             "-m", model,
@@ -445,7 +450,7 @@ class TestCodexInvocation:
             "-c", 'approval_policy="never"',
             "-s", "danger-full-access",
             "-C", str(tmp_path),
-            "-c", 'developer_instructions="role policy"',
+            "-c", developer,
             "-",
         ]]
         assert child.inputs == ["assignment"]

@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from foundation.locator import HeadAddress, identity_of_folder
 
 from sakshi.agent_session import (
     NOT_HELD_CLAUSES,
@@ -840,6 +841,175 @@ def test_a_load_with_no_wish_writes_nothing(tmp_path):
     asyncio.run(main())
 
 
+# The address
+
+
+#: What is written for the listed head on its own session.
+ENTRY_ADDRESS = (identity_of_folder(FOLDER), HeadAddress(
+    "claude", "session-1", "repo-01", "bypassPermissions"))
+
+
+def test_claudes_address_carries_the_sessions_name_and_its_mode():
+    assert ClaudeRuntime().address("session-1", "repo-01") == HeadAddress(
+        "claude", "session-1", "repo-01", "bypassPermissions")
+
+
+def test_an_opening_writes_the_address_before_anything_is_said(tmp_path):
+    async def main():
+        stand = Stand(tmp_path)
+        head = stand.head()
+        opened = future()
+        at_write: list[tuple[bool, bool, list[str]]] = []
+        stand.on_address = lambda: at_write.append((
+            stand.entry is not None, opened.done(),
+            list(stand.opener.sessions[-1].texts)))
+        wish = HeldWish("claude", "opus", "high", None, True)
+        load = asyncio.create_task(head.load(wish, opened))
+
+        assert await soon(opened) == "new-1"
+        await soon(load)
+
+        assert at_write == [(True, False, [])]
+        assert stand.addresses == [(identity_of_folder(FOLDER), HeadAddress(
+            "claude", "new-1", "repo-01", "bypassPermissions"))]
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+def test_a_move_to_another_runtime_writes_that_runtimes_address(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        await stand.loaded(head)
+        wish = HeldWish("other", "opus", "high", None, True)
+
+        load = asyncio.create_task(head.load(wish))
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(load)
+
+        assert stand.addresses == [ENTRY_ADDRESS, (
+            identity_of_folder(FOLDER),
+            HeadAddress("other", "new-1", None, None))]
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+def test_a_load_with_no_wish_writes_the_address(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+
+        await stand.loaded(head)
+
+        assert stand.addresses == [ENTRY_ADDRESS]
+        assert stand.entries.writes == 0
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+def test_the_heads_own_load_after_an_end_writes_the_address_again(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        session = await stand.loaded(head)
+
+        session.end()
+        await stand.clock.advance(IDLE_LOOK + LOAD_WAIT)
+
+        assert len(stand.opener.openings) == 2
+        assert stand.addresses == [ENTRY_ADDRESS, ENTRY_ADDRESS]
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+def test_an_agent_that_stands_and_stays_writes_no_address(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        await stand.loaded(head)
+
+        await soon(head.load())
+
+        assert stand.addresses == [ENTRY_ADDRESS]
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("failing", ["opening", "entry"])
+def test_a_load_that_fails_writes_no_address(tmp_path, failing):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        if failing == "opening":
+            stand.opener.failures = [HoldReason.LOAD_REFUSED]
+        else:
+            stand.entries.failing = {1}
+        opened = future()
+
+        load = asyncio.create_task(head.load(SONNET, opened))
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(load)
+
+        assert opened.exception() is not None
+        assert stand.addresses == []
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+@BOTH
+def test_a_load_cut_during_its_opening_writes_no_address(tmp_path, by):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        stand.opener.gate = asyncio.Event()
+        opened = future()
+        load = asyncio.create_task(head.load(NOTHING, opened))
+        await stand.clock.advance(LOAD_WAIT)
+
+        await soon(end_of(head, by))
+        await soon(load)
+
+        assert closed_by(opened) is by
+        assert stand.addresses == []
+
+    asyncio.run(main())
+
+
+def test_an_address_that_cannot_be_written_is_one_line_and_ends_nothing(
+        tmp_path, capsys):
+    async def main():
+        stand = Stand(tmp_path, OWING)
+        head = stand.head()
+        writes: list[None] = []
+
+        def refusing() -> None:
+            writes.append(None)
+            raise OSError("the write failed")
+
+        stand.on_address = refusing
+        opened = future()
+
+        load = asyncio.create_task(head.load(NOTHING, opened))
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(load)
+
+        assert opened.result() == "session-1"
+        assert head.held
+        assert stand.opener.sessions[-1].texts == [RENAME, START]
+        assert len(writes) == 1
+        await soon(head.stop())
+
+    asyncio.run(main())
+    assert lines(capsys) == [
+        f"Head {FOLDER}: its address was not written (OSError)"]
+
+
 # A released head stays off the list
 
 
@@ -946,6 +1116,19 @@ def test_the_start_is_no_longer_owed_when_it_is_handed_over(tmp_path):
     asyncio.run(main())
 
 
+def test_a_hands_owed_start_names_its_session_and_calls_the_hands_skill(
+        tmp_path):
+    async def main():
+        folder = f"{FOLDER}/editor"
+        stand = Stand(tmp_path, replace(OWING, folder=folder))
+
+        session = await stand.loaded(stand.head(folder))
+
+        assert session.texts == ["/rename repo-01-hand", "/agent-hand"]
+
+    asyncio.run(main())
+
+
 #: The head's line of a folder with no record on disk.
 UNRECORDED = f"Your folder: {FOLDER}. Your roles: none recorded."
 
@@ -990,7 +1173,7 @@ def test_start_scripts_run_only_for_an_owed_start(
         await settle()
         if source is not None:
             assert calls == [(FOLDER, session.session_id, source, True)]
-            prompt = f"$other-architect {UNRECORDED}"
+            prompt = f"$agent-architect {UNRECORDED}"
             if script_text is not None:
                 prompt += f"\n\n{script_text}"
             expected.append((prompt, False))
@@ -1079,11 +1262,26 @@ def test_compaction_during_start_scripts_keeps_the_original_source(
         await settle()
         assert calls == [(FOLDER, session.session_id, "startup")]
         assert session.prompts == [
-            *before, f"$other-architect {UNRECORDED}\n\nstart notice"]
+            *before, f"$agent-architect {UNRECORDED}\n\nstart notice"]
         assert stand.entry.since == WALL + 100
         assert stand.entry.start_owed is False
         await soon(head.stop())
         assert stand.not_compacted == []
+
+    asyncio.run(main())
+
+
+def test_an_owed_start_names_the_hand_that_is_listed(tmp_path):
+    async def main():
+        hand = replace(ENTRY, folder=f"{FOLDER}/editor",
+                       session="session-hand", runtime="other")
+        stand = Stand(tmp_path, replace(OWING, runtime="other"), hand,
+                      runtimes={"other": OtherRuntime()})
+        # The head alone is loaded: its hand is listed and not held.
+        session = await stand.loaded(stand.head())
+        await settle()
+        assert session.texts == [
+            f"$agent-architect {UNRECORDED} Your hand: {FOLDER}/editor."]
 
     asyncio.run(main())
 

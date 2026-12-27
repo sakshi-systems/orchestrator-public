@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from foundation.locator import HeadIdentity, identity_of_folder
-from sakshi.team_record import (RECORD_NAME, TeamRecordFault,
-                                head_sentence, read_roles, write_roles)
+from sakshi.team_record import (RECORD_NAME, TeamRecordFault, head_sentence,
+                                head_title, read_roles, write_roles)
 
 
 def _folder(tmp_path, number="01") -> str:
@@ -197,28 +197,60 @@ def test_a_record_behind_a_linked_ai_factory_is_written_where_the_link_leads(
     assert read_roles(_owner(tmp_path)) == {"01": ("architect",)}
 
 
-def test_the_sentence_names_the_folder_and_the_roles_in_order(tmp_path) -> None:
-    write_roles(_head(tmp_path), ["razor", "architect"])
+_WITH_AND_WITHOUT_A_HAND = pytest.mark.parametrize(
+    "listed", [False, True], ids=["no-hand", "hand"])
 
-    assert head_sentence(_folder(tmp_path)) == (
-        f"Your folder: {_folder(tmp_path)}. Your roles: razor, architect.")
+
+def _hand_and_words(tmp_path, listed: bool) -> tuple[str | None, str]:
+    """The hand a sentence is given and what the sentence says of it."""
+    if not listed:
+        return None, ""
+    hand = f"{_folder(tmp_path)}/editor"
+    return hand, f" Your hand: {hand}."
+
+
+@_WITH_AND_WITHOUT_A_HAND
+def test_the_sentence_names_the_folder_and_the_roles_in_order(
+        tmp_path, listed) -> None:
+    write_roles(_head(tmp_path), ["razor", "architect"])
+    hand, words = _hand_and_words(tmp_path, listed)
+
+    assert head_sentence(_folder(tmp_path), hand) == (
+        f"Your folder: {_folder(tmp_path)}. Your roles: razor, architect."
+        f"{words}")
+
+
+def test_a_hand_is_told_its_folder_and_its_heads_roles_and_is_titled_hand(
+        tmp_path) -> None:
+    write_roles(_head(tmp_path), ["razor", "architect"])
+    hand = f"{_folder(tmp_path)}/editor"
+
+    assert head_sentence(hand, None) == (
+        f"Your folder: {hand}. Your roles: razor, architect.")
+    assert head_title(hand) == "max/01 hand"
 
 
 @pytest.mark.parametrize("payload", [
     pytest.param(None, id="no-file"),
     pytest.param({"heads": [_fields("02")]}, id="no-entry"),
 ])
+@_WITH_AND_WITHOUT_A_HAND
 def test_the_sentence_of_a_head_with_no_roles_says_none_recorded(
-        tmp_path, payload) -> None:
+        tmp_path, payload, listed) -> None:
     if payload is not None:
         _record_file(tmp_path, payload)
+    hand, words = _hand_and_words(tmp_path, listed)
 
-    assert head_sentence(_folder(tmp_path)) == (
-        f"Your folder: {_folder(tmp_path)}. Your roles: none recorded.")
+    assert head_sentence(_folder(tmp_path), hand) == (
+        f"Your folder: {_folder(tmp_path)}. Your roles: none recorded.{words}")
 
 
-def test_the_sentence_over_a_faulty_record_names_the_record(tmp_path) -> None:
+@_WITH_AND_WITHOUT_A_HAND
+def test_the_sentence_over_a_faulty_record_names_the_record(
+        tmp_path, listed) -> None:
     path = _record_file(tmp_path, b"{")
+    hand, words = _hand_and_words(tmp_path, listed)
 
-    assert head_sentence(_folder(tmp_path)) == (
-        f"Your folder: {_folder(tmp_path)}. Your roles cannot be read: {path}.")
+    assert head_sentence(_folder(tmp_path), hand) == (
+        f"Your folder: {_folder(tmp_path)}. Your roles cannot be read: {path}."
+        f"{words}")

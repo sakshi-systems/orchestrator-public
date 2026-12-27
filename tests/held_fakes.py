@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import pytest
 
+from foundation.locator import HeadAddress, HeadIdentity
 from sakshi.agent_session import (
     PAGE_BOUNDS,
     AgentFailure,
@@ -244,8 +245,12 @@ class OtherRuntime:
     def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
         self.start_scripts = start_scripts
 
-    def role_start(self, line: str) -> str:
-        return f"$other-architect {line}"
+    def role_start(self, skill: str, line: str) -> str:
+        return f"${skill} {line}"
+
+    def address(self, session_id: str, name: str) -> HeadAddress:
+        return HeadAddress(runtime=self.name, session_id=session_id,
+                           session_name=None, permission_mode=None)
 
     def command(self) -> None:
         return None
@@ -428,6 +433,11 @@ class Stand:
         self.report = FakeReport()
         #: The folder of each report of a head not compacted.
         self.not_compacted: list[str] = []
+        #: Each address written, with whose it is.
+        self.addresses: list[tuple[HeadIdentity, HeadAddress]] = []
+        #: Called at each write of an address, before it is recorded; it may
+        #: raise.
+        self.on_address: Callable[[], None] | None = None
         self.entries = CountingHeldList(tmp_path / "heads.json", entries)
         self.runtimes = runtimes
 
@@ -438,10 +448,19 @@ class Stand:
             folder, opener=self.opener, runtimes=self.runtimes,
             entries=self.entries,
             bounds=PAGE_BOUNDS, report=self.report,
-            report_not_compacted=self.not_compacted.append, clock=self.clock,
+            report_not_compacted=self.not_compacted.append,
+            write_address=self.write_address, clock=self.clock,
             wall_clock=self.wall, sleep=self.clock.sleep,
             parent_environment=PARENT, stop_scripts=stop_scripts,
             prompt_scripts=prompt_scripts)
+
+    def write_address(self, identity: HeadIdentity,
+                      address: HeadAddress) -> None:
+        """Keep an address in place of writing it: the folders of these tests
+        are no directories."""
+        if self.on_address is not None:
+            self.on_address()
+        self.addresses.append((identity, address))
 
     @property
     def entry(self) -> HeldEntry | None:

@@ -1,7 +1,7 @@
 """A team's record, one file beside the heads' folders of an owner that says
 which roles each head plays: its form, its strict reading, the writing of one
-head's roles, the sentence that tells a head its folder and its roles, and the
-title a head has in a window.
+head's roles, the sentence that tells a head its folder, its roles and the hand
+it is said to have, and the title a head has in a window.
 
 Only a path where nothing exists reads as an empty record. A fault is raised as
 TeamRecordFault and never ends the process, and nothing read is kept: the file
@@ -172,26 +172,32 @@ def write_roles(identity: HeadIdentity, roles: Sequence[str]) -> bool:
     return True
 
 
-def head_sentence(folder: str) -> str:
+def head_sentence(folder: str, hand: str | None) -> str:
     """The sentence that tells a head its folder, as written, and its roles from
-    its owner's record, or that the record cannot be read.
+    its owner's record, or that the record cannot be read, and then its hand's
+    folder where the caller gives one. A hand is told its own folder and its
+    head's roles.
 
-    A folder outside the form of a head's folder raises FolderFormFault, which
-    callers check.
+    A folder outside the form of a head's folder and of its hand's raises
+    FolderFormFault, which callers check.
     """
     identity = identity_of_folder(folder)
     owner_folder = _owner_folder(identity)
+    said_hand = "" if hand is None else f" Your hand: {hand}."
     try:
         roles = read_roles(owner_folder).get(identity.folder)
     except TeamRecordFault:
         return (f"Your folder: {folder}. Your roles cannot be read: "
-                f"{owner_folder / RECORD_NAME}.")
+                f"{owner_folder / RECORD_NAME}.{said_hand}")
     said = ", ".join(roles) if roles else "none recorded"
-    return f"Your folder: {folder}. Your roles: {said}."
+    return f"Your folder: {folder}. Your roles: {said}.{said_hand}"
 
 
 def roles_of(identity: HeadIdentity) -> list[str]:
-    """Read the head's roles in record order, or return an empty list."""
+    """Read the head's roles in record order, or return an empty list. A hand
+    has none of its own, so its list is empty."""
+    if identity.hand:
+        return []
     try:
         return list(read_roles(_owner_folder(identity)).get(identity.folder, ()))
     except TeamRecordFault:
@@ -201,12 +207,15 @@ def roles_of(identity: HeadIdentity) -> list[str]:
 def head_title(folder: str) -> str:
     """The title a head has in a window: its owner and number, followed by its
     roles where its owner's record holds them. A record that cannot be read is
-    as one that holds none.
+    as one that holds none. A hand's title is its head's owner and number
+    followed by `hand`, whatever the record holds.
 
-    A folder outside the form of a head's folder raises FolderFormFault, which
-    callers check.
+    A folder outside the form of a head's folder and of its hand's raises
+    FolderFormFault, which callers check.
     """
     identity = identity_of_folder(folder)
     name = f"{identity.owner}/{identity.folder}"
+    if identity.hand:
+        return f"{name} hand"
     roles = roles_of(identity)
     return f"{name} — {', '.join(roles)}" if roles else name

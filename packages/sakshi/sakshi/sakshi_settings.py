@@ -13,7 +13,7 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib.resources import files
@@ -41,11 +41,12 @@ PARENT_SESSION_NAMES = ("CLAUDE_CODE_MESSAGING_SOCKET",
                         "CODEX_TOOL_CALL_ID")
 _TOP_LEVEL = ("workspace_root", "environment", "telegram_bot_token",
               "telegram_chat_id", "telegram_alerts", "repositories",
-              "tickets", "github_app", "hooks")
+              "tickets", "github_app", "hooks", "hand")
 _REPOSITORY_KEYS = ("checkout", "team")
 _TICKETS_KEYS = ("checkout", "roadmap")
 _HOOK_KEYS = ("event", "command")
 _GITHUB_APP_KEYS = ("id", "key", "owner")
+_HAND_KEYS = ("runtime", "model", "effort")
 _TEAM_KEYS = ("memory", "deadline_seconds", "roles", "musafir")
 _TEAM_REQUIRED = ("memory", "deadline_seconds")
 _ROLE_KEYS = ("seed", "user", "model", "effort", "head")
@@ -109,6 +110,15 @@ class GitHubAppSettings:
     owner: str
 
 
+@dataclass(frozen=True)
+class HandSettings:
+    """What every hand of this Sakshi runs on."""
+
+    runtime: str
+    model: str
+    effort: str
+
+
 class HookEvent(StrEnum):
     SESSION_START = "SessionStart"
     USER_PROMPT_SUBMIT = "UserPromptSubmit"
@@ -140,6 +150,7 @@ class SakshiSettings:
     tickets: list[TicketProject] = field(default_factory=list)
     github_app: GitHubAppSettings | None = None
     hooks: list[HookEntry] = field(default_factory=list)
+    hand: HandSettings | None = None
 
 
 def _fail(key: str, requirement: str, path: Path) -> NoReturn:
@@ -390,12 +401,38 @@ def _github_app(value: object, path: Path) -> GitHubAppSettings:
     return GitHubAppSettings(id=app_id, key=key, owner=owner)
 
 
-def load_sakshi_settings(path: Path) -> SakshiSettings:
+def _hand(value: object, path: Path,
+          runtimes: Collection[str]) -> HandSettings:
+    """What a hand runs on, all of its keys owed. An effort is whatever
+    its runtime takes."""
+    if not isinstance(value, dict):
+        _fail("hand", "must be an object", path)
+    for name in value:
+        if name not in _HAND_KEYS:
+            _fail(f"hand.{name}", "unknown key", path)
+    for name in _HAND_KEYS:
+        if name not in value:
+            _missing(f"hand.{name}", path)
+    runtime = value["runtime"]
+    # The type first: a list or an object cannot be looked up in every
+    # collection.
+    if not isinstance(runtime, str) or runtime not in runtimes:
+        _fail("hand.runtime", f"must be one of: {', '.join(runtimes)}", path)
+    for name in ("model", "effort"):
+        if not isinstance(value[name], str) or not value[name]:
+            _fail(f"hand.{name}", "must be a non-empty string", path)
+    return HandSettings(runtime=runtime, model=value["model"],
+                        effort=value["effort"])
+
+
+def load_sakshi_settings(path: Path,
+                         runtimes: Collection[str]) -> SakshiSettings:
     """Read and validate Sakshi's settings file, refusing a bad one by
     key with the file named. No value is converted: a string stays a
     string, an integer an integer; paths become paths, and the deadline
     stays as written, an integer or a float. A path's existence is
-    never checked."""
+    never checked. ``runtimes`` are the names a hand's runtime may
+    have."""
     try:
         os.lstat(path)
     except FileNotFoundError:
@@ -485,6 +522,10 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
 
     hooks = _hooks(data["hooks"], path) if "hooks" in data else _default_hooks(path)
 
+    hand = None
+    if "hand" in data:
+        hand = _hand(data["hand"], path, runtimes)
+
     # one seed directory names one source, across every team
     sources: dict[Path, tuple[str, str]] = {}
     for name, repository in repositories.items():
@@ -519,4 +560,5 @@ def load_sakshi_settings(path: Path) -> SakshiSettings:
         tickets=tickets,
         github_app=github_app,
         hooks=hooks,
+        hand=hand,
     )

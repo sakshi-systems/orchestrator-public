@@ -166,11 +166,17 @@ def test_a_ps_that_does_not_answer_reads_as_none(run, monkeypatch) -> None:
     assert read_process(100, ("ppid", "comm")) is None
 
 
+def _no_hand(folder) -> None:
+    """A list that holds no head's hand."""
+    return None
+
+
 def test_a_held_session_is_told_the_recorded_roles(tmp_path) -> None:
     _sound_record(tmp_path)
     folder = _folder(tmp_path)
 
-    said = session_start_line({"SAKSHI_HEAD": folder}, 100, _session())
+    said = session_start_line(
+        {"SAKSHI_HEAD": folder}, 100, _session(), _no_hand)
 
     assert said == f"Your folder: {folder}. Your roles: razor, navigator."
 
@@ -178,7 +184,8 @@ def test_a_held_session_is_told_the_recorded_roles(tmp_path) -> None:
 def test_a_held_session_is_told_that_no_role_is_recorded(tmp_path) -> None:
     folder = _folder(tmp_path)
 
-    said = session_start_line({"SAKSHI_HEAD": folder}, 100, _session())
+    said = session_start_line(
+        {"SAKSHI_HEAD": folder}, 100, _session(), _no_hand)
 
     assert said == f"Your folder: {folder}. Your roles: none recorded."
 
@@ -187,7 +194,8 @@ def test_a_held_session_is_told_that_the_record_is_faulty(tmp_path) -> None:
     record = _lay_record(tmp_path, "{")
     folder = _folder(tmp_path)
 
-    said = session_start_line({"SAKSHI_HEAD": folder}, 100, _session())
+    said = session_start_line(
+        {"SAKSHI_HEAD": folder}, 100, _session(), _no_hand)
 
     assert said == (
         f"Your folder: {folder}. Your roles cannot be read: {record}.")
@@ -195,11 +203,14 @@ def test_a_held_session_is_told_that_the_record_is_faulty(tmp_path) -> None:
 
 def test_a_session_that_is_not_held_is_told_nothing(tmp_path) -> None:
     _sound_record(tmp_path)
+    listed: list[str] = []
 
     said = session_start_line(
-        {"SAKSHI_HEAD": _folder(tmp_path)}, 100, _session(command="claude"))
+        {"SAKSHI_HEAD": _folder(tmp_path)}, 100, _session(command="claude"),
+        listed.append)
 
     assert said is None
+    assert listed == []
 
 
 @pytest.mark.parametrize("environment", [
@@ -210,6 +221,9 @@ def test_a_session_that_is_not_held_is_told_nothing(tmp_path) -> None:
 ], ids=["absent", "empty", "relative", "outside the form"])
 def test_with_no_head_s_folder_nothing_is_said_or_asked(environment) -> None:
     processes = _session()
+    listed: list[str] = []
 
-    assert session_start_line(environment, 100, processes) is None
+    assert session_start_line(
+        environment, 100, processes, listed.append) is None
     assert processes.asked == []
+    assert listed == []

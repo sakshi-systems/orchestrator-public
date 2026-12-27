@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import NoReturn
 
-from foundation.locator import FolderFormFault, identity_of_folder
+from foundation.locator import FolderFormFault, hand_folder, identity_of_folder
 from foundation.whole_file import write_whole
 
 LIST_NAME = "heads.json"
@@ -190,6 +190,13 @@ class HeldList:
         """The entry of a folder."""
         return self._entries.get(folder)
 
+    def listed_hand(self, folder: str) -> str | None:
+        """The folder of a head's hand where the list holds it, otherwise None.
+        It depends on the list alone, not on whether the hand is held at the
+        moment."""
+        hand = hand_folder(folder)
+        return hand if hand in self._entries else None
+
     def holder_of(self, session: str) -> HeldEntry | None:
         """The entry that holds a session."""
         return next((entry for entry in self._entries.values()
@@ -199,10 +206,11 @@ class HeldList:
         """Put an entry in its folder's place, or last for a folder not listed."""
         self._write({**self._entries, entry.folder: entry})
 
-    def remove(self, folder: str) -> None:
-        """Take a folder's entry off the list, where it has one."""
+    def remove(self, *folders: str) -> None:
+        """Take the entries of one folder or several off the list, where they
+        have one, in one write."""
         self._write({listed: entry for listed, entry in self._entries.items()
-                     if listed != folder})
+                     if listed not in folders})
 
     def _write(self, entries: dict[str, HeldEntry]) -> None:
         """Write the whole file, then hold what was written: a failed write

@@ -45,7 +45,7 @@ Two runs never share a call: each has a record of its own, keyed by the project,
 
 A role's message holds, in order:
 1. a sentence naming the role and the project's absolute path, and a second saying that the project's settings, in the file it names by its absolute path, name this head for that role, a fact that grants nothing;
-2. `## Instructions`, the role's complete instructions verbatim;
+2. `## Instructions`, the role's instructions verbatim, the shared execution instructions left out ([A head](../agent-runtime.md#a-head));
 3. `## Assignment`, the assignment as every player receives it;
 4. `## How to answer`.
 

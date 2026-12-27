@@ -50,9 +50,11 @@ class HeadsRefusal(StrEnum):
     INVALID_REQUEST = "invalid-request"
     #: A stop is in progress.
     STOPPING = "stopping"
-    #: The folder is outside a head folder's form, or, for a ``hold``, its
-    #: repository is no directory.
+    #: The folder is outside the form of a head's folder and of its hand's,
+    #: or, for a ``hold``, its repository is no directory.
     INVALID_FOLDER = "invalid-folder"
+    #: A ``hold`` of a hand's folder gives roles: a hand has its head's.
+    HAND_HAS_ITS_HEADS_ROLES = "hand-has-its-heads-roles"
     #: The head is not on the list, or was released while the request waited.
     HEAD_NOT_LISTED = "head-not-listed"
     #: A head not on the list was given without a runtime, a model or an

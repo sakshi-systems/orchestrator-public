@@ -109,6 +109,7 @@ def test_a_codex_head_is_held_compacted_and_started_again(
             entries=stand.entries, bounds=PAGE_BOUNDS,
             report=stand.report,
             report_not_compacted=stand.not_compacted.append,
+            write_address=stand.write_address,
             clock=stand.clock, wall_clock=stand.wall,
             sleep=stand.clock.sleep,
             stop_scripts=stop_scripts,

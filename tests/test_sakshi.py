@@ -72,14 +72,19 @@ from sakshi.review_door import ask
 from sakshi.review_intake import ReviewIntake
 from sakshi.reviews import ReviewRequest
 from sakshi.sakshi import DoorFault, _run_for_a_service, _stay
-from sakshi.sakshi_settings import PARENT_SESSION_NAMES, HookEvent, SakshiSettings
+from sakshi.sakshi_settings import (
+    PARENT_SESSION_NAMES,
+    HandSettings,
+    HookEvent,
+    SakshiSettings,
+)
 from sakshi.seeds import SeedFault
 from sakshi.system_daemon import SystemDaemon
 from sakshi.systemd_service import SystemdService
 from sakshi.ticket_state import ProjectState, read_record
 
 from tests.held_fakes import (
-    ENTRY, FOLDER, FakeClock, FakeOpener, settle, soon, until,
+    ENTRY, FakeClock, FakeOpener, settle, soon, until,
 )
 from tests.test_adapter import lay
 from tests.test_review_run import FakeRuntime
@@ -774,8 +779,11 @@ def test_the_stop_ends_the_heads_between_the_reviews_and_the_runtime(
         tmp_path, git_stand, monkeypatch) -> None:
     order: list[str] = []
     state = _stop_fixture(git_stand)
+    # The head's address is written into its folder, so the folder is real.
+    folder = str(tmp_path / "held-repo/.ai-factory/architects/someone/01")
     (state / "heads.json").write_text(
-        json.dumps({"heads": [asdict(ENTRY)]}), encoding="utf-8")
+        json.dumps({"heads": [asdict(replace(ENTRY, folder=folder))]}),
+        encoding="utf-8")
     opener = FakeOpener(FakeClock())
 
     def record_close(session) -> None:
@@ -984,9 +992,14 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
     (state / "heads.json").write_text(
         json.dumps({"heads": [asdict(entry) for entry in (claude, codex, hermes)]}),
         encoding="utf-8")
+    (state / "sakshi.json").write_text(
+        json.dumps({"hand": {"runtime": "codex", "model": "a-model",
+                             "effort": "a-effort"}}),
+        encoding="utf-8")
     opener = FakeOpener(FakeClock(),
                         heads_by_session={hermes.session: hermes.folder})
     runtimes = {}
+    hands = []
     runners = []
     calls = []
     real_held_heads = sakshi_module.HeldHeads
@@ -1001,6 +1014,7 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
 
     def held_heads(**kwargs):
         runtimes.update(kwargs["runtimes"])
+        hands.append(kwargs["hand"])
         return real_held_heads(**kwargs)
 
     monkeypatch.setattr(sakshi_module, "HookRunner", Runner)
@@ -1040,6 +1054,7 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
             if runtime.start_scripts is not None} == {"hermes"}
     assert sakshi_module._HELD_RUNTIMES["hermes"](state).start_scripts is None
     assert runners == [state]
+    assert hands == [HandSettings("codex", "a-model", "a-effort")]
     assert calls == [
         (HookEvent.SESSION_START, hermes.folder, hermes.session, {"source": "startup"})]
     [session] = [session for session in opener.sessions
@@ -1249,8 +1264,11 @@ def test_a_window_s_door_that_fails_stops_sakshi_and_is_asked_both_acts(
 def test_an_open_window_is_closed_after_the_heads_have_stopped(
         monkeypatch) -> None:
     state = _short("state")
+    # The head's address is written into its folder, so the folder is real.
+    folder = str(_short("repo") / ".ai-factory/architects/someone/01")
     (state / "heads.json").write_text(
-        json.dumps({"heads": [asdict(ENTRY)]}), encoding="utf-8")
+        json.dumps({"heads": [asdict(replace(ENTRY, folder=folder))]}),
+        encoding="utf-8")
     opener = FakeOpener(FakeClock())
 
     def hold_the_close(session) -> None:
@@ -1266,7 +1284,7 @@ def test_an_open_window_is_closed_after_the_heads_have_stopped(
         staying = asyncio.ensure_future(_stay(state))
         async with _window(state) as (reader, writer):
             loaded = await _window_answer(
-                reader, writer, 1, "session/load", {"sessionId": FOLDER})
+                reader, writer, 1, "session/load", {"sessionId": folder})
             assert loaded["result"] == {}
             [session] = opener.sessions
 
@@ -1277,7 +1295,7 @@ def test_an_open_window_is_closed_after_the_heads_have_stopped(
             listed = await _window_answer(
                 reader, writer, 2, "session/list", {})
             assert [head["sessionId"]
-                    for head in listed["result"]["sessions"]] == [FOLDER]
+                    for head in listed["result"]["sessions"]] == [folder]
 
             session.close_gate.set()
             assert await _window_end(reader) == b""
@@ -2247,7 +2265,8 @@ HEAD_LINE = f"Your folder: {HEAD_FOLDER}. Your roles: none recorded.\n"
 ], ids=["held", "held-without-a-head", "held-in-no-head-s-folder",
         "not-held"])
 def test_the_hook_asks_about_no_process_of_a_session_said_to_be_held(
-        monkeypatch, capfd, held, head, out, asks) -> None:
+        tmp_path, monkeypatch, capfd, held, head, out, asks) -> None:
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(tmp_path))
     asked: list[int] = []
     read = []
     loaded = []
@@ -2267,7 +2286,8 @@ def test_the_hook_asks_about_no_process_of_a_session_said_to_be_held(
 
     monkeypatch.setattr(sakshi_module, "read_process", read_process)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(EmptyInput()))
-    monkeypatch.setattr(sakshi_module, "load_sakshi_settings", loaded.append)
+    monkeypatch.setattr(sakshi_module, "load_sakshi_settings",
+                        lambda path, runtimes: loaded.append(path))
     if head is None:
         monkeypatch.delenv("SAKSHI_HEAD", raising=False)
     else:
@@ -2287,13 +2307,103 @@ def test_the_hook_asks_about_no_process_of_a_session_said_to_be_held(
 
 @pytest.mark.parametrize("payload", [None, b"{", b"\xff", b'{"session_id":"native-id"}'])
 def test_the_held_flag_of_the_hook_command_prints_the_head_s_line(
-        monkeypatch, payload) -> None:
+        tmp_path, monkeypatch, payload) -> None:
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
 
     ended = _command("hook", "session-start", "--held", input_data=payload)
 
     assert ended.returncode == 0
     assert ended.stdout.decode() == HEAD_LINE
+
+
+def _listed_head_and_hand() -> list[dict]:
+    head = replace(ENTRY, folder=HEAD_FOLDER)
+    hand = replace(ENTRY, folder=f"{HEAD_FOLDER}/editor",
+                   session="session-hand")
+    return [asdict(head), asdict(hand)]
+
+
+def _lay_list(directory: Path, entries: list[dict]) -> None:
+    (directory / "heads.json").write_text(
+        json.dumps({"heads": entries}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("held", [True, False],
+                         ids=["said-to-be-held", "found-held"])
+def test_a_held_session_is_told_its_listed_hand(
+        tmp_path, monkeypatch, capfd, held) -> None:
+    _lay_list(tmp_path, _listed_head_and_hand())
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
+    read = []
+
+    def read_process(pid, columns) -> str:
+        if tuple(columns) == ("command",):
+            return "claude --input-format stream-json\n"
+        return "1 claude\n"
+
+    class EmptyInput(io.BytesIO):
+        def read(self, *args):
+            read.append(capfd.readouterr().out)
+            return b""
+
+    monkeypatch.setattr(sakshi_module, "read_process", read_process)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(EmptyInput()))
+
+    status = sakshi_module._hook(
+        argparse.Namespace(moment="session-start", held=held))
+
+    assert status == 0
+    assert read == [
+        f"{HEAD_LINE.removesuffix(chr(10))} Your hand: {HEAD_FOLDER}/editor.\n"]
+    assert capfd.readouterr().out == ""
+
+
+def test_a_session_that_is_not_held_reads_no_list(
+        tmp_path, monkeypatch, capfd) -> None:
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
+    reads = []
+    monkeypatch.setattr(sakshi_module, "read_process", lambda pid, columns: None)
+    monkeypatch.setattr(sakshi_module.HeldList, "read",
+                        lambda path, runtimes: reads.append(path))
+
+    status = sakshi_module._hook(
+        argparse.Namespace(moment="session-start", held=False))
+
+    assert status == 0
+    assert reads == []
+    assert capfd.readouterr().out == ""
+
+
+@pytest.mark.parametrize("fault", [
+    "not-json", "outside-the-form", "empty-override", "relative-override"])
+def test_a_hook_that_reads_no_list_says_the_folder_and_the_roles(
+        tmp_path, monkeypatch, capfd, fault) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SAKSHI_HEAD", HEAD_FOLDER)
+    override = str(tmp_path)
+    if fault == "not-json":
+        (tmp_path / "heads.json").write_text("{", encoding="utf-8")
+    elif fault == "outside-the-form":
+        entries = _listed_head_and_hand()
+        outside = {**entries[0], "folder": "/work/repo", "session": "outside"}
+        _lay_list(tmp_path, [*entries, outside])
+    elif fault == "empty-override":
+        # An empty value read as a path would be the working directory.
+        override = ""
+        _lay_list(tmp_path, _listed_head_and_hand())
+    else:
+        override = "state"
+        (tmp_path / override).mkdir()
+        _lay_list(tmp_path / override, _listed_head_and_hand())
+    monkeypatch.setenv("SAKSHI_STATE_DIR", override)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+
+    assert _held_start_hook() == 0
+    assert capfd.readouterr().out == HEAD_LINE
 
 
 def _native_start_input(
@@ -2351,7 +2461,7 @@ def test_native_start_selects_only_an_absolute_override_or_the_process_home(
         resolved.append(value)
         return resolve(value)
 
-    def load(path):
+    def load(path, runtimes):
         loaded.append(path)
         return SakshiSettings()
 

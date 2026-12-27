@@ -739,7 +739,7 @@ def test_process_task_restores_saved_sessions_from_disk(tmp_path, monkeypatch):
     assert str(review_2.with_name(f"{DMS_SEQ}-{DMS_SLUG}-review-1.md")) not in impl_call.prompt
     assert _load_prompt("implementer") in impl_call.instructions
     assert load_shared_prompt("escalation") in impl_call.instructions
-    assert impl_call.instructions.count(load_shared_prompt("execution")) == 1
+    assert load_shared_prompt("execution") not in impl_call.instructions
     assert review_call.role is AgentRole.CODE_REVIEWER
     assert review_call.session_id == "saved-reviewer"
     assert _load_prompt("reviewer") in review_call.instructions

@@ -1,4 +1,4 @@
-"""The instructions of a call — the shared execution instructions, then the role's prompt where the call has one, then the escalation instructions —, the sentence that opens a role's call, and the assignment composed of that sentence, the texts laid into the call and what the call asks."""
+"""The instructions of a call — the role's prompt where the call has one, then the escalation instructions —, the shared execution instructions an adapter lays before them, the sentence that opens a role's call, and the assignment composed of that sentence, the texts laid into the call and what the call asks."""
 
 from __future__ import annotations
 
@@ -33,12 +33,16 @@ def compose_assignment(opening: str, texts: Sequence[tuple[str, str]], assignmen
 
 
 def compose_instructions(role_prompt: str | None) -> str:
-    """The instructions of a call: the shared execution instructions, the role's prompt, the escalation instructions.
+    """What every player shares: the role's prompt where there is one, then the escalation instructions.
 
-    Given `None` for the role's prompt, the execution and escalation
-    instructions stand alone, with one separator between them."""
-    execution = load_shared_prompt("execution")
+    Given `None` for the role's prompt, the escalation instructions stand
+    alone, with no separator."""
     escalation = load_shared_prompt("escalation")
     if role_prompt is None:
-        return _SEPARATOR.join((execution, escalation))
-    return _SEPARATOR.join((execution, role_prompt, escalation))
+        return escalation
+    return _SEPARATOR.join((role_prompt, escalation))
+
+
+def with_execution_instructions(instructions: str) -> str:
+    """The shared execution instructions laid before `instructions`, for an adapter whose player's answer is read from its turn."""
+    return _SEPARATOR.join((load_shared_prompt("execution"), instructions))

@@ -784,6 +784,7 @@ def test_implementer_fixes_continue_session_with_complete_instructions(tmp_path)
         assert call.instructions == impl.system_prompt
         assert _load_prompt("implementer") in call.instructions
         assert load_shared_prompt("escalation") in call.instructions
+        assert load_shared_prompt("execution") not in call.instructions
     assert first.session_id is None
     assert second.session_id == backend.returned[0]
     assert "## Plan\n\n# Plan: The work" in first.prompt
@@ -825,7 +826,8 @@ def test_claude_backend_policy_and_instruction_delivery(monkeypatch, role):
     assert ClaudeAgentBackend(shipped_agents("claude"), _tell).run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="FULL", session_id="s1") == ("out", "sid-x")
 
     fresh, resumed = seen
-    assert fresh == dict(prompt="p", cwd="c", tell_limits=_tell, system_prompt="FULL", session_id=None,
+    sent = load_shared_prompt("execution") + "\n\n---\n\n" + "FULL"
+    assert fresh == dict(prompt="p", cwd="c", tell_limits=_tell, system_prompt=sent, session_id=None,
                          model=model, effort=effort)
     assert resumed == dict(prompt="p", cwd="c", tell_limits=_tell, system_prompt=None, session_id="s1",
                            model=model, effort=effort)

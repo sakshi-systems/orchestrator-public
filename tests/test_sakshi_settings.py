@@ -10,12 +10,15 @@ import pytest
 from sakshi.sakshi_settings import (
     SETTINGS_NAME,
     GitHubAppSettings,
+    HandSettings,
     HookEntry,
     HookEvent,
     RoleSettings,
     TicketProject,
     load_sakshi_settings,
 )
+
+RUNTIMES = ("claude", "codex", "hermes")
 
 
 def _settings() -> dict:
@@ -77,7 +80,7 @@ def _settings_file(tmp_path, payload) -> Path:
 
 def test_an_absent_file_is_no_repository(tmp_path) -> None:
     assert SETTINGS_NAME == "sakshi.json"
-    settings = load_sakshi_settings(tmp_path / SETTINGS_NAME)
+    settings = load_sakshi_settings(tmp_path / SETTINGS_NAME, RUNTIMES)
     assert settings.repositories == {}
     assert settings.hooks == [
         HookEntry(HookEvent.SESSION_START, "sakshi script start"),
@@ -91,12 +94,13 @@ def test_a_file_that_cannot_be_looked_for_is_refused(tmp_path) -> None:
     (tmp_path / "file").write_text("", encoding="utf-8")
     path = tmp_path / "file" / "state" / SETTINGS_NAME
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     assert str(path) in str(raised.value)
 
 
 def test_full_settings_load_as_read(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(tmp_path, _settings()))
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, _settings()), RUNTIMES)
     assert settings.workspace_root == Path("/srv/sakshi")
     assert settings.environment == ["ANTHROPIC_API_KEY"]
     assert settings.telegram_bot_token == "123:abc"
@@ -116,10 +120,11 @@ def test_full_settings_load_as_read(tmp_path) -> None:
 
 
 def test_a_source_loads_and_is_kept(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(
-        tmp_path, _role(source="https://github.com/sakshi-systems/razor.git")))
+    source = "https://github.com/sakshi-systems/razor.git"
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, _role(source=source)), RUNTIMES)
     role = settings.repositories["owner/name"].team.roles["architect"]
-    assert role.source == "https://github.com/sakshi-systems/razor.git"
+    assert role.source == source
 
 
 def _looping_resolve(monkeypatch) -> None:
@@ -133,7 +138,7 @@ def test_an_unsourced_role_is_not_resolved(
         tmp_path, monkeypatch) -> None:
     _looping_resolve(monkeypatch)
     settings = load_sakshi_settings(
-        _settings_file(tmp_path, _settings()))
+        _settings_file(tmp_path, _settings()), RUNTIMES)
     role = settings.repositories["owner/name"].team.roles["architect"]
     assert role.seed == Path("/srv/seeds/architect")
     assert role.source is None
@@ -145,7 +150,7 @@ def test_two_roles_on_one_seed_path_name_one_source(tmp_path) -> None:
     team["roles"]["razor"] = dict(team["roles"]["architect"])
     team["roles"]["razor"]["head"] = "02"
     team["roles"]["razor"]["user"] = "review_razor"
-    settings = load_sakshi_settings(_settings_file(tmp_path, data))
+    settings = load_sakshi_settings(_settings_file(tmp_path, data), RUNTIMES)
     roles = settings.repositories["owner/name"].team.roles
     assert roles["razor"].seed == roles["architect"].seed
     assert roles["razor"].source is None
@@ -175,7 +180,7 @@ def test_two_spellings_of_one_seed_with_two_sources_refuse(
                     str(tmp_path / "two.git"))
     path = _settings_file(tmp_path, data)
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     assert "'repositories.owner/name.team.roles.razor.source'" in message
@@ -193,7 +198,7 @@ def test_tickets_load_in_the_file_s_order(tmp_path) -> None:
     settings = load_sakshi_settings(_settings_file(tmp_path, {"tickets": [
         _project("/srv/checkouts/two", "ROADMAP"),
         _project("/srv/checkouts/one", "someone"),
-    ]}))
+    ]}), RUNTIMES)
     assert settings.tickets == [
         TicketProject(checkout=Path("/srv/checkouts/two"), roadmap="ROADMAP"),
         TicketProject(checkout=Path("/srv/checkouts/one"), roadmap="someone"),
@@ -203,12 +208,13 @@ def test_tickets_load_in_the_file_s_order(tmp_path) -> None:
 
 
 def test_no_tickets_key_is_no_project(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(tmp_path, _settings()))
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, _settings()), RUNTIMES)
     assert settings.tickets == []
 
 
 def test_no_hooks_key_loads_the_shipped_list(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(tmp_path, {}))
+    settings = load_sakshi_settings(_settings_file(tmp_path, {}), RUNTIMES)
     assert settings.hooks == [
         HookEntry(HookEvent.SESSION_START, "sakshi script start"),
         HookEntry(HookEvent.STOP, "sakshi script buffer"),
@@ -224,7 +230,7 @@ def test_explicit_hooks_replace_the_shipped_list_in_order(tmp_path) -> None:
         {"event": "Stop", "command": "  custom-stop  "},
         {"event": "UserPromptSubmit", "command": record_words},
         {"event": "SessionStart", "command": "  custom-start  "},
-    ]}))
+    ]}), RUNTIMES)
     assert settings.hooks == [
         HookEntry(HookEvent.STOP, "  custom-stop  "),
         HookEntry(HookEvent.USER_PROMPT_SUBMIT, record_words),
@@ -234,7 +240,8 @@ def test_explicit_hooks_replace_the_shipped_list_in_order(tmp_path) -> None:
 
 
 def test_an_empty_hooks_list_disables_hooks(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(tmp_path, {"hooks": []}))
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, {"hooks": []}), RUNTIMES)
     assert settings.hooks == []
 
 
@@ -254,7 +261,7 @@ def test_an_empty_hooks_list_disables_hooks(tmp_path) -> None:
 def test_a_bad_hooks_entry_is_refused(tmp_path, value, key) -> None:
     path = _settings_file(tmp_path, {"hooks": value})
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     assert f"'{key}'" in message
@@ -278,7 +285,7 @@ def test_a_bad_hooks_entry_is_refused(tmp_path, value, key) -> None:
 def test_a_bad_tickets_entry_is_refused(tmp_path, entries, needles) -> None:
     path = _settings_file(tmp_path, {"tickets": entries})
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     for needle in needles:
@@ -305,7 +312,7 @@ def test_two_checkouts_on_one_directory_refuse(tmp_path, lay_two) -> None:
     path = _settings_file(tmp_path, {"tickets": [
         _project(str(directory)), _project(again, "someone")]})
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     assert "'tickets[1].checkout'" in message
@@ -318,7 +325,7 @@ def test_the_retired_retrospectives_key_is_refused(tmp_path) -> None:
     repository = "/srv/checkouts/name"
     path = _settings_file(tmp_path, {"retrospectives": [repository]})
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert message == f"Invalid 'retrospectives' in {path} (unknown key)"
     assert repository not in message
@@ -329,7 +336,7 @@ def test_a_checkout_that_cannot_be_resolved_is_refused(
     _looping_resolve(monkeypatch)
     path = _settings_file(tmp_path, {"tickets": [_project()]})
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     assert "'tickets[0].checkout'" in message
@@ -350,7 +357,7 @@ def _github_app_without(name: str) -> dict:
 def test_a_github_app_loads_as_written(tmp_path) -> None:
     # no project and no repository, and the key's file is not there
     settings = load_sakshi_settings(_settings_file(
-        tmp_path, {"github_app": _github_app()}))
+        tmp_path, {"github_app": _github_app()}), RUNTIMES)
     assert settings.github_app == GitHubAppSettings(
         id=4242, key=Path("/nowhere/app.pem"), owner="Some_Owner-1")
     assert not settings.github_app.key.exists()
@@ -359,7 +366,8 @@ def test_a_github_app_loads_as_written(tmp_path) -> None:
 
 
 def test_no_github_app_key_is_no_app(tmp_path) -> None:
-    settings = load_sakshi_settings(_settings_file(tmp_path, _settings()))
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, _settings()), RUNTIMES)
     assert settings.github_app is None
 
 
@@ -409,11 +417,39 @@ _APP_OWNER_FORM = "must be one or more letters, digits, '-' and '_'"
 def test_a_bad_github_app_is_refused(tmp_path, entry, needles) -> None:
     path = _settings_file(tmp_path, {"github_app": entry})
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     for needle in needles:
         assert needle in message
+
+
+def _hand(**changes) -> dict:
+    return {"runtime": "codex", "model": "a-model", "effort": "minimal",
+            **changes}
+
+
+def _hand_without(name: str, **changes) -> dict:
+    entry = _hand(**changes)
+    del entry[name]
+    return entry
+
+
+def test_a_hand_loads_as_written(tmp_path) -> None:
+    # an effort is whatever the runtime takes
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, {"hand": _hand()}), RUNTIMES)
+    assert settings.hand == HandSettings(
+        runtime="codex", model="a-model", effort="minimal")
+
+
+def test_no_hand_key_is_no_hand(tmp_path) -> None:
+    settings = load_sakshi_settings(
+        _settings_file(tmp_path, _settings()), RUNTIMES)
+    assert settings.hand is None
+    absent = load_sakshi_settings(tmp_path / "absent" / SETTINGS_NAME,
+                                  RUNTIMES)
+    assert absent.hand is None
 
 
 # a value the file holds, planted at every site that once printed one
@@ -553,6 +589,43 @@ def _sentinel_payloads():
             owner=f"{SENTINEL}/x")},
             ("'github_app.owner'", _APP_OWNER_FORM),
             id="github-app-owner-separator"),
+        pytest.param(lambda: {"hand": SENTINEL},
+                     ("'hand'", "must be an object"),
+                     id="hand-string"),
+        pytest.param(lambda: {"hand": _hand(extra=SENTINEL)},
+                     ("'hand.extra'", "unknown key"),
+                     id="unknown-hand-key"),
+        pytest.param(lambda: {"hand": _hand_without(
+            "runtime", model=SENTINEL, effort=SENTINEL)},
+            ("Missing 'hand.runtime'",),
+            id="hand-runtime-missing"),
+        pytest.param(lambda: {"hand": _hand_without(
+            "model", effort=SENTINEL)},
+            ("Missing 'hand.model'",),
+            id="hand-model-missing"),
+        pytest.param(lambda: {"hand": _hand_without(
+            "effort", model=SENTINEL)},
+            ("Missing 'hand.effort'",),
+            id="hand-effort-missing"),
+        pytest.param(lambda: {"hand": _hand(runtime=SENTINEL)},
+                     ("'hand.runtime'",
+                      "must be one of: claude, codex, hermes"),
+                     id="hand-runtime-unknown"),
+        pytest.param(lambda: {"hand": _hand(runtime=[SENTINEL])},
+                     ("'hand.runtime'", "must be one of"),
+                     id="hand-runtime-list"),
+        pytest.param(lambda: {"hand": _hand(model="", effort=SENTINEL)},
+                     ("'hand.model'", "must be a non-empty string"),
+                     id="hand-model-empty"),
+        pytest.param(lambda: {"hand": _hand(model=[SENTINEL])},
+                     ("'hand.model'", "must be a non-empty string"),
+                     id="hand-model-list"),
+        pytest.param(lambda: {"hand": _hand(model=SENTINEL, effort="")},
+                     ("'hand.effort'", "must be a non-empty string"),
+                     id="hand-effort-empty"),
+        pytest.param(lambda: {"hand": _hand(effort=[SENTINEL])},
+                     ("'hand.effort'", "must be a non-empty string"),
+                     id="hand-effort-list"),
     ]
 
 
@@ -561,7 +634,7 @@ def test_no_refusal_names_a_value_the_file_holds(tmp_path, build,
                                                  needles) -> None:
     path = _settings_file(tmp_path, build())
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(path)
+        load_sakshi_settings(path, RUNTIMES)
     message = str(raised.value)
     assert str(path) in message
     for needle in needles:
@@ -582,7 +655,7 @@ def test_the_parent_session_s_names_are_refused_in_the_environment(
     data = _settings()
     data["environment"] = [name]
     with pytest.raises(SystemExit) as raised:
-        load_sakshi_settings(_settings_file(tmp_path, data))
+        load_sakshi_settings(_settings_file(tmp_path, data), RUNTIMES)
     message = str(raised.value)
     assert "'environment'" in message
     assert "parent session's messaging or identity" in message

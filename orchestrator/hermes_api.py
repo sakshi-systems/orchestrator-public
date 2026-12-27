@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from .errors import NetworkError
+from .instructions import with_execution_instructions
 
 MAX_ATTEMPTS = 3
 RETRY_DELAY = 30  # seconds
@@ -50,7 +51,9 @@ class HermesAgentBackend:
     and never appears in any message, error or evidence text. The assignment
     opens with a paragraph naming the project's tree, where he does the work.
     A call is made again only for a refused connection, since any other fault
-    may leave his turn writing the tree. His turn has no bound.
+    may leave his turn writing the tree. His turn has no bound. A new session
+    is sent the instructions with the shared execution instructions laid before
+    them.
     """
 
     def __init__(self, server: str, port: int, key_file: str) -> None:
@@ -125,7 +128,7 @@ class HermesAgentBackend:
             # attempt. A continued session already carries them.
             if session_id is None:
                 messages = [
-                    {"role": "system", "content": instructions},
+                    {"role": "system", "content": with_execution_instructions(instructions)},
                     {"role": "user", "content": assignment},
                 ]
             else:

@@ -13,6 +13,24 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v1.3.1 — 2026-12-27
+
+A head that plays a role in a run may now use its hand. It writes to the hand or to another head, ends its turn, and goes on when the answer comes; the run waits for it as before. Until now a head was handed a text written for a session that ends with its turn, which told it that nothing would wake it again.
+
+**How far this was tried.** The text the other players get was compared before and after and is the same, letter for letter. No run with a head has been made on this release yet.
+
+**What to do on upgrade**
+
+A project has no step to make, and the surface stays `1.0.0`.
+
+- **machine** — Move the install when no run is going. A stopped run goes on under the new one. If it had already written its message to a head, that one message still carries the old text.
+- **machine** — If you want [Sakshi](packages/sakshi/README.md) to give your heads a hand, take this release first, and then his `sakshi-v0.8.0`.
+
+**What changed**
+
+- **A head is no longer handed the shared execution instructions.** It still gets the role's own instructions, how to escalate, the assignment and how to answer. An answer is owed in every case, as before.
+- **Claude, Codex and Hermes as players** get what they got.
+
 ## v1.3.0 — 2026-12-26
 
 A project's memory can now be read, distilled and cleaned by the team that made it. The scenario `retrospective` has each head read what is finished, writes down what the project has become, and then clears away what was read. The clearing is a scenario of its own, `prune`, and can be run alone.

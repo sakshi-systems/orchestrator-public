@@ -31,7 +31,7 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from foundation.locator import LocatorFault
+from foundation.locator import LocatorFault, write_address
 from foundation.outside_call import call_outside
 
 from .acp_session import AcpOpener
@@ -250,7 +250,8 @@ async def _stay(directory: Path) -> bool:
     the first of the list where several did. A clean stop returns
     whether the signal waiter completed before the drain.
     """
-    settings = load_sakshi_settings(directory / SETTINGS_NAME)
+    settings = load_sakshi_settings(
+        directory / SETTINGS_NAME, _HELD_RUNTIMES.keys())
     await lay_seeds(settings)
     entries = HeldList.read(directory / LIST_NAME, _HELD_RUNTIMES.keys())
     reviews: set[asyncio.Task] = set()
@@ -311,12 +312,14 @@ async def _stay(directory: Path) -> bool:
         bounds=PAGE_BOUNDS,
         report=partial(report_head_not_held, settings),
         report_not_compacted=partial(report_head_not_compacted, settings),
+        write_address=write_address,
         clock=time.monotonic,
         wall_clock=time.time,
         sleep=asyncio.sleep,
         parent_environment={**os.environ, "SAKSHI_STATE_DIR": str(directory)},
         stop_scripts=stop_scripts,
-        prompt_scripts=prompt_scripts)
+        prompt_scripts=prompt_scripts,
+        hand=settings.hand)
     doors: list[tuple[str, DoorProtocol]] = [
         ("review", serve(directory, intake)),
         ("heads'", serve_heads(directory, held, _HELD_RUNTIMES.keys())),
@@ -497,7 +500,8 @@ def _run_for_a_service(directory: Path) -> int:
     except SystemExit as refusal:
         print(refusal, file=sys.stderr)
         try:
-            settings = load_sakshi_settings(directory / SETTINGS_NAME)
+            settings = load_sakshi_settings(
+                directory / SETTINGS_NAME, _HELD_RUNTIMES.keys())
         except SystemExit:
             return 0
         report_start_refused(settings, directory / LOG_NAME)
@@ -619,12 +623,41 @@ def _write_hook_bytes(descriptor: int, data: bytes) -> None:
         remaining = remaining[written:]
 
 
+def _hook_state_dir() -> Path | None:
+    """The state directory of the hook: the one `SAKSHI_STATE_DIR` names, or the
+    default one where the variable is absent. None for an empty or relative
+    value and for a directory that cannot be resolved."""
+    override = os.environ.get("SAKSHI_STATE_DIR")
+    if override is not None and not Path(override).is_absolute():
+        return None
+    try:
+        return _state_dir(override)
+    except (Exception, SystemExit):
+        return None
+
+
+def _hook_listed_hand(directory: Path | None, folder: str) -> str | None:
+    """The hand of a head on the list in `directory`, or None where there is no
+    directory or the list cannot be read."""
+    if directory is None:
+        return None
+    # Caught here: an unreadable list ends by SystemExit, which would otherwise
+    # take the whole of the head's line with it.
+    try:
+        held = HeldList.read(directory / LIST_NAME, _HELD_RUNTIMES.keys())
+        return held.listed_hand(folder)
+    except (Exception, SystemExit):
+        return None
+
+
 def _hook(args: argparse.Namespace) -> int:
     """Print the admitted head's line and any native SessionStart script text."""
     try:
-        line = (session_start_text(os.environ) if args.held
+        directory = _hook_state_dir()
+        listed_hand = partial(_hook_listed_hand, directory)
+        line = (session_start_text(os.environ, listed_hand) if args.held
                 else session_start_line(
-                    os.environ, os.getppid(), read_process))
+                    os.environ, os.getppid(), read_process, listed_hand))
         if line is None:
             return 0
         descriptor = sys.stdout.fileno()
@@ -634,11 +667,10 @@ def _hook(args: argparse.Namespace) -> int:
         if native is None:
             return 0
         session_id, source = native
-        override = os.environ.get("SAKSHI_STATE_DIR")
-        if override is not None and not Path(override).is_absolute():
+        if directory is None:
             return 0
-        directory = _state_dir(override)
-        settings = load_sakshi_settings(directory / SETTINGS_NAME)
+        settings = load_sakshi_settings(
+            directory / SETTINGS_NAME, _HELD_RUNTIMES.keys())
         runner = HookRunner(
             entries=settings.hooks, call=call_outside,
             parent_environment=os.environ, state_dir=directory,
@@ -689,7 +721,7 @@ def _git_credential(args: argparse.Namespace) -> int:
 
     def app_for(owner: str) -> AppProtocol:
         path = _state_dir(args.state_dir) / SETTINGS_NAME
-        named = load_sakshi_settings(path).github_app
+        named = load_sakshi_settings(path, _HELD_RUNTIMES.keys()).github_app
         if named is None:
             raise GitCredentialError(f"no github_app is named in {path}")
         return _github_app(named, owner)
@@ -785,7 +817,7 @@ def cli() -> None:
     review.add_argument("--state-dir", default=argparse.SUPPRESS)
     hold = commands.add_parser(
         "hold", help="put a head on the running Sakshi's list, or change it")
-    hold.add_argument("folder", help="the head's folder")
+    hold.add_argument("folder", help="the head's folder, or its hand's")
     hold.add_argument("--runtime", choices=list(_HELD_RUNTIMES),
                       help="the runtime the head's session belongs to")
     hold.add_argument("--model", help="the model the head's session runs under")
@@ -799,7 +831,7 @@ def cli() -> None:
     hold.add_argument("--state-dir", default=argparse.SUPPRESS)
     release = commands.add_parser(
         "release", help="take a head off the running Sakshi's list")
-    release.add_argument("folder", help="the head's folder")
+    release.add_argument("folder", help="the head's folder, or its hand's")
     release.add_argument("--state-dir", default=argparse.SUPPRESS)
     window = commands.add_parser(
         "window", help="join standard input and output to the running Sakshi's "

@@ -177,13 +177,13 @@ def _assert_planner_assignment(call, flow):
     assert "Return the plan as your answer." in call.prompt
     assert str(flow.plan) not in call.prompt
     fragments = [
-        load_shared_prompt("execution"),
         _load_prompt(flow.mode.planner_prompt_name),
         load_shared_prompt("escalation"),
     ]
     assert all(call.instructions.count(fragment) == 1 for fragment in fragments)
     positions = [call.instructions.index(fragment) for fragment in fragments]
     assert positions == sorted(positions)
+    assert load_shared_prompt("execution") not in call.instructions
 
 
 @pytest.fixture
