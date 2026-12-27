@@ -214,6 +214,7 @@ What stays:
 
 - the list of the heads, the settings, the records and the log, in `~/.local/state/sakshi/`
 - on Linux the user's lingering, which `sudo loginctl disable-linger <user>` takes away
+- git's way to his token, where you had git ask him for it; until it goes back to `gh`, by `gh auth setup-git --hostname github.com --force`, git gets no token for a private repository
 - each head's folder, in its repository
 - the sessions, in `~/.claude/projects/`, `~/.codex/sessions/` and the Hermes profile `sakshi-heads`
 - the entry in Zed's settings, which is yours to take out

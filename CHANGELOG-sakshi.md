@@ -2,7 +2,7 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
-## sakshi-v0.6.0 — 2026-12-26
+## sakshi-v0.6.0 — 2026-12-27
 
 Sakshi can now live on a machine that is there for him alone. `sakshi setup` works on Linux too, and on a Mac it can set him up for a user who never logs in. The administrator helps once, and that user then updates and restarts him without a password. Under a GitHub App, git now reaches the repositories of every owner the App is installed on, so a project and its memory may belong to two.
 
