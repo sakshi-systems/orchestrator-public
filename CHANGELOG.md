@@ -13,6 +13,32 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v2.0.1 — 2026-12-30
+
+An alert of a scenario run is easier to read on a phone: the scenario with its arguments stands on one line, and the time with what came of the run on the next. Until now both stood on one line, which wrapped.
+
+**How far this was tried.** The text was looked at as the code makes it. No alert has been sent by this release yet.
+
+**What to do on upgrade**
+
+A project has no step to make, and the surface stays `2.0.0`.
+
+- **machine** — Move the install when no run is going. A stopped run goes on under the new one from where it stands.
+- **machine** — If a program of yours reads these alerts, the time is no longer on the line of the scenario.
+
+**What changed**
+
+```text
+Finished: shop
+implement, roadmap=alice
+Ran for 17m 16s · 3 tasks done
+```
+
+- **Every alert of `orchestrator run` that names no task** has this form. One that names a task had the time on a line of its own already.
+- **The alerts of `orchestrator implement` and `orchestrator test`** say what they said.
+
+[Alert text](docs/scenario-engine/reference.md#alert-text) has every form.
+
 ## v2.0.0 — 2026-12-29
 
 A project can now run scenarios about its own matter. A step of a scenario can start a program of the project's and go on by what the program answers. And an alert says which run it speaks of, so runs of scenarios that know no tasks can be told apart. A scenario also says itself which words its roles may answer with. Until now the engine knew four, and two of them were about plans and reviews.

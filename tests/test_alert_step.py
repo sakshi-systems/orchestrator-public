@@ -59,7 +59,7 @@ def test_each_kind_sends_its_colour_word_and_task(sent, tmp_path, kind, colour, 
 
     assert result == StepResult("done")
     assert len(sent) == 1
-    said = ["alice 1.2", "Ran for 41m 10s"] if names_task else ["top, source=billing · Ran for 41m 10s"]
+    said = ["alice 1.2", "Ran for 41m 10s"] if names_task else ["top, source=billing", "Ran for 41m 10s"]
     assert sent[0].split("\n") == [f"{colour} {word}: {tmp_path.name}", *said]
 
 
@@ -73,11 +73,11 @@ def test_the_task_is_named_alone_where_no_roadmap_is_declared(sent, tmp_path):
 
 @pytest.mark.parametrize("named", [{}, {"task": ""}])
 def test_no_task_held_leaves_no_detail(sent, tmp_path, named):
-    """Should send no detail, and the scenario with its arguments on the last
-    line, where the kind names the task and the run holds none."""
+    """Should send no detail, and the scenario with its arguments and the
+    time, where the kind names the task and the run holds none."""
     _run(tmp_path, "task", named)
 
     assert len(sent) == 1
     assert sent[0].split("\n") == [
-        f"🟢 Completed: {tmp_path.name}", "top, source=billing · Ran for 41m 10s",
+        f"🟢 Completed: {tmp_path.name}", "top, source=billing", "Ran for 41m 10s",
     ]

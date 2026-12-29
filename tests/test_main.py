@@ -3204,7 +3204,7 @@ def test_an_alert_of_a_called_scenario_says_the_scenario_the_run_was_started_wit
 
     assert texts == [
         "Completed: target\nalice 1.2\nRan for 41m 10s",
-        "Finished: target\ntop, source=billing · Ran for 41m 10s",
+        "Finished: target\ntop, source=billing\nRan for 41m 10s",
     ]
 
 
@@ -3217,7 +3217,7 @@ def test_a_halt_of_a_run_says_the_scenario_and_its_arguments_and_no_count(comple
         _scenario_cli(env, monkeypatch, "plain")
 
     assert caught.value.code == 0
-    assert texts == ["Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP · Ran for 41m 10s"]
+    assert texts == ["Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP\nRan for 41m 10s"]
 
 
 def test_the_shipped_implement_with_no_open_task_says_that_none_was_done(completion_env, monkeypatch):
@@ -3229,7 +3229,7 @@ def test_the_shipped_implement_with_no_open_task_says_that_none_was_done(complet
 
     _scenario_cli(env, monkeypatch, "implement")
 
-    assert texts == ["Finished: target\nimplement, roadmap=ROADMAP · Ran for 41m 10s · 0 tasks done"]
+    assert texts == ["Finished: target\nimplement, roadmap=ROADMAP\nRan for 41m 10s · 0 tasks done"]
 
 
 _COUNTING = _DECLARE_ROADMAP + 'summary: "{tasks} tasks done"\nsteps:\n  - command: next-task\n'
@@ -3246,7 +3246,7 @@ def test_a_halt_before_the_first_step_says_the_count_the_kept_record_holds(compl
 
     assert caught.value.code == 0
     assert texts == [
-        "Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP · Ran for 41m 10s · 3 tasks done",
+        "Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP\nRan for 41m 10s · 3 tasks done",
     ]
 
 
@@ -3263,7 +3263,7 @@ def test_a_record_that_cannot_be_read_halts_ahead_of_a_missing_roadmap_and_with_
 
     assert caught.value.code == 0
     assert texts == [
-        "Halted: target\nThe run's record could not be read\nplain, roadmap=ROADMAP · Ran for 41m 10s",
+        "Halted: target\nThe run's record could not be read\nplain, roadmap=ROADMAP\nRan for 41m 10s",
     ]
 
 
@@ -3286,7 +3286,7 @@ def test_a_force_quit_says_the_scenario_and_the_count_the_run_holds_then(complet
         _scenario_cli(env, monkeypatch, "plain")
 
     assert caught.value.code == 1
-    assert texts == ["Force-quit: target\nplain, roadmap=ROADMAP · Ran for 41m 10s · 2 tasks done"]
+    assert texts == ["Force-quit: target\nplain, roadmap=ROADMAP\nRan for 41m 10s · 2 tasks done"]
 
 
 def test_a_halt_of_the_script_engine_says_the_time_and_the_tasks_done(completion_env, monkeypatch):

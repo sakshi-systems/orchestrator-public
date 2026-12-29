@@ -175,25 +175,28 @@ Going back into a cycle gives the step what it first saw, and the bound counts f
 
 ## Alert text
 
-The first line is the outcome's word and the project. A detail stands below it where the outcome has one. The last line holds the run: the scenario and its arguments, each as `name=value` in declared order, how long it ran, and the scenario's `summary`.
+The first line is the outcome's word and the project. A detail stands below it where the outcome has one. The last two lines hold the run: the first the scenario and its arguments, each as `name=value` in declared order, the second how long it ran and the scenario's `summary`.
 
 ```text
 Finished: shop
-retrospective · Ran for 41m 10s
+retrospective
+Ran for 41m 10s
 
 Finished: shop
-implement, roadmap=alice · Ran for 2h 3m 5s · 7 tasks done
+implement, roadmap=alice
+Ran for 2h 3m 5s · 7 tasks done
 
 Unconverged: research
 A cycle spent its bound
-reverse, source=billing · Ran for 12m 3s
+reverse, source=billing
+Ran for 12m 3s
 
 Completed: shop
 alice 241.1
 Ran for 16m 33s · 1 tasks done
 ```
 
-The last of them names a task, so its last line holds no scenario and no argument. The shipped `implement`, `test` and `ticket` declare `summary: "{tasks} tasks done"`.
+The last of them names a task, so it has no line of the scenario and its arguments. The shipped `implement`, `test` and `ticket` declare `summary: "{tasks} tasks done"`.
 
 ## Templates and placeholders
 

@@ -1,4 +1,4 @@
-"""The last line of an alert of a scenario run: which run it is, how long it has
+"""The last lines of an alert of a scenario run: which run it is, how long it has
 run and, where the scenario declares it, what came of it.
 
 The shapes are in docs/scenario-engine/reference.md, in its section
@@ -14,7 +14,7 @@ from .scenario_lookup import fill_placeholders, placeholder_names
 
 
 class RunLine:
-    """What a scenario run says of itself in an alert's last line: the scenario
+    """What a scenario run says of itself in an alert's last lines: the scenario
     the run was started with, the values of its arguments in declared order, the
     time the run has taken when the line is asked for, and `summary`, the line
     that scenario declares of what came of the run, filled with its arguments
@@ -40,9 +40,10 @@ class RunLine:
         self._values = dict(values)
 
     def __call__(self) -> str:
-        """The last line of an alert of the run."""
+        """The last two lines of an alert of the run: the scenario with its
+        arguments, then the time and the summary."""
         run = ", ".join((self._scenario, *(f"{name}={value}" for name, value in self._arguments.items())))
-        return f"{run} · {self.of_task()}"
+        return f"{run}\n{self.of_task()}"
 
     def of_task(self) -> str:
         """The last line of an alert that names a task. The scenario and its

@@ -826,7 +826,7 @@ def _run_lifecycle(
 
     The watcher is held in the run's state while the loop runs, so a runtime
     registers with it as the run is assembled. `run_line`, what the run says of
-    itself in an alert's last line, is laid there too, for the Ctrl+C handler."""
+    itself in an alert's last lines, is laid there too, for the Ctrl+C handler."""
     state.queue_exhausted = False
     state.config = common
     state.project_dir = project_dir
