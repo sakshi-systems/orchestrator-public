@@ -22,7 +22,7 @@ A plan review and a code review pass only when they have no finding at all. That
 
 ## Deferred observations
 
-A review may carry, before its signal, a section headed `## Deferred observations`. The section ends at the next heading or at a signal, `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, so a review a scenario [keeps](../scenario-engine/scenario-engine.md#a-role) closes with one of these. It holds remarks that are verified but deliberately not blocking, outside the task's own scope, each a line of the form the [run data reference](reference/run-data.md#what-an-agent-writes) gives. The section does not affect the verdict: the signal alone decides it. Whoever holds the project's work disposes of these remarks at the phase's closure ([A run's data is reached through commands](run-data.md#disposing-of-deferred-observations)).
+A review may carry, before its signal, a section headed `## Deferred observations`. The section ends at the next heading, at a signal, `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, or with the answer, so in a review a scenario [keeps](../scenario-engine/scenario-engine.md#a-role) any other closing word is read into the last remark. It holds remarks that are verified but deliberately not blocking, outside the task's own scope, each a line of the form the [run data reference](reference/run-data.md#what-an-agent-writes) gives. The section does not affect the verdict: the signal alone decides it. Whoever holds the project's work disposes of these remarks at the phase's closure ([A run's data is reached through commands](run-data.md#disposing-of-deferred-observations)).
 
 ## The file protocol
 
