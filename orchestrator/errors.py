@@ -6,11 +6,11 @@ from __future__ import annotations
 class HaltError(Exception):
     """An operational halt that is not a task failure — 🟡.
 
-    Every subclass and every raise site opens the message with a fixed
-    clause naming what happened; anything variable — a path, a quoted
-    line, an agent's own text, captured output — goes on a later line.
-    The first line becomes the HALTED notification's whole detail, while
-    the console keeps printing the message in full.
+    The message's first line becomes the HALTED notification's whole detail,
+    so it is the run's own words: short, and holding no more than a name or a
+    number beside them. A path, a quoted line, an agent's or a program's text
+    and captured output go on a later line; the console prints the message in
+    full.
     """
 
 

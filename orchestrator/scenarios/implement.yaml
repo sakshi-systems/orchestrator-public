@@ -1,5 +1,6 @@
 # implement: every open task, one after another; the task scenario closes a phase when its last task has landed
 arguments: [roadmap]
+summary: "{tasks} tasks done"
 steps:
   - cycle:
       until: no-task

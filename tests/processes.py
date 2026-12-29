@@ -4,14 +4,23 @@ A test asks a pid that its own command writes to a file and polls
 ``os.kill(pid, 0)``, never pgrep: on macOS ``pgrep -a`` prints process
 ids only, so a name-based ask would answer that nothing runs whatever is
 running.
+
+A signal that must land while the run waits for its active child is sent
+by a thread of its own, once that child and its member are up.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import signal
+import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+from orchestrator import state
 
 
 def gone(pid: int) -> bool:
@@ -52,3 +61,35 @@ async def member_pid(pid_file: Path) -> int:
                 return int(pid)
         await asyncio.sleep(0.05)
     raise AssertionError(f"no pid was written to {pid_file}")
+
+
+@contextmanager
+def signalled_in_the_wait(number: int, handler: Callable, pid_file: Path) -> Iterator[None]:
+    """Handle the signal `number` by `handler` inside the block, and send it
+    to the main thread once the run's active child is held and `pid_file`
+    holds a whole line. Where that does not come within 5 seconds no signal
+    is sent. The previous handler is back after the block."""
+
+    def ready() -> bool:
+        return (
+            state.active_proc is not None
+            and pid_file.exists()
+            and pid_file.read_text(encoding="utf-8").endswith("\n")
+        )
+
+    def send() -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if ready():
+                signal.pthread_kill(threading.main_thread().ident, number)
+                return
+            time.sleep(0.02)
+
+    previous = signal.signal(number, handler)
+    sender = threading.Thread(target=send, daemon=True)
+    try:
+        sender.start()
+        yield
+    finally:
+        sender.join()
+        signal.signal(number, previous)

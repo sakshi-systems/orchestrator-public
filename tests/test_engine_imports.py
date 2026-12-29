@@ -23,7 +23,8 @@ SAKSHI = Path(sakshi.__file__).parent
 SCRIPT_ENGINE = frozenset({"pipeline", "agents", "resume", "config"})
 SCENARIO_ENGINE = frozenset({
     "scenario_file", "scenario_lookup", "scenario_run", "scenario_settings",
-    "role_step", "alert_step", "commands", "task_rounds",
+    "role_step", "alert_step", "run_line", "commands", "program_step", "task_rounds",
+    "step_outcomes",
 })
 COMPOSITION_ROOT = "main"
 

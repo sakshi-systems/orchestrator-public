@@ -21,7 +21,7 @@ from .agents import SpecLayer
 from .alert_step import ALERT_KINDS, AlertStep
 from .claude_cli import ClaudeAgentBackend
 from .codex_cli import CodexAgentBackend
-from .commands import COMMANDS, CommandStep
+from .commands import COMMANDS, RUNS_ON, CommandStep
 from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
 from .config import OrchestratorConfig, load_config, role_runtimes
 from .courier import non_send_reason, send
@@ -41,23 +41,26 @@ from .layout import (
 from .measure_code import measure_code
 from .measure_prose import measure_prose
 from .notify import Outcome, report
-from .pipeline import IMPLEMENT_MODE, TEST_MODE, _run_dynamic_loop, process_task
+from .pipeline import IMPLEMENT_MODE, TEST_MODE, _run_dynamic_loop, _run_summary, process_task
 from .places import segment_value
-from .ports import DONE, TASK, AgentBackendProtocol, RoleSessionsProtocol, StepKindProtocol
+from .ports import DONE, ESCALATION, TASK, AgentBackendProtocol, RoleSessionsProtocol, StepKindProtocol
+from .program_step import PROGRAM_PLACEHOLDERS, ProgramStep
 from .protocol import _escalation_excerpt
-from .role_step import ROLE_OUTCOMES, ROLE_PLACEHOLDERS, RoleStep
+from .role_step import ROLE_PLACEHOLDERS, RoleStep
 from .roles import AgentRole
 from .repositories import find_run_tree
 from .run_data import closed, dispose, refuse, rollback, show, sweep
+from .run_line import RunLine
 from .run_record import RunRecord
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, filled_names, load_scenario, placed_steps, refusal
-from .scenario_lookup import ResolvedScenario, ResolvedText, check_arguments, check_template, resolve_scenario, resolve_template, resolve_text, text_name
+from .scenario_lookup import ResolvedScenario, ResolvedText, check_arguments, check_placeholders, check_template, resolve_scenario, resolve_template, resolve_text, text_name
 from .scenario_run import PositionMiss, RunCall, ScenarioEnd, call_of, resolve_position, run_scenario, top_of
 from .scenario_settings import ScenarioSettings, load_scenario_settings
+from .step_outcomes import declared_outcomes
 from .surface import adopt
 from .task_rounds import ROLE_KEPT_STEPS, RoundKeeper
 from . import surface
-from .runtime import _handle_sigint, _run_summary, _with_caffeinate
+from .runtime import _handle_sigint, _with_caffeinate
 from .tree_locks import hold_trees, receive_locks
 from .usage import UsageWatcher
 from .user_slug import USER_SLUG_MISSING, user_slug
@@ -263,11 +266,15 @@ def _alert_outcomes(step: Step) -> frozenset[str]:
 
 
 def _role_outcomes(step: Step) -> frozenset[str]:
-    return ROLE_OUTCOMES
+    return frozenset({*declared_outcomes(step.options), ESCALATION})
 
 
 def _command_outcomes(step: Step) -> frozenset[str]:
     return COMMANDS[step.value].outcomes
+
+
+def _program_outcomes(step: Step) -> frozenset[str]:
+    return frozenset(declared_outcomes(step.options))
 
 
 class _KindInputs(NamedTuple):
@@ -283,6 +290,7 @@ class _KindInputs(NamedTuple):
     calls: Path
     sessions: RoleSessionsProtocol
     session_keys: Mapping[str, str]  # role whose session goes on to its player's key
+    run_line: RunLine  # the started scenario's in every call
 
 
 class _ScenarioKind(NamedTuple):
@@ -333,8 +341,17 @@ def _build_command(inputs: _KindInputs) -> StepKindProtocol:
     )
 
 
+def _build_program(inputs: _KindInputs) -> StepKindProtocol:
+    return ProgramStep(project_dir=inputs.project_dir, calls=inputs.calls, arguments=inputs.arguments)
+
+
 def _build_alert(inputs: _KindInputs) -> StepKindProtocol:
-    return AlertStep(common=inputs.common, project_dir=inputs.project_dir)
+    return AlertStep(
+        common=inputs.common,
+        project_dir=inputs.project_dir,
+        run_line=inputs.run_line,
+        roadmap=inputs.arguments.get(_ROADMAP_ARGUMENT),
+    )
 
 
 def _command_argument(step: Step) -> str | None:
@@ -353,6 +370,7 @@ _SCENARIO_KIND_RECORDS: dict[str, _ScenarioKind] = {
                 "template": StepOption(values=None, required=True),
                 "texts": StepOption(values=None, required=False, is_list=True),
                 "keeps": StepOption(values=ROLE_KEPT_STEPS, required=False),
+                "outcomes": StepOption(values=None, required=False, is_outcomes=True),
             },
             outcomes=_role_outcomes,
             argument=_role_argument,
@@ -368,8 +386,19 @@ _SCENARIO_KIND_RECORDS: dict[str, _ScenarioKind] = {
             argument=_command_argument,
             leaves_deposit=True,
             prints={name: command.prints for name, command in COMMANDS.items() if command.prints},
+            runs_on=RUNS_ON,
         ),
         build=_build_command,
+    ),
+    "program": _ScenarioKind(
+        step_kind=StepKind(
+            values=None,
+            is_list=True,
+            options={"outcomes": StepOption(values=None, required=False, is_outcomes=True)},
+            outcomes=_program_outcomes,
+            leaves_deposit=True,
+        ),
+        build=_build_program,
     ),
     "alert": _ScenarioKind(
         step_kind=StepKind(values=tuple(ALERT_KINDS), options={}, outcomes=_alert_outcomes),
@@ -387,8 +416,9 @@ def _role_steps(scenario: Scenario) -> list[tuple[str, Step]]:
 
 
 def _names_of(step: Step) -> tuple[str, ...]:
-    """The names `step` gives a template: its own and those it prints, or, for a
-    step that calls, every name and printed name its call leaves."""
+    """The names `step` gives a template or a program's word: its own and those it
+    prints, or, for a step that calls, every name and printed name its call
+    leaves."""
     if step.call is not None:
         filled = filled_names(step.call.scenario)
         return (*filled.names, *filled.printed)
@@ -413,12 +443,6 @@ def _step_names(scenario: Scenario) -> list[tuple[Step, tuple[str, ...]]]:
             reached.append((step, tuple(before) if in_cycle is None else in_cycle))
             before.extend(_names_of(step))
     return reached
-
-
-def _role_step_names(scenario: Scenario) -> list[tuple[Step, tuple[str, ...]]]:
-    """Every `role` step, in the file's order, with the names of its own file its
-    template may hold."""
-    return [(step, names) for step, names in _step_names(scenario) if step.kind == "role"]
 
 
 def _held_kinds(scenario: Scenario) -> set[str]:
@@ -535,7 +559,8 @@ def _call_places(top: _LoadedScenario) -> list[tuple[_LoadedScenario, frozenset[
     """Each place a scenario is called from, the top first, as the scenario and
     its outer names: what the calling step could name at its place, by this same
     rule up the chain of calls, less the names and printed names the called
-    scenario, or one it calls in turn, fills, since a call empties them. The
+    scenario, or one it calls in turn, fills, since a call empties them. A
+    printed value that runs on is not taken away, since a call leaves it. The
     top has none. A scenario called from two places with the same outer names is
     listed once."""
     places: list[tuple[_LoadedScenario, frozenset[str]]] = []
@@ -549,7 +574,7 @@ def _call_places(top: _LoadedScenario) -> list[tuple[_LoadedScenario, frozenset[
         for step, names in _step_names(current.scenario):
             if step.call is None:
                 continue
-            left = (outer | frozenset(names)) - frozenset(_names_of(step))
+            left = (outer | frozenset(names)) - frozenset(filled_names(step.call.scenario).emptied)
             visit(_LoadedScenario(step.call.name, step.call.path, step.call.scenario), left)
 
     visit(top, frozenset())
@@ -569,10 +594,11 @@ class _LoadedRun(NamedTuple):
 
 def _load_run(project_dir: Path, name: str, argument_texts: Sequence[str]) -> _LoadedRun:
     """Load the scenario `name` with every scenario it calls and check each: the
-    templates of its role steps, at every place its scenario is called from; and
-    the `--arg` values of the top. Refuses as `ScenarioRefusal`. A scenario
-    with no role step reads no template. The line of each scenario that shadows
-    a shipped one is printed once every check has passed."""
+    templates of its role steps and the words of its program steps, at every
+    place its scenario is called from; and the `--arg` values of the top.
+    Refuses as `ScenarioRefusal`. A scenario with no role step reads no template.
+    The line of each scenario that shadows a shipped one is printed once every
+    check has passed."""
     resolved: dict[str, ResolvedScenario] = {name: resolve_scenario(name, project_dir)}
 
     def resolve(called: str) -> Path:
@@ -594,11 +620,23 @@ def _load_run(project_dir: Path, name: str, argument_texts: Sequence[str]) -> _L
         check_template(templates[template_name], closed_set)
 
     for loaded, outer in _call_places(top):
-        declared = loaded.scenario.arguments
-        # Each step is checked against its own kind's closed set, also where two
-        # steps name one file.
-        for step, step_names in _role_step_names(loaded.scenario):
-            check(step.options["template"], (*ROLE_PLACEHOLDERS, *declared, *step_names, *outer))
+        # Both sequences hold every step in the file's order: one gives its place,
+        # the other its names.
+        for (where, step), (_, step_names) in zip(
+            placed_steps(loaded.scenario.steps), _step_names(loaded.scenario), strict=True
+        ):
+            names = (*loaded.scenario.arguments, *step_names, *outer)
+            # Each step is checked against its own kind's closed set, also where
+            # two steps name one file.
+            if step.kind == "role":
+                check(step.options["template"], (*ROLE_PLACEHOLDERS, *names))
+            elif step.kind == "program":
+                for i, word in enumerate(step.options["program"]):
+                    try:
+                        check_placeholders(word, (*PROGRAM_PLACEHOLDERS, *names), f"{where}.program[{i}]")
+                    except ScenarioRefusal as exc:
+                        # A step's place alone does not say which file it stands in.
+                        raise refusal(loaded.path, str(exc)) from exc
     for called, found in resolved.items():
         if found.shadows:
             print(f"Scenario {called!r}: the project's {found.path} runs in place of the shipped one")
@@ -660,10 +698,21 @@ def _scenario_loop(
     record: RunRecord,
     settings: ScenarioSettings,
     settings_file: Path,
+    run_line: RunLine,
 ) -> None:
     """Assemble the players of the scenario `name` and of those it calls and the
     step kinds of each call, run it from where its record stands and raise the
-    outcome of a run that did not finish."""
+    outcome of a run that did not finish. The values the record holds are laid
+    in the run's line before anything else, so every alert of the run can say
+    them."""
+    # An alert may be sent before the engine begins: a head that cannot be
+    # reached, a missing roadmap, a second Ctrl+C. The record may hold the values
+    # of the starts before this one, so they are laid first. A record that cannot
+    # be read halts here, with nothing laid.
+    kept = record.read()
+    if kept is not None:
+        _, _, values = kept
+        run_line.hold(values)
     role_steps = {called.name: _role_steps(called.scenario) for called in loaded.scenarios}
     # A team comes with a role step: the entry under the name of the scenario
     # that holds the step, and none without the step or the entry.
@@ -700,13 +749,13 @@ def _scenario_loop(
             calls_root=record.calls,
             settings_file=settings_file,
         )
-    # The kinds of every call are built before the record is read, so a missing
-    # roadmap halts the run first.
+    # The kinds of every call are built before a rollback target is taken, so a
+    # missing roadmap halts the run with the target still standing.
     kinds_by_call: dict[RunCall, dict[str, StepKindProtocol]] = {}
     for call, scenario in loaded.calls.items():
         inputs = _KindInputs(
             project_dir, common, loaded.templates, texts, dict(call.arguments), player,
-            teams.get(call.name, []), record.calls, record, session_keys,
+            teams.get(call.name, []), record.calls, record, session_keys, run_line,
         )
         kinds_by_call[call] = {
             kind: _SCENARIO_KIND_RECORDS[kind].build(inputs) for kind in _held_kinds(scenario)
@@ -723,13 +772,14 @@ def _scenario_loop(
             start = top_of(loaded.scenario)
         else:
             position, deposits, values = kept
+            run_line.hold(values)
             start = resolve_position(loaded.scenario, position)._replace(deposits=deposits, values=values)
         # The returned end tells a run that spent a cycle's bound, an escalated
         # run and a stopped run from a finished one: a stop requested during the
         # last step leaves a finished run.
         end = run_scenario(
             loaded.scenario, kinds_by_call[RunCall(name, tuple(loaded.arguments.items()))], record, start,
-            lambda: state.stop_requested, settings.bounds, loaded.arguments, kinds_by_call,
+            lambda: state.stop_requested, settings.bounds, loaded.arguments, kinds_by_call, run_line.hold,
         )
     except PositionMiss as miss:
         raise HaltError(
@@ -759,7 +809,7 @@ def _scenario_loop(
         raise EscalationError(f"{role} ({place}): {excerpt}")
     if end is ScenarioEnd.STOPPED:
         print("\n>>> Stop requested — halting.")
-        report(common, Outcome.MANUAL_STOP, project_dir.name, None, _run_summary())
+        report(common, Outcome.MANUAL_STOP, project_dir.name, None, run_line())
         raise RunStoppedError("the run's stop was requested")
 
 
@@ -768,16 +818,19 @@ def _run_lifecycle(
     common: CommonSettings,
     loop: Callable[[Path, CommonSettings], None],
     banner: str,
+    run_line: Callable[[], str],
 ) -> None:
     """The run's lifecycle: reset the run's state, install the interrupt
     handler, start the usage watcher, run the loop under the keep-awake wrapper,
     end the watcher and print the closing banner with the elapsed time.
 
     The watcher is held in the run's state while the loop runs, so a runtime
-    registers with it as the run is assembled."""
+    registers with it as the run is assembled. `run_line`, what the run says of
+    itself in an alert's last line, is laid there too, for the Ctrl+C handler."""
     state.queue_exhausted = False
     state.config = common
     state.project_dir = project_dir
+    state.run_line = run_line
     state.run_started = time.monotonic()
     state.tasks_done = 0
     state.sigint_presses = 0
@@ -799,6 +852,7 @@ def _run_outcome_chain(
     common: CommonSettings,
     project_dir: Path,
     run: Callable[[], None],
+    run_line: Callable[[], str],
 ) -> bool:
     """Call `run` and map its exceptions to the run's outcomes: each of a stop,
     a halt and an escalation prints its frame, reports and exits with status 0;
@@ -807,8 +861,8 @@ def _run_outcome_chain(
     of its own: `_with_caffeinate` has printed
     `>>> Ran for … before stopping.` before it, and the stop has been reported
     already;
-    any other exception is reported as an error and re-raised. Returns True
-    when `run` returns."""
+    any other exception is reported as an error and re-raised. Each report ends
+    in the line `run_line` gives. Returns True when `run` returns."""
     try:
         run()
         return True
@@ -817,20 +871,20 @@ def _run_outcome_chain(
         print(f"STOPPED — {e}")
         print(f"{'='*60}")
         msg = str(e).splitlines()[0]
-        report(common, Outcome.UNCONVERGED, project_dir.name, msg, _run_summary())
+        report(common, Outcome.UNCONVERGED, project_dir.name, msg, run_line())
         sys.exit(0)
     except HaltError as e:
         print(f"\n{'='*60}")
         print(f"HALTED — {e}")
         print(f"{'='*60}")
         msg = str(e).splitlines()[0]
-        report(common, Outcome.HALTED, project_dir.name, msg, _run_summary())
+        report(common, Outcome.HALTED, project_dir.name, msg, run_line())
         sys.exit(0)
     except EscalationError as e:
         print(f"\n{'='*60}")
         print(f"ESCALATED — {e}")
         print(f"{'='*60}")
-        report(common, Outcome.ESCALATED, project_dir.name, None, _run_summary())
+        report(common, Outcome.ESCALATED, project_dir.name, None, run_line())
         sys.exit(0)
     except RunStoppedError:
         sys.exit(0)
@@ -840,7 +894,7 @@ def _run_outcome_chain(
             Outcome.ERRORED,
             project_dir.name,
             f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}",
-            _run_summary(),
+            run_line(),
         )
         raise
 
@@ -849,6 +903,7 @@ def run_implement(project_dir: Path, config: OrchestratorConfig, common: CommonS
     """Implement only — plan + implement tasks, no review pass."""
     _run_lifecycle(
         project_dir, common, lambda project_dir, common: _implement_loop(project_dir, config, common), "IMPLEMENT",
+        _run_summary,
     )
 
 
@@ -856,6 +911,7 @@ def run_test(project_dir: Path, config: OrchestratorConfig, common: CommonSettin
     """Test mode — plan + implement tests, gate on real test runner output."""
     _run_lifecycle(
         project_dir, common, lambda project_dir, common: _test_loop(project_dir, config, common), "TEST",
+        _run_summary,
     )
 
 
@@ -1085,10 +1141,10 @@ def cli() -> None:
         except (TreeHeldRefusal, TreeLockRefusal) as e:
             refuse(e)
         if args.command == "run":
-            # A refused scenario starts nothing: the load, the --arg values and
-            # the templates of the role steps, those of every called scenario
-            # too, are refused before any settings are loaded, and no runtime
-            # is built.
+            # A refused scenario starts nothing: the load, the --arg values, the
+            # templates of the role steps and the words of the program steps,
+            # those of every called scenario too, are refused before any settings
+            # are loaded, and no runtime is built.
             try:
                 loaded = _load_run(project_dir, args.scenario, args.arg)
             except ScenarioRefusal as e:
@@ -1113,6 +1169,7 @@ def cli() -> None:
             except ScenarioRefusal as e:
                 refuse(e)
             _print_run_lines(loaded, texts, scenario_settings)
+            run_line = RunLine(scenario=args.scenario, arguments=loaded.arguments, summary=loaded.scenario.summary)
             scenario_loop = partial(
                 _scenario_loop,
                 name=args.scenario,
@@ -1121,12 +1178,13 @@ def cli() -> None:
                 record=record,
                 settings=scenario_settings,
                 settings_file=settings_file,
+                run_line=run_line,
             )
 
             def run() -> None:
                 nonlocal escalated
                 try:
-                    _run_lifecycle(project_dir, common, scenario_loop, "SCENARIO")
+                    _run_lifecycle(project_dir, common, scenario_loop, "SCENARIO", run_line)
                 except EscalationError:
                     # Noted before the outcome chain reports the end, so a report
                     # that raises does not turn the question into a failure.
@@ -1134,11 +1192,12 @@ def cli() -> None:
                     raise
         else:
             config = load_config(project_dir, slug, common.hermes_instances)
+            run_line = _run_summary
             if args.command == "test":
                 run = lambda: run_test(project_dir, config, common)
             elif args.command == "implement":
                 run = lambda: run_implement(project_dir, config, common)
-        completed_normally = _run_outcome_chain(common, project_dir, run)
+        completed_normally = _run_outcome_chain(common, project_dir, run, run_line)
     finally:
         if completion_path is not None:
             try:

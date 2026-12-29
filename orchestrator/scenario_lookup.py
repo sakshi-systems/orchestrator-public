@@ -10,11 +10,13 @@ live in docs/scenario-engine/reference.md.
 
 A template is found the same way, by its name, the project's own copy in
 `.ai-factory/scenarios/templates/` before the shipped one, and filled over the
-closed set of placeholders its caller holds, each value quoted for the shell
-except the prose one, `team`; a name that is not a single path
+closed set of placeholders its caller holds; a name that is not a single path
 component, a missing file and a placeholder outside the set are refused through
-ScenarioRefusal. One function checks a template, used both at a run's start and
-at the fill. The sets and their values are
+ScenarioRefusal. One function checks the placeholders of a text and one fills
+them, for a template, for a word of a program step and for a scenario's
+`summary` alike. The quoting is the template's: each of its values is quoted for
+the shell except the prose one, `team`, and a program's word and a `summary`
+take each value as it is. The sets and their values are
 docs/scenario-engine/reference.md#templates-and-placeholders. The placeholder
 grammar and the engine's own names, which neither a declared argument nor a
 step's `name` may take, live here, and the scenario loader reads them from here.
@@ -45,13 +47,15 @@ SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 TEMPLATES_DIR = SCENARIOS_DIR / "templates"
 
 # The engine's own names, which neither a declared argument nor a step's name
-# may take; the loader refuses the names the step kinds print as well. Each
-# template's closed set is its caller's own.
+# may take; the loader refuses the names the step kinds print as well. The
+# closed set of a template, of a program's word and of a scenario's `summary` is
+# its caller's own.
 PLACEHOLDERS = ("phase", "project", "team")
-# Placeholders filled as prose; every other one stands inside a shell command.
+# A template's placeholders filled as prose; every other one of a template
+# stands inside a shell command.
 _PROSE_PLACEHOLDERS = frozenset({"team"})
-# The grammar of a placeholder name, written once: the template regex and the
-# name check share it.
+# The grammar of a placeholder name, written once: the placeholder regex and
+# the name check share it.
 _NAME_PATTERN = "[a-z]+"
 _PLACEHOLDER_RE = re.compile(r"\{(" + _NAME_PATTERN + r")\}")
 
@@ -210,21 +214,42 @@ def resolve_text(project_dir: Path, skills_folder: Path, name: str, where: str) 
     )
 
 
-def check_template(path: Path, closed_set: Collection[str]) -> str:
-    """Read the template at `path` and return its text, or raise ScenarioRefusal.
+def placeholder_names(text: str) -> tuple[str, ...]:
+    """The names of the placeholders of `text`, in the order they stand, a name
+    that stands twice given twice."""
+    return tuple(match.group(1) for match in _PLACEHOLDER_RE.finditer(text))
+
+
+def check_placeholders(text: str, closed_set: Collection[str], holder: str) -> None:
+    """Refuse the first placeholder of `text` outside `closed_set`, the whole set
+    the caller holds, through ScenarioRefusal.
 
     A placeholder is a lowercase word in braces; any other brace content is
-    plain text. A word outside `closed_set`, the whole set the caller holds,
-    is refused, naming the word.
+    plain text. `holder` is what the refusal names as holding the placeholder.
     """
-    text = path.read_text(encoding="utf-8")
-    for match in _PLACEHOLDER_RE.finditer(text):
-        word = match.group(1)
+    for word in placeholder_names(text):
         if word not in closed_set:
             raise ScenarioRefusal(
-                f"The template {path} holds a placeholder "
-                f"outside the closed set: {{{word}}}"
+                f"{holder} holds a placeholder outside the closed set: {{{word}}}"
             )
+
+
+def fill_placeholders(text: str, values: Mapping[str, str]) -> str:
+    """Fill the placeholders of `text` from `values`, each value put in as it is.
+
+    The text is gone over once, so braces inside a value are not filled in turn.
+    Nothing is checked here: every placeholder of the text is a key of `values`,
+    which the caller has checked.
+    """
+    return _PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], text)
+
+
+def check_template(path: Path, closed_set: Collection[str]) -> str:
+    """Read the template at `path` and return its text, or raise ScenarioRefusal
+    where it holds a placeholder outside `closed_set`, as `check_placeholders`
+    refuses it, naming the template's path."""
+    text = path.read_text(encoding="utf-8")
+    check_placeholders(text, closed_set, f"The template {path}")
     return text
 
 
@@ -245,10 +270,7 @@ def fill_template(path: Path, values: Mapping[str, str]) -> str:
     value comes out unchanged. `team` is prose and is filled as it stands.
     """
     text = check_template(path, values.keys())
-
-    def fill(match: re.Match[str]) -> str:
-        word = match.group(1)
-        value = values[word]
-        return value if word in _PROSE_PLACEHOLDERS else shlex.quote(value)
-
-    return _PLACEHOLDER_RE.sub(fill, text)
+    return fill_placeholders(text, {
+        name: value if name in _PROSE_PLACEHOLDERS else shlex.quote(value)
+        for name, value in values.items()
+    })

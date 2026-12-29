@@ -22,8 +22,8 @@ def _handle_sigint(sig, frame):
     if state.sigint_presses >= 1:
         print("\n>>> Force quit.")
         kill_active_child()
-        if state.config is not None and state.project_dir is not None:
-            report(state.config, Outcome.FORCE_QUIT, state.project_dir.name, None, _run_summary())
+        if state.config is not None and state.project_dir is not None and state.run_line is not None:
+            report(state.config, Outcome.FORCE_QUIT, state.project_dir.name, None, state.run_line())
         sys.exit(1)
     state.sigint_presses += 1
     print("\n>>> Will stop after the current task finishes. Press Ctrl+C again to force quit.")
@@ -40,10 +40,6 @@ def _run_elapsed() -> str:
     if state.run_started is None:
         return "unknown"
     return _fmt_elapsed(int(time.monotonic() - state.run_started))
-
-
-def _run_summary() -> str:
-    return f"Ran for {_run_elapsed()} · {state.tasks_done} tasks done"
 
 
 def _with_caffeinate(func, *args, **kwargs):

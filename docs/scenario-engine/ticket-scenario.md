@@ -9,6 +9,7 @@ It is written only in the [scenario engine](scenario-engine.md)'s constructs. Th
 ```yaml
 # ticket: a ticket's work on a branch of its own, phase after phase, up to its pull request
 arguments: [roadmap, target]
+summary: "{tasks} tasks done"
 steps:
   - role: builder
     template: ticket-branch.md

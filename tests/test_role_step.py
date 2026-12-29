@@ -75,29 +75,58 @@ def _step(
 def _call(
     step: RoleStep, named: dict[str, str] | None = None, texts: tuple[str, ...] | None = None, *,
     place: tuple[str, ...] = PLACE, under: tuple[str, ...] = (), role: str = "reviewer",
-    keeps: str | None = None,
+    keeps: str | None = None, outcomes: tuple[str, ...] | None = None,
 ) -> StepResult:
     options: dict[str, str | tuple[str, ...]] = {"template": "review.md"}
     if texts is not None:
         options["texts"] = texts
     if keeps is not None:
         options["keeps"] = keeps
+    if outcomes is not None:
+        options["outcomes"] = outcomes
     return step(StepCall(role, options, place, named or {}, under))
 
 
-@pytest.mark.parametrize(("answer", "outcome"), [
-    ("Fine\n\nPLAN_REVIEW_PASS\n", "PLAN_REVIEW_PASS"),
-    ("No findings.\n\nREVIEW_PASS\n", "REVIEW_PASS"),
-    ("Did the work.\n", "done"),
+@pytest.mark.parametrize("answer", [
+    "Fine\n\nPLAN_REVIEW_PASS\n",
+    "No findings.\n\nREVIEW_PASS\n",
+    "Did the work.\n",
 ])
-def test_the_outcome_is_the_answers_token_and_the_answer_replaces_what_stood(tmp_path, answer, outcome):
+def test_a_step_that_declares_nothing_ends_done_and_the_answer_replaces_what_stood(tmp_path, answer):
     step, _ = _step(tmp_path, answer)
     deposited = answer_copy(tmp_path / "calls", NAME)
     deposited.parent.mkdir(parents=True)
     deposited.write_text("an older answer", encoding="utf-8")
 
-    assert _call(step).outcome == outcome
+    assert _call(step).outcome == "done"
     assert deposited.read_text(encoding="utf-8") == answer
+
+
+_STUDY = ("CONSENSUS", "DISAGREEMENT")
+
+
+@pytest.mark.parametrize(("declared", "answer", "outcome"), [
+    (None, "Weighed.\n\nCONSENSUS\n", "done"),
+    (_STUDY, "Weighed.\n\nCONSENSUS\n", "CONSENSUS"),
+    (_STUDY, "CONSENSUS\nDISAGREEMENT\n", "DISAGREEMENT"),
+    (_STUDY, "DISAGREEMENT\nCONSENSUS\n", "CONSENSUS"),
+    (_STUDY, "Weighed.\n\nDISAGREEMENT\n\nThat is all.\n", "DISAGREEMENT"),
+    (_STUDY, "CONSENSUS\nESCALATION\n", "ESCALATION"),
+    (_STUDY, "ESCALATION\nCONSENSUS\n", "ESCALATION"),
+    (("CONSENSUS", "done"), "Weighed.\n\nCONSENSUS\n", "CONSENSUS"),
+    (("CONSENSUS", "done"), "CONSENSUS\ndone\n", "done"),
+    (("CONSENSUS", "done"), "Weighed.\n", "done"),
+    (("CONSENSUS", "done"), "Weighed.\n\nREVIEW_PASS\n", "done"),
+], ids=[
+    "none-declared", "a-declared-word", "the-second-declared-last", "the-first-declared-last",
+    "stray-lines-below", "an-escalation-below", "an-escalation-above", "a-word-beside-a-declared-done",
+    "a-declared-done-below-a-word", "no-word-and-a-declared-done", "an-undeclared-word-and-a-declared-done",
+])
+def test_the_outcome_is_the_last_declared_word_of_the_answers_last_lines(tmp_path, declared, answer, outcome):
+    step, _ = _step(tmp_path, answer)
+
+    assert _call(step, outcomes=declared).outcome == outcome
+    assert answer_copy(tmp_path / "calls", NAME).read_text(encoding="utf-8") == answer
 
 
 def test_an_escalation_is_returned_and_the_calls_files_stand(tmp_path):
@@ -332,6 +361,36 @@ def test_a_call_that_raises_leaves_the_session_that_stood(tmp_path, failure, rai
         _call(step)
 
     assert _handed(backend) == ["kept-sid"]
+    assert record.session((), "reviewer") == _KEPT
+
+
+def test_an_answer_with_no_declared_outcome_halts_and_nothing_of_it_is_kept(tmp_path):
+    answer = "Both readings stand.\n\ndone\n"
+    record = _record(tmp_path)
+    record.keep_session((), "reviewer", _KEPT)
+    rounds = _RecordingRounds()
+    step, backend = _step(
+        tmp_path, answer, sessions=record, session_keys={"reviewer": "claude"}, rounds=rounds,
+    )
+    paths = exchange_paths(tmp_path / "calls", NAME, MESSAGE_ID)
+    paths.message.parent.mkdir(parents=True)
+    for path in paths:
+        path.write_text("laid before the call", encoding="utf-8")
+
+    with pytest.raises(HaltError) as caught:
+        _call(step, keeps="review", outcomes=_STUDY)
+
+    assert str(caught.value) == (
+        "The role 'reviewer' ended in no outcome its step declares\n"
+        "Step 0-cycle/1/0-reviewer\n"
+        "Declared outcomes: ['CONSENSUS', 'DISAGREEMENT']\n"
+        f"Answer:\n{answer}"
+    )
+    assert _handed(backend) == ["kept-sid"]
+    assert not answer_copy(tmp_path / "calls", NAME).exists()
+    assert [path.exists() for path in paths] == [False] * 3
+    assert rounds.events == [("check", {}, "review")]
+    assert rounds.seconds == []
     assert record.session((), "reviewer") == _KEPT
 
 
@@ -596,3 +655,60 @@ def test_the_shipped_atom_writes_only_a_decision_without_the_token(tmp_path, dec
         assert "of the roadmap `sentinel-roadmap`" in call.prompt
         assert "`.ai-factory/roadmaps/sentinel-roadmap.md`" in call.prompt
         assert "`phase-12`" in call.prompt
+
+
+@pytest.mark.parametrize(("name", "passed", "one_round"), [
+    ("planning", "PLAN_REVIEW_PASS", ["planner", "plan-reviewer"]),
+    ("build", "REVIEW_PASS", ["implementer", "share-state", "code-reviewer"]),
+])
+def test_a_shipped_review_cycle_takes_another_round_until_the_pass(tmp_path, name, passed, one_round):
+    path = SCENARIOS_DIR / f"{name}.yaml"
+    scenario = load_scenario(path, _SCENARIO_KINDS)
+    arguments = {"roadmap": "ROADMAP", "planner": "planner"}
+    answers = iter(["The work.\n", "One finding.\n", "The work, mended.\n", f"No findings.\n\n{passed}\n"])
+    ran: list[str] = []
+
+    def play(call):
+        ran.append(call.role)
+        return next(answers)
+
+    def stand_in(call: StepCall) -> StepResult:
+        ran.append(call.value)
+        return StepResult("ok", {"task": "1.2"} if call.value == "take" else {})
+
+    record = _record(tmp_path)
+    record.calls = tmp_path / "calls"
+    step = RoleStep(
+        project_dir=tmp_path / "project",
+        templates={
+            template: TEMPLATES_DIR / template
+            for template in ("planner.md", "plan-review.md", "implementer.md", "reviewer.md")
+        },
+        texts={
+            text: ResolvedText(text, tmp_path / f"{text}.md", f"The {text}.\n")
+            for text in ("planner", "implementer", "reviewer")
+        },
+        player=FakeAgentBackend(on_call=play),
+        team=(),
+        calls=tmp_path / "calls",
+        arguments=arguments,
+        sessions=record,
+        session_keys={},
+        rounds=_RecordingRounds(),
+    )
+    top = Scenario(steps=(
+        Step("mark", "take", name="plan", prints=("task",)),
+        Step(
+            "scenario", name,
+            call=ScenarioCall(name, path, scenario, arguments),
+            on={passed: (Step("mark", passed),)},
+        ),
+    ))
+
+    end = run_scenario(
+        top, {"role": step, "command": stand_in, "mark": stand_in}, record, top_of(top),
+        lambda: False, bounds={"plan-review": 3, "build": 3},
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert ran == ["take", *one_round, *one_round, passed]

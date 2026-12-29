@@ -40,13 +40,15 @@ A scenario is one YAML 1.2 document, named by its file's stem. Its top level:
 |---|---|
 | `steps` | A non-empty list of steps, run in order |
 | `arguments` | Optional: the names of the arguments the scenario declares, each given at the start by `--arg` or, for a scenario another calls, by its call, lowercase letters only, none an engine placeholder's name, none twice |
+| `summary` | Optional: one line, a non-empty string, what came of the run ([An alert](scenario-engine.md#an-alert)). Its placeholders are the scenario's declared arguments and the values printed by the commands of this scenario or of one it calls, in turn, filled as they are, with no quoting |
 
 A step is a mapping with exactly one executor key, or `cycle`, and a step that is no cycle may carry:
 
 | Executor key | Value | Its own keys |
 |---|---|---|
-| `role` | A role's name, as the settings' `roles` name it | `template`, required: the template's name; `texts`, optional: a list of text names, each one word, an entry that is whole `{name}` of a declared argument standing for that argument's value; `keeps`, optional: `plan`, `plan-review`, `implement` or `review`, the round of the task the answer is kept as ([A role](scenario-engine.md#a-role)) |
+| `role` | A role's name, as the settings' `roles` name it | `template`, required: the template's name; `texts`, optional: a list of text names, each one word, an entry that is whole `{name}` of a declared argument standing for that argument's value; `keeps`, optional: `plan`, `plan-review`, `implement` or `review`, the round of the task the answer is kept as ([A role](scenario-engine.md#a-role)); `outcomes`, optional: a non-empty list of the words the role may end with, each in the form of a program's, neither `ESCALATION` nor `exhausted` among them ([Role answers](#role-answers)) |
 | `command` | A command's name, one of [The commands](#the-commands) | none |
+| `program` | The program's call, a non-empty list of words ([Program steps](#program-steps)) | `outcomes`, optional: a non-empty list of the outcomes the program may return, each a letter with letters, digits, `-` and `_` after it, neither `ESCALATION` nor `exhausted` among them |
 | `alert` | An alert kind: `task`, `done`, `task-fail` or `escalation` ([Alerts](../shared-services/settings.md#alerts)) | none |
 | `scenario` | A scenario's name | `arguments`, optional: a mapping from an argument the called scenario declares to its value, one path component |
 | `cycle` | A mapping of `until`, an outcome; `steps`, a non-empty list; and optionally `bound`, a bound's name in the settings | none |
@@ -55,7 +57,7 @@ A step is a mapping with exactly one executor key, or `cycle`, and a step that i
 |---|---|
 | `on` | A mapping from an outcome the step returns to a non-empty list of steps that answer it |
 
-A step that leaves a deposit, a role's call or a command, may also carry `name`, the name a later step's template reaches its deposit by: lowercase letters only, since a template names it in braces, and none an engine placeholder's name, a declared argument's, a value a command prints or another step's in the file. A step that leaves no deposit, and a cycle, refuse it as a key their executor does not read.
+A step that leaves a deposit, a role's call, a command or a program, may also carry `name`, the name a later step's template or program words reach its deposit by: lowercase letters only, since a template names it in braces, and none an engine placeholder's name, a declared argument's, a value a command prints or another step's in the file. A step that leaves no deposit, and a cycle, refuse it as a key their executor does not read.
 
 An `on` names an outcome its step returns ([Outcomes](#outcomes)), and each answering step is a step of any kind but a cycle, with an `on` of its own.
 
@@ -63,22 +65,63 @@ A step that calls a scenario carries no `name`, since it leaves no deposit. A ca
 
 YAML anchors and aliases may name a repeated `on`. Comments are the place for a step's reason.
 
-A `command` step of a command that reads the roadmap declares `roadmap`: `next-phase`, `next-task`, `start-task`, `share-state`, `land` and `run-test-command`; the others read none. So does a `role` step that carries `keeps`. The names a step's `name` and a declared argument may not take are the engine placeholders' names and the names the commands print: `phase`, `project`, `retro`, `task` and `team`.
+A `command` step of a command that reads the roadmap declares `roadmap`: `next-phase`, `next-task`, `start-task`, `share-state`, `land` and `run-test-command`; the others read none. So does a `role` step that carries `keeps`. The names a step's `name` and a declared argument may not take are the engine placeholders' names and the names the commands print: `phase`, `project`, `retro`, `task`, `tasks` and `team`.
+
+## Role answers
+
+```yaml
+- role: architect
+  template: study.md
+  outcomes: [CONSENSUS, DISAGREEMENT, INSUFFICIENT_DATA]
+```
+
+A word is said where it stands alone on one of the answer's last lines, as a [completion signal](../shared-services/signals.md#completion-signals) is read.
+
+| The step declares | The answer's last lines | The step ends |
+|---|---|---|
+| anything | hold `ESCALATION` | `ESCALATION` |
+| no `outcomes` | whatever they hold | `done` |
+| `outcomes` | hold declared words | the last of them |
+| `outcomes` with `done` among them | hold none of the others | `done` |
+| `outcomes` without `done` | hold none of them | the run halts |
+
+A halt for a missing word keeps no answer: no deposit, no round of the task, no session changed, and the call's files are removed. Its first line names the role, and the answer stands below it in the run's output.
+
+## Program steps
+
+```yaml
+- program: [slicer, next-slice, "{source}"]
+  outcomes: [found, no-more]
+  name: slice
+```
+
+Each word is a non-empty string. The first is the program, the rest its arguments, one argument to a word, a word with a space in it included. A [placeholder](#templates-and-placeholders) in a word is filled as it is, with no quoting; an empty value leaves its word empty.
+
+| The step declares | The program exits with 0 | The step ends |
+|---|---|---|
+| no `outcomes` | whatever it printed | `done` |
+| `outcomes` | the last non-empty line of its standard output is one of them, alone on it | that outcome |
+| `outcomes` with `done` among them | that line is none of the others | `done` |
+| `outcomes` without `done` | that line is none of them | the run halts |
+
+Any other exit status halts the run, whatever was printed, and so does a program that cannot be started. A step that halts leaves no deposit.
 
 ## The commands
 
 | Command | What it does | Outcomes | Its deposit |
 |---|---|---|---|
-| `next-task` | Takes the first open task before the `---STOP---` marker | `task` with the value `task`, the task's address, a flat task's title where it has no number; `no-task` | The task it took, or that none is open |
+| `next-task` | Takes the first open task before the `---STOP---` marker | `task` with the value `task`, the task's address, a flat task's title where it has no number; `no-task`. Either prints `tasks`, the count of tasks landed in the run, 0 where the run holds none | The task it took, or that none is open |
 | `next-phase` | Looks at the roadmap's phases whose headings stand above the first `---STOP---`, whatever follows the marker | `phase` where one of them holds an open task above the marker, or no task at all, those past the marker counted; `no-phase` otherwise | The first such phase, or that there is none |
 | `start-task` | Starts or resumes the task. A task whose unfinished record names no engine is the script engine's and halts the run, naming that engine and the rollback to `start` that frees it ([Who holds the task](../shared-services/resume.md#who-holds-the-task)). A task whose record is unfinished is resumed with its record as it stands. Otherwise it is a first start: it commits [the project's memory](../shared-services/reference/target-project.md#git-repository) as `commit` does, then the tree must be clean in each repository of the run's tree, or the run halts, naming each repository that is not and its first paths; then the task's base in each repository is recorded, the memory's new commit among them, and the record opened beside the task's plan, naming the scenario engine ([What the record holds](../shared-services/resume.md#what-the-record-holds)) | `started` | Whether it started or resumed the task, and its bases |
 | `share-state` | Stages the tree and commits it on the task's iteration ref in each repository, never in the branch's history | `shared` | Each repository of the run's tree with its base, the iteration's commit and its ref, as a reviewer reads them |
-| `land` | Marks the task done in the roadmap unless it is marked, stamped with the record's `elapsed`, sets its record done, commits with the task's title and pushes, a repeat pushing what an earlier push did not carry to the remote, and clears the task's refs; where every task of the task's phase is done, those past `---STOP---` counted, it says so | `landed`, also for a task under no phase; `phase-done` with the value `phase`, the phase's number | The task landed, and the phase where it is done |
+| `land` | Marks the task done in the roadmap unless it is marked, stamped with the record's `elapsed`, sets its record done, commits with the task's title and pushes, a repeat pushing what an earlier push did not carry to the remote, and clears the task's refs; where every task of the task's phase is done, those past `---STOP---` counted, it says so | `landed`, also for a task under no phase; `phase-done` with the value `phase`, the phase's number. Either prints `tasks`, one more than the run held | The task landed, and the phase where it is done |
 | `commit` | Commits and pushes what a head left in [the project's memory](../shared-services/reference/target-project.md#git-repository) alone, a product change staged in the same repository staying staged and out of the commit; its message is `The project's memory`; where there is nothing to commit it still pushes what the remote lacks; a memory in no repository, one that the git of the repository it lies in ignores included, commits nothing | `committed`, nothing to commit included | That the memory was committed over, or that it lies in no repository |
 | `run-test-command` | Runs the `## Test Command` of the plan that lies beside the task's record, a plan not there halting the run, naming its path, and keeps the output as a round of the task's `test-run`, with no key | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise, a plan with no `## Test Command` included | The command's output |
 | `start-retrospective` | Lists what a retrospective reads: the closed phases of every roadmap as [`closed`](../shared-services/run-data.md#what-is-closed) gives them, the rescue reports, the chronicle's files and each head's folder | `started` with the value `retro`: the absolute path of `.ai-factory/retrospectives/<user-slug>/NNNN`, the number one above the highest that stands there | That list |
 | `measure` | Runs [both measures](../shared-services/measures.md) on the project's repository, from its commit that stood at [the last prune](prune-scenario.md#what-the-command-does), or from its first where there was none, to `HEAD`: the code over the whole tree but `.ai-factory` and Markdown, the prose over `docs`, where either end of the range holds it. It lays what they give at `<retro>-code.json` and `<retro>-prose.json` | `measured` | The two refs and the files it laid |
 | `prune` | Commits the project's memory, fills the features table and removes from the project's memory what is closed ([What the command does](prune-scenario.md#what-the-command-does)). A row of the table that names a phase which is not closed halts the run before anything is removed, the row being named | `pruned` | The phases it removed |
+
+`tasks` is the one value that runs on through the run ([A scenario](scenario-engine.md#a-scenario)).
 
 A command that works on a task, every one but `next-phase`, `next-task`, `commit`, `start-retrospective`, `measure` and `prune`, takes the task's address from the value `task` and halts, naming the command, where there is none, where the address names no line of the roadmap or where it names more than one, a number on two lines as a flat title on two; where an address was given, the halt's last line is the refusal's own text, naming the lines it names. One that finds the script engine holding the task halts as `start-task` does. A deposit is the command's account and ends with the outcome's token on a line of its own. What a restart finds and prints is stated in [Where a run stands](scenario-engine.md#where-a-run-stands).
 
@@ -86,8 +129,9 @@ A command that works on a task, every one but `next-phase`, `next-task`, `commit
 
 | Outcome | Returned by |
 |---|---|
-| A token on a role's answer's last lines: `PLAN_REVIEW_PASS`, `REVIEW_PASS`, `ESCALATION` | A role ([Completion signals](../shared-services/signals.md#completion-signals)) |
-| `done` | A role whose answer carries no token, and an alert |
+| `ESCALATION` | A role ([Completion signals](../shared-services/signals.md#completion-signals)) |
+| `done` | A role ([Role answers](#role-answers)), an alert, and a program ([Program steps](#program-steps)) |
+| A word the step declares | A role or a program |
 | A command's token | A command, above |
 | What the called scenario ends with ([A scenario](scenario-engine.md#a-scenario)) | A scenario called as a step |
 | `exhausted` | A cycle that reached its bound without its `until` |
@@ -96,7 +140,7 @@ A command that works on a task, every one but `next-phase`, `next-task`, `commit
 
 ## The run's record
 
-The record the engine keeps of a run ([Where a run stands](scenario-engine.md#where-a-run-stands)) is a container: the run's position in a JSON file, and beside it `calls/`, the files of the run's calls to heads, the answer of every role step, whoever plays the role, and the deposit of every command ([The files](../shared-services/reference/head-exchange.md#the-files)). It lies under the state root beside `exchanges`:
+The record the engine keeps of a run ([Where a run stands](scenario-engine.md#where-a-run-stands)) is a container: the run's position in a JSON file, and beside it `calls/`, the files of the run's calls to heads, the answer of every role step, whoever plays the role, and the deposit of every command and program ([The files](../shared-services/reference/head-exchange.md#the-files)). It lies under the state root beside `exchanges`:
 
 ```text
 ~/.local/state/orchestrator/runs/<digest>/<scenario>[/<declared value>...]/record.json
@@ -129,13 +173,35 @@ The run's record that holds the task is found among the run records of the proje
 
 Going back into a cycle gives the step what it first saw, and the bound counts from that pass. The first review of a plan comes back with the first plan and the whole bound of reviews, the last with the latest plan and one review before the bound is spent. A planner and an implementer come back with the review before their own work, never with the review of it, so each does that work anew, and a plan written there goes. A role's session whose last turn stands before the target stays, and one whose last turn stands at or after it goes. What a rollback leaves alone is stated in [Rolling a task back](../shared-services/run-data.md#rolling-a-task-back). A rollback leaves the tree as it is, and a reviewer gone back to is handed the state it was first handed, so to have the present tree reviewed one goes back to the `share-state` before the review.
 
+## Alert text
+
+The first line is the outcome's word and the project. A detail stands below it where the outcome has one. The last line holds the run: the scenario and its arguments, each as `name=value` in declared order, how long it ran, and the scenario's `summary`.
+
+```text
+Finished: shop
+retrospective · Ran for 41m 10s
+
+Finished: shop
+implement, roadmap=alice · Ran for 2h 3m 5s · 7 tasks done
+
+Unconverged: research
+A cycle spent its bound
+reverse, source=billing · Ran for 12m 3s
+
+Completed: shop
+alice 241.1
+Ran for 16m 33s · 1 tasks done
+```
+
+The last of them names a task, so its last line holds no scenario and no argument. The shipped `implement`, `test` and `ticket` declare `summary: "{tasks} tasks done"`.
+
 ## Templates and placeholders
 
 A template is a role's message: a trigger that names the occasion, where the material lies and what answer is awaited, and never how the work is done. The run adds the `## How to answer` section to a head's message ([Head exchange reference — The message](../shared-services/reference/head-exchange.md#the-message)).
 
 A text a step names is laid as written, without a leading frontmatter block, and is no template: no placeholder in it is filled or refused. The frontmatter is the text's first line `---` to the next line `---`; a text that opens so and never closes is laid whole, and nothing of the block is read.
 
-A placeholder is a lowercase word in braces. The set is closed: the engine's own fields, the scenario's declared arguments and, for a role step's template, the names of the steps that stand before it in the file's order and of every step of its own cycle, itself included, and the values the commands among those steps print, a `scenario` step standing there giving every name and printed value its call leaves, and what the calling step could name at the place the step's scenario is called from, less the names and values the called scenario, or one it calls in turn, fills. The arguments are the declared arguments of the scenario that holds the step, and no caller's. The steps that answer a step stand after it, in the order the file gives them, so an answering step's template may name the step it answers, an `ESCALATION` answered included, and every step before it; the answering steps of a cycle's steps are steps of the cycle.
+A placeholder is a lowercase word in braces. The set is closed: the engine's own fields, the scenario's declared arguments and, for a role step's template and a program step's words, the names of the steps that stand before it in the file's order and of every step of its own cycle, itself included, and the values the commands among those steps print, a `scenario` step standing there giving every name and printed value its call leaves, and what the calling step could name at the place the step's scenario is called from, less the names and values the called scenario, or one it calls in turn, fills, a value that runs on through the run staying. The arguments are the declared arguments of the scenario that holds the step, and no caller's. The steps that answer a step stand after it, in the order the file gives them, so an answering step's template or words may name the step it answers, an `ESCALATION` answered included, and every step before it; the answering steps of a cycle's steps are steps of the cycle.
 
 | Placeholder | Replaced by |
 |---|---|
@@ -146,7 +212,7 @@ A placeholder is a lowercase word in braces. The set is closed: the engine's own
 
 Where an argument and a held name or value are one word, the argument of the scenario that holds the step is filled.
 
-Every value but `{team}`'s is filled quoted for a POSIX shell, so a path with a space reaches a command of the message as one argument.
+In a template every value but `{team}`'s is filled quoted for a POSIX shell, so a path with a space reaches a command of the message as one argument. In a program's words every value is filled as it is, and `{team}`, a role call's, is outside the set.
 
 ## Refusals
 
@@ -164,7 +230,11 @@ A scenario is refused at load, before any step, naming the file and the key, for
 - a step's `name` outside its form ([The file](#the-file));
 - a step's `texts` that is no list, or an entry that is not one word;
 - a role step's `keeps` outside `plan`, `plan-review`, `implement` and `review`;
+- a `program` that is no list or an empty one, or an entry that is no string or an empty one;
+- a step's `outcomes` that is no list or an empty one, an entry outside the form above, or an entry `ESCALATION` or `exhausted`;
+- a placeholder in a program's word outside the set, checked as a template's is at each place the step is reached from;
 - a cycle's `bound` that is not one word, a non-empty string with no whitespace;
+- a `summary` that is no string, an empty one or more than one line, or a placeholder in it outside the set;
 - a `scenario` step that holds a key but `arguments` and `on`, whose name resolves to no file, or comes back to a scenario it is inside, the refusal naming the chain; an `arguments` key the called scenario does not declare, a value that is no one path component, or an argument the step does not give and the caller does not declare, the refusal naming the step and the argument; a refusal inside a called file names that file;
 - a `command` step naming a command outside [The commands](#the-commands);
 - an `alert` step naming a kind outside the kinds [The file](#the-file) lists for it;

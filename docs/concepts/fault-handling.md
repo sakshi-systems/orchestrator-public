@@ -37,6 +37,7 @@ Every fault the orchestrator can meet, and the handling it requires.
 | An exhausted rate limit reported by the agent | A halt |
 | A genuine invocation error — a bad argument, a missing file, an unusable session | Surfaces as a defect, not absorbed |
 | An answer that is empty when one was required, from any role | A halt; the resumed run repeats that call |
+| An answer of a scenario's role that says neither `ESCALATION` nor any word its step declares, `done` not among them | A halt; nothing of the answer is kept, and the resumed run asks the role anew — see [Role answers](../scenario-engine/reference.md#role-answers) |
 | A call to a Hermes instance that meets a refused connection | Retried a bounded number of times, then a halt |
 | A call to a Hermes instance that meets a server error, a lost connection or a fault while the answer is read | A halt at once, since his turn may still be writing the tree; see A call and its answer |
 | A call to a Hermes instance that his server refuses on the key, that is answered by a redirect, or whose key file holds no usable key | Surfaces as a defect, a configuration fault, not absorbed |
@@ -57,6 +58,13 @@ Every fault the orchestrator can meet, and the handling it requires.
 | Usage output that cannot be read | The watcher goes on without that figure; which of it is logged is in [usage-limits.md](../shared-services/usage-limits.md#how-usage-is-read) |
 | The run's own output cannot be written, its reader gone | Surfaces, and ends the run at the next line it prints. A Ctrl+C that ends the reader too, as under `\| tee`, therefore cuts the task in progress |
 | A user-slug that cannot be derived, since neither `user.email` nor `user.name` yields one | A halt |
+
+**From a step of a scenario**
+
+| Fault | What the run does |
+|---|---|
+| A program that cannot be started, exits with a status other than 0, or ends in no outcome its step declares | A halt; the resumed run starts the program again — see [Program steps](../scenario-engine/reference.md#program-steps) |
+| A command that cannot do its act, such as a task's first start over a tree that is not clean; or a role's step that keeps its answer and has no task to keep it for, such as one the roadmap does not hold | A halt — see [The commands](../scenario-engine/reference.md#the-commands) |
 
 **From configuration or the operator**
 
@@ -86,7 +94,7 @@ An outcome reaches a human through the notification, and it may not be ambiguous
 
 **Delivery is attempted, not guaranteed.** A send is tried once, and one that fails is logged and nothing more — the fault that stops a run is routinely the fault that stops the report of it. Nothing is lost by that, because the notification was never the account. The account is in the run's own output and in the artifacts the run wrote, which is where a person goes when the alert never came. Invariant 5 of [outcomes.md](outcomes.md) holds throughout — a failed send never changes the outcome.
 
-**A notification is a signal, not the account.** It says that something happened and to which project — never the account itself, and never where to find it. The full account lives in the artifact the run wrote and in the run's own output, which is where a person goes once the signal has reached them. A notification that carries the account instead stops being readable at a glance, which is the only thing a notification is for. The detail of an outcome the run composes itself is therefore short — a fixed clause, a task's name or a number, or nothing at all — and never a filesystem path or a line an agent wrote; an unforeseen error's alert carries the exception's type and the first line of its message.
+**A notification is a signal, not the account.** It says that something happened and to which project, and in a scenario run which run it is and the line its scenario declares ([An alert](../scenario-engine/scenario-engine.md#an-alert)) — never the account itself, and never where to find it. The full account lives in the artifact the run wrote and in the run's own output, which is where a person goes once the signal has reached them. A notification that carries the account instead stops being readable at a glance, which is the only thing a notification is for. The detail of an outcome the run composes itself is therefore short — a fixed clause, a task's, a program's or a role's name or a number, or nothing at all — and never a filesystem path or a line an agent wrote; an unforeseen error's alert carries the exception's type and the first line of its message.
 
 **Its colour says what happened to the work.** A notification about the work says whether it advanced, failed to converge, or reached a decision that needs a person; a notification about the machine says none of that, because nothing happened to the work at all. The colour answers this before the text is read, separating what asks for a change in a roadmap or a spec from what asks for nothing of the kind.
 
@@ -94,7 +102,7 @@ An outcome reaches a human through the notification, and it may not be ambiguous
 |---|---|
 | 🔴 | The work: it did not converge within its attempt budget. |
 | 🔵 | The work: it reached a decision that is a person's to make. |
-| 🟢 | The work: it advanced — a task closed and was committed, or every task in the roadmap is done. |
+| 🟢 | The work: it advanced — a task closed and was committed, or the run's work is done. |
 | 🟡 | The machine: nothing happened to the work at all; the machine got in the way, and no roadmap or spec needs touching. |
 
 Three of the four speak about the work — red, blue, and green — and one, yellow, about the machine. Within the three, red and blue stay distinct: red is a verdict about the work, blue makes no verdict but still needs a roadmap or a spec changed. Which kind in the machine's base enables which alert lives in [the common settings](../shared-services/settings.md#alerts).

@@ -13,6 +13,7 @@ steps:
   - role: builder
     template: reconcile.md
     name: decision
+    outcomes: [PLAN_REVIEW_PASS, done]
     on:
       done:                             # the decision holds something to write
         - role: builder

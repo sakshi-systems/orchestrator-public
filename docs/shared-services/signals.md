@@ -4,19 +4,25 @@ A role returns its result as an answer, and what the answer ends with tells the 
 
 ## Completion signals
 
-A signal is the last line of a role's answer, and the engine reads it from the artifact it wrote:
-- `PLAN_REVIEW_PASS` ends a plan review that passes, and a decision of [the atom](../scenario-engine/atom-scenario.md#the-write) that holds nothing to write;
-- `REVIEW_PASS` ends a code review that passes;
+A signal is the last line of a role's answer, and the engine reads it from that answer.
+
+The script engine's signals are its own:
+- `PLAN_REVIEW_PASS` ends a plan review that passes;
+- `REVIEW_PASS` ends a code review that passes.
+
+In the scenario engine the words are those the role's step declares ([Role answers](../scenario-engine/reference.md#role-answers)). The shipped scenarios declare `PLAN_REVIEW_PASS` for a plan review that passes and for a decision of [the atom](../scenario-engine/atom-scenario.md#the-write) that holds nothing to write, and `REVIEW_PASS` for a code review that passes.
+
+Both engines share the rest:
 - `TEST_PASS` ends a test run's output when the test command exits 0;
 - `ESCALATION` ends the answer of any role that stops on a decision outside its authority ([Escalation](escalation.md)), and so does the answer of a head a scenario calls.
 
-A reader recognises a signal when it stands as an exact line among the answer's last five lines, so stray text after it does not hide it. An answer without a signal is a review with findings. An empty answer is no answer at all: the run halts rather than count it ([Fault handling](../concepts/fault-handling.md)).
+A reader recognises a signal when it stands as an exact line among the answer's last five lines, so stray text after it does not hide it. A review without its pass is a review with findings. An empty answer is no answer at all: the run halts rather than count it ([Fault handling](../concepts/fault-handling.md)).
 
 A plan review and a code review pass only when they have no finding at all. That strictness is intended, and no layer routes around it ([The reviewers' strictness is intended](../concepts/non-convergence.md#the-reviewers-strictness-is-intended)).
 
 ## Deferred observations
 
-A review may carry, before its signal, a section headed `## Deferred observations`. It holds remarks that are verified but deliberately not blocking, outside the task's own scope, each a line of the form the [run data reference](reference/run-data.md#what-an-agent-writes) gives. The section does not affect the verdict: the signal alone decides it. Whoever holds the project's work disposes of these remarks at the phase's closure ([A run's data is reached through commands](run-data.md#disposing-of-deferred-observations)).
+A review may carry, before its signal, a section headed `## Deferred observations`. The section ends at the next heading or at a signal, `PLAN_REVIEW_PASS`, `REVIEW_PASS` or `ESCALATION`, so a review a scenario [keeps](../scenario-engine/scenario-engine.md#a-role) closes with one of these. It holds remarks that are verified but deliberately not blocking, outside the task's own scope, each a line of the form the [run data reference](reference/run-data.md#what-an-agent-writes) gives. The section does not affect the verdict: the signal alone decides it. Whoever holds the project's work disposes of these remarks at the phase's closure ([A run's data is reached through commands](run-data.md#disposing-of-deferred-observations)).
 
 ## The file protocol
 

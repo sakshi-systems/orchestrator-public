@@ -34,8 +34,13 @@ from .repositories import require_matching_bases, task_bases
 from .protocol import _read_artifact, _read_sessions, _write_session, _write_sessions
 from .resume import _attempt_budget, _check_attempt, _detect_step, _interpret_step, _validate_sidecar_step
 from .roadmap import parse_roadmap
-from .runtime import _run_summary
+from .runtime import _run_elapsed
 from . import state
+
+
+def _run_summary() -> str:
+    """What the script engine says of a run in an alert's last line."""
+    return f"Ran for {_run_elapsed()} · {state.tasks_done} tasks done"
 
 
 def _make_llm_planner(project_dir: Path, backend: AgentBackendProtocol, prompt_name: str) -> PlannerProtocol:
@@ -258,6 +263,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     # Step 4: Mark done + commit
     elapsed = int(time.monotonic() - task_start)
     land_task(project_dir, tree, roadmap_path, task, plan_path, elapsed)
+    state.tasks_done += 1  # a landing that raised leaves the task uncounted
     remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))  # a sweep of the files of all the task's calls, answered or not
     report(alerts, Outcome.TASK_DONE, project_dir.name, task.title, _run_summary())
 

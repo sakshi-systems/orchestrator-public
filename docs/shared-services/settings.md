@@ -43,7 +43,7 @@ Each instance's key stays in its file and is never printed or copied. The file h
 | Kind | Colour | What happened |
 |---|---|---|
 | `task` | 🟢 | A task landed |
-| `done` | 🟢 | No task is open |
+| `done` | 🟢 | The work is done: the script engine has no task open, or a scenario has reached its alert |
 | `task-fail` | 🔴 | A task's review cycle spent its budget |
 | `escalation` | 🔵 | A role escalated |
 | `blocker` | 🔵 | A head stopped on a blocker (A head notifies the person) |

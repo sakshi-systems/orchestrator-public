@@ -287,8 +287,8 @@ class RunRecord:
         write_whole(self.path, json.dumps(record))
 
     def deposit_path(self, place: Sequence[str]) -> Path:
-        """The path of the deposit left at `place`: a step's deposit, a role's
-        or a command's."""
+        """The path of the deposit left at `place`: a step's deposit, a role's,
+        a command's or a program's."""
         return answer_copy(self.calls, "/".join(place))
 
     def remove(self) -> None:

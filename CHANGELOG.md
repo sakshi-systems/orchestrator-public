@@ -13,6 +13,76 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v2.0.0 — 2026-12-29
+
+A project can now run scenarios about its own matter. A step of a scenario can start a program of the project's and go on by what the program answers. And an alert says which run it speaks of, so runs of scenarios that know no tasks can be told apart. A scenario also says itself which words its roles may answer with. Until now the engine knew four, and two of them were about plans and reviews.
+
+**How far this was tried.** Live on macOS, in a small made-up project with scenarios of its own, twice over: a program that fails, one that is not there and one that answers with a word its step does not declare, a stop, a force quit, restarts with the count going on, and the refusals of a wrong file. The words of a role were tried with answers written by hand: each declared word, two in one answer, a word inside a sentence, an escalation, and the next start after each. `implement` was taken through one task that way, with a plan and a review sent back once, and `atom` with something to write and with nothing. One real Claude agent was then asked, forgot its word, and was asked anew at the next start. The alerts were read where they are handed to be sent. Not tried live: `ticket` over several phases, and a rollback. No project has worked by such a scenario yet.
+
+**What to do on upgrade**
+
+Every project has a step to make, since the surface rises to `2.0.0`: until a project has recorded it, every command that takes the project refuses, and a stopped run does not go on. A project with no scenarios of its own has only the last step.
+
+- **machine** — Move the install when no run is going. A stopped run goes on under the new one from where it stands, once its project has made the steps below, and counts its tasks from there.
+- **project** — If the project has scenarios of its own in `.ai-factory/scenarios/`, find each `role` step whose answer ends in `PLAN_REVIEW_PASS` or `REVIEW_PASS`: its template or its texts ask for the word. Declare the word on the step, and `done` beside it for the answer that does not say it: `outcomes: [REVIEW_PASS, done]`. Do not wait for a refusal to find these steps. A file that has the word in `until` or `on` is refused until the step declares it. But a step whose `on` names `done` alone is not refused, and takes a pass for `done` in silence. A copy of our `atom.yaml` is such a file: its `reconcile.md` step needs `outcomes: [PLAN_REVIEW_PASS, done]`, or the write is called also where there is nothing to write.
+- **project** — Rename an argument or a step of your scenarios that is called `tasks`: commands print that name now, and such a file is refused.
+- **project** — If you want the count of tasks in the alerts of a scenario of your own, add `summary: "{tasks} tasks done"` at its top. Only the line of the scenario you start is said, so this goes for your copy of `implement.yaml` and for a scenario of yours that calls ours. Without it the alert ends at the time.
+- **project** — Last, and in every project: run `orchestrator adopt PROJECT` and commit the file it writes.
+
+**What changed**
+
+*A program as a step*
+
+```yaml
+- program: [slicer, next-slice, "{source}"]
+  outcomes: [found, no-more]
+  name: slice
+```
+
+- **The step names the program and its arguments as a list,** one word for each. A first word with a `/` is a file, looked for from the project's folder; one without is a command installed on the machine. The words can hold what a role's template can: the scenario's arguments, the values commands print and the paths of what earlier steps left. No shell reads them, so nothing needs quoting. A lowercase word in braces is always such a placeholder: where a program needs one of its own, as `awk` does, put the call into a script.
+- **The program answers by the last line it prints,** with one of the `outcomes` the step declares, and `until` and `on` go by that. A step that declares none ends `done`. What the program printed is kept, and a later step reaches it by the step's `name`.
+- **The run halts where a program fails:** where it cannot be started, exits with a status other than 0, or answers with no outcome the step declares. The alert names the program. What it printed stands in the run's output and not in the alert. The next start goes on from that step and starts the program again, so a repeat must do no harm. There is no limit of time.
+- **A first Ctrl+C lets the program finish,** and a second ends it.
+- **The program runs with your rights and the run's environment,** as the agents of a run do. What it changes in the project is committed by nobody but your scenario.
+
+[A program](docs/scenario-engine/scenario-engine.md#a-program) and [its reference](docs/scenario-engine/reference.md#program-steps) have the whole of it.
+
+*What an alert says*
+
+```text
+Finished: shop
+retrospective · Ran for 41m 10s
+
+Halted: shop
+The program 'slicer' exited with status 3
+reverse, source=billing · Ran for 12m 3s
+
+Completed: shop
+alice 241.1
+Ran for 16m 33s · 1 tasks done
+```
+
+- **Every alert of `orchestrator run` names the scenario you started and its arguments.** An alert that names a task names its roadmap instead.
+- **What came of the run is the scenario's to say,** in one line at the top of its file, `summary`. `implement`, `test` and `ticket` declare `summary: "{tasks} tasks done"`. `retrospective` and `prune` declare none, so they no longer report "0 tasks done".
+- **The count is the whole run's.** It goes on after a stop and a restart, where it used to begin again. The time is still that of the last start, so after a restart you may read `Ran for 3m 2s · 7 tasks done`.
+- **The alerts of `orchestrator implement` and `orchestrator test`** say what they said.
+
+*The words a role answers with*
+
+```yaml
+- role: architect
+  template: study.md
+  outcomes: [CONSENSUS, DISAGREEMENT, INSUFFICIENT_DATA]
+```
+
+- **A `role` step declares its words** by the same key as a program's step, and `until` and `on` go by them. The template tells the role which words it has.
+- **An answer that says none of them** ends the step `done` where `done` is declared, which is how a review with findings ends. Where it is not, the run halts and keeps nothing of the answer, and the next start asks the role anew. The answer stands in the run's output.
+- **`ESCALATION` needs no declaring:** any role may answer it at any step.
+- **A step that declares nothing** ends `done`, whatever words the answer holds, `ESCALATION` aside.
+- **Our own reviews** pass by the same words as before, and are as strict.
+
+[Role answers](docs/scenario-engine/reference.md#role-answers) has the whole of it.
+
 ## v1.3.1 — 2026-12-27
 
 A head that plays a role in a run may now use its hand. It writes to the hand or to another head, ends its turn, and goes on when the answer comes; the run waits for it as before. Until now a head was handed a text written for a session that ends with its turn, which told it that nothing would wake it again.

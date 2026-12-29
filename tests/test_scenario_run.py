@@ -802,6 +802,36 @@ def test_a_second_call_reads_nothing_of_the_first(scenario, results, events):
     assert [named for value, named in seen if value == "look"] == [{"plan": "", "task": ""}] * 2
 
 
+def test_a_second_call_finds_a_value_that_runs_on_as_the_first_left_it():
+    events: list = []
+    seen: list = []
+    record = LoggingRecord(events)
+    callee = Scenario(steps=(
+        Step("a", "look"),
+        Step("a", "make", prints=("phase", "count"), runs_on=("count",)),
+    ))
+    scenario = Scenario(steps=(Cycle("stop", (_call_step("c", callee),)), Step("a", "after")))
+    results = {"make": [
+        StepResult("ok", {"phase": "7", "count": "1"}),
+        StepResult("stop", {"phase": "8", "count": "2"}),
+    ]}
+
+    run_scenario(scenario, {"a": _scripted(events, seen, results)}, record, top_of(scenario), lambda: False)
+
+    assert [named for value, named in seen if value == "look"] == [
+        {"phase": "", "count": ""}, {"phase": "", "count": "1"},
+    ]
+    assert seen[-1] == ("after", {"phase": "8", "count": "2"})
+    first = ("0-cycle", "1", "0-c", "1-make")
+    second = ("0-cycle", "2", "0-c", "1-make")
+    assert record.written == [
+        {}, {}, {"count": first}, {"count": first}, {"phase": second, "count": second},
+    ]
+    assert record.written_values == [
+        {}, {}, {"count": "1"}, {"count": "1"}, {"phase": "8", "count": "2"},
+    ]
+
+
 def test_a_call_from_a_branch_reads_nothing_of_an_earlier_one():
     logged: list = []
     seen: list = []
@@ -1487,3 +1517,76 @@ def test_a_taken_target_no_step_holds_is_missed():
 
     assert str(missed.value) == "5-gone"
     assert events[-2:] == [("write", ("2-z",)), ("take",)]
+
+
+def _holding(held: dict):
+    """The callable that is told the values: `held` is what the root holds at any
+    moment, one object all through the run, so a note of it must be a copy."""
+
+    def tell(values):
+        held.clear()
+        held.update(values)
+
+    return tell
+
+
+def test_the_root_holds_the_values_of_the_start_and_drops_those_a_call_empties():
+    held: dict = {}
+    found: list = []
+    scenario = Scenario(steps=(Step("a", "x"), _call_step("c", _FILLING)))
+    start = StartPoint(0, None, None, values={"task": "0.9"})
+
+    def step(call):
+        found.append((call.value, dict(held)))
+        return _MADE if call.value == "make" else StepResult("ok")
+
+    end = run_scenario(
+        scenario, {"a": step}, LoggingRecord(), start, lambda: False, tell_values=_holding(held),
+    )
+
+    assert end is ScenarioEnd.FINISHED
+    assert found == [("x", {"task": "0.9"}), ("look", {}), ("make", {})]
+    assert held == {"task": "1.1"}
+
+
+def test_the_root_holds_what_the_last_step_of_a_spent_cycle_printed():
+    held: dict = {}
+    record = LoggingRecord()
+    scenario = Scenario(steps=(
+        Cycle("stop", (Step("a", "a"), Step("a", "b", prints=("task",))), bound="b"),
+    ))
+
+    end = run_scenario(
+        scenario, {"a": _scripted([], [], {"b": [_MADE]})}, record, top_of(scenario), lambda: False, {"b": 1},
+        tell_values=_holding(held),
+    )
+
+    assert end is ScenarioEnd.EXHAUSTED
+    assert held == {"task": "1.1"}
+    # No move follows the last step, so the record never had the value.
+    assert record.written_values[-1] == {}
+
+
+def test_a_stop_at_the_move_that_took_a_target_finds_the_values_of_the_record():
+    held: dict = {}
+    asked: list = []
+    stop: list[bool] = []
+    record = LoggingRecord()
+    scenario = Scenario(steps=(Step("a", "x", prints=("task",)), Step("a", "y"), Step("a", "z")))
+    targeted = _targeting(record, _scripted([], [], {"x": [_MADE]}), "y", ("0-x",), values={"task": "0.9"})
+
+    def step(call):
+        if call.value == "y":
+            stop.append(True)
+        return targeted(call)
+
+    def stop_requested() -> bool:
+        asked.append(dict(held))
+        return bool(stop)
+
+    end = run_scenario(
+        scenario, {"a": step}, record, top_of(scenario), stop_requested, tell_values=_holding(held),
+    )
+
+    assert end is ScenarioEnd.STOPPED
+    assert asked == [{"task": "1.1"}, {"task": "0.9"}]

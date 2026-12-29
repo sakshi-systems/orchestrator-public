@@ -1,30 +1,15 @@
-"""Unit tests for _run_summary formatting, _fmt_elapsed, _with_caffeinate,
-and _handle_sigint."""
+"""Unit tests for _fmt_elapsed, _with_caffeinate and _handle_sigint."""
 
 import re
 import signal
-import time
 from unittest.mock import Mock
 
 import pytest
 
 from orchestrator import state
 from orchestrator.notify import Outcome
-from orchestrator.runtime import _fmt_elapsed, _handle_sigint, _run_summary, _with_caffeinate
+from orchestrator.runtime import _fmt_elapsed, _handle_sigint, _with_caffeinate
 import orchestrator.runtime as runtime
-
-
-def test_run_summary_with_elapsed_and_count():
-    """Should append the ' · N tasks done' suffix when run_started is set."""
-    saved_started, saved_done = state.run_started, state.tasks_done
-    try:
-        state.run_started = time.monotonic() - 5
-        state.tasks_done = 3
-        result = _run_summary()
-        assert result.startswith("Ran for ")
-        assert result.endswith(" · 3 tasks done")
-    finally:
-        state.run_started, state.tasks_done = saved_started, saved_done
 
 
 # ---------------------------------------------------------------------------
@@ -91,15 +76,17 @@ def test_handle_sigint_first_press_sets_stop_requested(capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_handle_sigint_second_press_reports_when_config_and_project_dir_set(monkeypatch):
-    """Should call kill_active_child, send a force-quit report, and sys.exit(1) on
-    second Ctrl+C when state.config and state.project_dir are both set."""
+def test_handle_sigint_second_press_reports_when_config_project_dir_and_run_line_set(monkeypatch):
+    """Should call kill_active_child, send a force-quit report that ends in the line
+    state.run_line gives, and sys.exit(1) on second Ctrl+C when state.config,
+    state.project_dir and state.run_line are all set."""
     saved_stop, saved_config, saved_dir = state.stop_requested, state.config, state.project_dir
     saved_presses = state.sigint_presses
     kill_mock = Mock()
     report_mock = Mock()
     monkeypatch.setattr(runtime, "kill_active_child", kill_mock)
     monkeypatch.setattr(runtime, "report", report_mock)
+    monkeypatch.setattr(state, "run_line", lambda: "the line of the run")
     try:
         state.sigint_presses = 0
         state.stop_requested = False
@@ -118,6 +105,7 @@ def test_handle_sigint_second_press_reports_when_config_and_project_dir_set(monk
         assert call_args[0][0] is state.config
         assert call_args[0][1] is Outcome.FORCE_QUIT
         assert call_args[0][2] == "myproject"
+        assert call_args[0][-1] == "the line of the run"
     finally:
         state.stop_requested, state.config, state.project_dir = saved_stop, saved_config, saved_dir
         state.sigint_presses = saved_presses

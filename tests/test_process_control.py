@@ -1,13 +1,17 @@
-"""The registry of live usage reads and the exit hook that ends them."""
+"""The run of a child as the run's active one, and the registry of live usage
+reads with the exit hook that ends them."""
 
 from __future__ import annotations
 
+import asyncio
+import signal
 import subprocess
 import time
 
 import pytest
 
-from orchestrator import process_control
+from orchestrator import process_control, state
+from tests.processes import gone, member_pid, poll, signalled_in_the_wait
 
 
 def _sentinel() -> subprocess.Popen:
@@ -72,3 +76,27 @@ def test_hook_leaves_unregistered_process_alive(sentinels):
     _wait_killed(registered)
     time.sleep(0.1)
     assert bystander.poll() is None
+
+
+def test_a_stop_raised_out_of_the_wait_ends_the_child_s_whole_group(tmp_path, monkeypatch):
+    monkeypatch.setattr(state, "active_proc", None)
+    pid_file = tmp_path / "member.pid"
+    held = []
+
+    def stop(number, frame):
+        # Kills nothing itself, so what ends the group is the function's own.
+        held.append(state.active_proc)
+        raise SystemExit(7)
+
+    argv = ["/bin/sh", "-c", 'sleep 60 & echo $! > "$0"; wait', str(pid_file)]
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        with pytest.raises(SystemExit) as stopped:
+            with signalled_in_the_wait(signal.SIGUSR1, stop, pid_file):
+                process_control.run_active_child(argv, tmp_path, out, err)
+
+    assert stopped.value.code == 7
+    assert state.active_proc is None
+    (child,) = held
+    assert child.returncode is not None
+    pid = asyncio.run(member_pid(pid_file))
+    assert asyncio.run(poll(lambda: gone(pid)))

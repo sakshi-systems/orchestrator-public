@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -18,4 +18,5 @@ run_started: float | None = None
 tasks_done: int = 0
 config: "CommonSettings | None" = None
 project_dir: "Path | None" = None
+run_line: Callable[[], str] | None = None  # what the run says of itself in an alert's last line
 usage_watcher: "UsageWatcher | None" = None  # filled by the run's lifecycle, emptied when it ends

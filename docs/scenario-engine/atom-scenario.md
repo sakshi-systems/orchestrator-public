@@ -2,7 +2,7 @@
 
 The atom thinks one step of a larger cycle through before it is written: the builder deposits the step's question and its ground, each peer of the team reads that brief alone and answers with its own reading, the builder reconciles the brief and the readings into one decision, and only then is the step written, where the decision holds something to write. A step is written only after the team has read it, so a peer is never shown a finished form and asked to approve it. A scenario that assembles a longer cycle calls the atom once for each of its steps, as [the decompose scenario](decompose-scenario.md) does.
 
-It is written only in the [scenario engine](scenario-engine.md)'s constructs, as a shipped scenario beside [the implement scenario](implement-scenario.md). The engine knows no brief, no reader and no cycle step: it runs role steps, hands each later template the path of an earlier deposit by the step's name ([How data passes](scenario-engine.md#how-data-passes)) and reads an `ESCALATION`.
+It is written only in the [scenario engine](scenario-engine.md)'s constructs, as a shipped scenario beside [the implement scenario](implement-scenario.md). The engine knows no brief, no reader and no cycle step: it runs role steps, hands each later template the path of an earlier deposit by the step's name ([How data passes](scenario-engine.md#how-data-passes)) and reads the word a step declares, or `ESCALATION`.
 
 ## The file
 
@@ -22,6 +22,7 @@ steps:
   - role: builder
     template: reconcile.md
     name: decision
+    outcomes: [PLAN_REVIEW_PASS, done]
     on:
       done:                             # the decision holds something to write
         - role: builder
@@ -73,7 +74,7 @@ The run's record is kept by the project, the scenario and the values of its argu
 
 ## The write
 
-The reconcile and the write stay two steps, so that an `ESCALATION` stands before anything is written, and so does a decision that holds nothing to write: it ends with `PLAN_REVIEW_PASS`, and the write, which answers any other decision, is passed over. The token is the call's outcome.
+The reconcile and the write stay two steps, so that an `ESCALATION` stands before anything is written, and so does a decision that holds nothing to write: it ends with `PLAN_REVIEW_PASS`, and the write, which answers any other decision, is passed over. The word is the call's outcome.
 
 ## Its settings
 

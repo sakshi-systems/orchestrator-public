@@ -15,6 +15,7 @@ The scenario is six files, each one call deep, so that every part can be read al
 ```yaml
 # implement: every open task, one after another; the task scenario closes a phase when its last task has landed
 arguments: [roadmap]
+summary: "{tasks} tasks done"
 steps:
   - cycle:
       until: no-task
@@ -70,6 +71,7 @@ steps:
           texts: [reviewer]
           name: planreview
           keeps: plan-review
+          outcomes: [PLAN_REVIEW_PASS, done]
 ```
 
 `build`: the code, and its review until it passes.
@@ -94,6 +96,7 @@ steps:
           texts: [reviewer]
           name: verdict
           keeps: review
+          outcomes: [REVIEW_PASS, done]
 ```
 
 `rescue` and `close-phase`: a call to a head and its team, and a commit of what they leave.

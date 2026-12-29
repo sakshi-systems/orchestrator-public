@@ -39,7 +39,7 @@ def _resolve_run_roadmap_relpath(project_dir: Path, roadmap: str) -> str:
     missing file halts and names that file.
     """
     if not (project_dir / ".ai-factory" / roadmap).exists():
-        raise HaltError(f"The roadmap does not exist: .ai-factory/{roadmap}")
+        raise HaltError(f"The roadmap does not exist\n.ai-factory/{roadmap}")
     return roadmap
 
 

@@ -1,6 +1,8 @@
 """The role step of a scenario: it calls the role the step names with the step's
-template and the texts it names, keeps the player's answer in the call's copy,
-`<name>.answer`, and reads the step's outcome from it.
+template and the texts it names, reads the step's outcome from the player's
+answer before it keeps anything of it, and keeps the answer in the call's copy,
+`<name>.answer`. Where the answer ends in no outcome the step declares, the step
+halts and keeps nothing of it.
 
 A role the run names in `session_keys` goes on in its own session, kept in the
 run's record by the role and the place of the scenario call that holds the step:
@@ -27,10 +29,9 @@ from foundation.locator import HeadIdentity
 from foundation.whole_file import write_whole
 
 from .errors import EmptyAnswerError, HaltError
-from .exchange import answer_copy
+from .exchange import answer_copy, remove_call
 from .instructions import compose_assignment, compose_instructions, role_opening
 from .ports import (
-    DONE,
     ESCALATION,
     AgentBackendProtocol,
     RoleSession,
@@ -39,18 +40,33 @@ from .ports import (
     StepCall,
     StepResult,
 )
-from .protocol import PLAN_REVIEW_PASS, REVIEW_PASS, _has_escalation, _has_signal
+from .protocol import _has_escalation, _last_signal
 from .scenario_lookup import ResolvedText, fill_template, head_as_prose, text_name
+from .step_outcomes import declared_outcomes, outcome_of
 
 ROLE_PLACEHOLDERS = ("project", "team")
-ROLE_OUTCOMES = frozenset({PLAN_REVIEW_PASS, REVIEW_PASS, ESCALATION, DONE})
+
+
+def _outcome(text: str, options: Mapping[str, str | tuple[str, ...]]) -> str | None:
+    """The outcome of an answer that is not empty, from a step with these
+    options; `None` where it ends in no outcome the step declares."""
+    if _has_escalation(text):
+        return ESCALATION
+    outcomes = declared_outcomes(options)
+    return outcome_of(outcomes, _last_signal(text, outcomes))
 
 
 class RoleStep:
     """The step kind `role`: calls the role the step's value names through the
-    runtime port and ends by the token the answer holds, `done` where it holds
-    none. An escalation is returned as any token is, its answer kept in the
-    copy, and the step removes none of the call's files.
+    runtime port and ends by the answer's last lines.
+
+    A step ends in `ESCALATION` wherever that stands there. Otherwise one that
+    declares `outcomes` ends in the last declared word there, or in `done` where
+    it declares `done`, and an answer that ends in none of these halts it; one
+    that declares none ends in `done`, whatever else those lines hold. The step
+    removes the call's files at that halt alone. An escalation is returned as
+    any outcome is, its answer kept in the copy, and the call's files stay for
+    the caller.
 
     `session_keys` holds each role whose session goes on, with the key of the
     player that plays it now; `sessions` keeps those sessions by the place of
@@ -58,18 +74,19 @@ class RoleStep:
     one call share a session and another call of the scenario starts anew. Such
     a role is handed the identity kept for it, `None` where none is; a session
     kept under another player halts the run before the player is called. After
-    an answer the copy is written first, then an escalation removes the role's
-    session and any other outcome keeps the identity the player returned, with
-    the step's place as the role's last turn. A call that raises, an empty
-    answer's included, changes nothing. A role outside `session_keys` is handed
-    no session, and none is read, kept or removed for it.
+    an answer the step accepts the copy is written first, then an escalation
+    removes the role's session and any other outcome keeps the identity the
+    player returned, with the step's place as the role's last turn. A call that
+    raises changes no session, one whose answer is empty or ends in no declared
+    outcome included. A role outside `session_keys` is handed no session, and
+    none is read, kept or removed for it.
 
     A step whose options hold `keeps` asks `rounds` to check before the session
     is read and the player is called, and to keep the answer after the copy is
     written and before the session is kept or removed, for every answer the
-    step accepts, an escalation included; an empty answer is kept nowhere. The
-    word is handed on as written, and with it the role's name as the step writes
-    it and the seconds of the player's call.
+    step accepts, an escalation included; an empty answer and one the step
+    halts on are kept nowhere. The word is handed on as written, and with it the
+    role's name as the step writes it and the seconds of the player's call.
     A step with no `keeps` calls neither.
     `rounds` is `None` for a call that declares no roadmap.
 
@@ -140,23 +157,29 @@ class RoleStep:
         seconds = time.monotonic() - started
         if not text.strip():
             raise EmptyAnswerError(f"Agent returned an empty answer\n{copy}")
+        outcome = _outcome(text, call.options)
+        if outcome is None:
+            # A head's answer that stands would be read again by the next start,
+            # which would halt on it again and never ask the head anew.
+            remove_call(self._calls, name)
+            raise HaltError(
+                f"The role {call.value!r} ended in no outcome its step declares\n"
+                f"Step {name}\n"
+                f"Declared outcomes: {list(declared_outcomes(call.options))!r}\n"
+                f"Answer:\n{text}"
+            )
         write_whole(copy, text)
         if word is not None:
             assert self._rounds is not None
             self._rounds.keep(
                 call.named, word=word, place=call.place, text=text, seconds=seconds, role=call.value,
             )
-        if _has_escalation(text):
-            if key is not None:
-                self._sessions.remove_session(call.under, call.value)
-            return StepResult(ESCALATION)
         if key is not None:
-            self._sessions.keep_session(call.under, call.value, RoleSession(identity, key, call.place))
-        if _has_signal(text, PLAN_REVIEW_PASS):
-            return StepResult(PLAN_REVIEW_PASS)
-        if _has_signal(text, REVIEW_PASS):
-            return StepResult(REVIEW_PASS)
-        return StepResult(DONE)
+            if outcome == ESCALATION:
+                self._sessions.remove_session(call.under, call.value)
+            else:
+                self._sessions.keep_session(call.under, call.value, RoleSession(identity, key, call.place))
+        return StepResult(outcome)
 
     def _kept_identity(self, call: StepCall, key: str) -> str | None:
         """The identity of the session kept for the step's role in the enclosing

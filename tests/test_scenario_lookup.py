@@ -8,7 +8,7 @@ import pytest
 
 from orchestrator.errors import ScenarioRefusal
 from orchestrator.instructions import SHARED_PROMPTS_DIR
-from orchestrator.main import _SCENARIO_KINDS, _LoadedScenario, _call_places, _load_run, _role_step_names
+from orchestrator.main import _SCENARIO_KINDS, _LoadedScenario, _call_places, _load_run, _step_names
 from orchestrator.role_step import ROLE_PLACEHOLDERS
 from orchestrator.scenario_file import load_scenario
 from orchestrator.scenario_lookup import (
@@ -28,6 +28,12 @@ def _project_scenario(tmp_path: Path, name: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(BODY, encoding="utf-8")
     return path
+
+
+def _role_step_names(scenario):
+    """Every `role` step, in the file's order, with the names of its own file its
+    template may hold."""
+    return [(step, names) for step, names in _step_names(scenario) if step.kind == "role"]
 
 
 def test_project_file_shadows_shipped_file(tmp_path):

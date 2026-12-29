@@ -3,17 +3,20 @@
 The file is one YAML 1.2 document. It is read with the safe loader and refused
 whole, through ScenarioRefusal, when it does not fit; no value is converted.
 The module holds no step kind of its own: the caller hands each kind's values,
-the options a step of it reads, the outcomes a step of it returns, the
-declared argument a step of it reads, the names a step of it prints and whether
-a step of it leaves a deposit, which is what lets the step carry a `name`.
+or that its value is a list of words, the options a step of it reads, the
+outcomes a step of it returns, the declared argument a step of it reads, the
+names a step of it prints, which of those run on through the run and whether a
+step of it leaves a deposit, which is what lets the step carry a `name`.
 `cycle` is the engine's own key. The behaviour is
 docs/scenario-engine/scenario-engine.md; the values live in
-docs/scenario-engine/reference.md. The top level holds `steps` and an optional
-`arguments`; the name grammar and the engine's own names come from
-scenario_lookup. A step's `name` and a declared argument may take neither one of
-the engine's names nor a name a kind prints. A step of any kind but a cycle
-may hold `on`, the engine's own key too: a mapping from an outcome the step
-returns to the steps that answer it, none of them a cycle.
+docs/scenario-engine/reference.md. The top level holds `steps`, an optional
+`arguments` and an optional `summary`, one line over the declared arguments and
+the values the commands print; the name grammar, the engine's own names and the
+check of a text's placeholders come from scenario_lookup. A step's `name` and a
+declared argument may take neither one of the engine's names nor a name a kind
+prints. A step of any kind but a cycle may hold `on`, the engine's own key too: a
+mapping from an outcome the step returns to the steps that answer it, none of
+them a cycle.
 
 `scenario` is the engine's own key as well, read only where the caller hands
 the function that gives a name its file: such a step calls another scenario,
@@ -41,9 +44,12 @@ from foundation.locator import is_single_component
 
 from .errors import ScenarioRefusal
 from .ports import CLIMBING, EXHAUSTED
-from .scenario_lookup import PLACEHOLDERS, is_placeholder_name
+from .scenario_lookup import PLACEHOLDERS, check_placeholders, is_placeholder_name
 
 _QUOTED_NAME = re.compile(r'"([^"]*)"')
+
+# An outcome a step declares, matched whole.
+_OUTCOME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 
 # The words a `cycle` is refused by at a place that may not hold one.
 _NO_CYCLE_MEMBER = "a cycle may not hold a cycle"
@@ -57,11 +63,19 @@ _CALL_KEY = "scenario"
 class StepOption:
     """A key a kind reads beside its kind key: the values it allows (`None`
     allows any word, as it does for `StepKind.values`) and whether every step
-    of the kind must hold it. An option with `is_list` holds a list of words."""
+    of the kind must hold it. An option with `is_list` holds a list of words.
+
+    An option with `is_outcomes` holds a non-empty list of outcomes the step
+    declares, and its `values` is `None`. Each is an ASCII letter with ASCII
+    letters, digits, `-` and `_` after it, and none is one of `CLIMBING`. The
+    form is that narrow because an outcome an `on` answers becomes a segment of
+    the answering steps' places: a `/` would make two segments of it, and a
+    leading digit would read as a step's index."""
 
     values: tuple[str, ...] | None
     required: bool
     is_list: bool = False
+    is_outcomes: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,12 +92,15 @@ class ScenarioCall:
 
 @dataclass(frozen=True)
 class Step:
-    """One step of a scenario: its kind, the value of that kind, the keys the
-    step has beside its kind key (its options), the name its deposit is reached
+    """One step of a scenario: its kind, the value of that kind, its options
+    (the keys the step has beside its kind key), the name its deposit is reached
     by, `None` where it carries none, the names it prints, `on`, the steps
     that answer each outcome it answers, in the file's order, and `call`, what
     a step of the kind `scenario` calls, `None` for any other step. The value
-    of such a step is the called scenario's name."""
+    of such a step is the called scenario's name. Where the kind's value is a
+    list of words, `value` is the kind's key itself, and `options` holds the
+    words too, under that key. `runs_on` holds those of `prints` that run on
+    through the run."""
 
     kind: str
     value: str
@@ -92,6 +109,7 @@ class Step:
     prints: tuple[str, ...] = ()
     on: Mapping[str, tuple[Step, ...]] = field(default_factory=dict, hash=False)
     call: ScenarioCall | None = None
+    runs_on: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -102,7 +120,11 @@ class StepKind:
     argument a step of it reads — the argument's name, `None` for a step that
     reads none — whether a step of it leaves a deposit (a step of such a kind
     may carry `name`), and the names a step prints, by the step's value; a value
-    not held prints none."""
+    not held prints none. The value of a kind with `is_list` is a non-empty list
+    of non-empty strings, each kept as written, and its `values`, which are of a
+    one-word value, are `None`. `runs_on` holds which of the names its steps
+    print run on through the run: the emptying a call begins with leaves such a
+    value as it stands."""
 
     values: tuple[str, ...] | None
     options: Mapping[str, StepOption]
@@ -110,6 +132,8 @@ class StepKind:
     argument: Callable[[Step], str | None] = lambda step: None
     leaves_deposit: bool = False
     prints: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    is_list: bool = False
+    runs_on: Collection[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -125,11 +149,14 @@ class Cycle:
 
 @dataclass(frozen=True)
 class Scenario:
-    """The steps and cycles of a scenario, in the file's order, and the names of
-    its declared arguments in declared order."""
+    """The steps and cycles of a scenario, in the file's order, the names of its
+    declared arguments in declared order, and `summary`, the line it declares of
+    what came of a run, its placeholders not filled, `None` where it declares
+    none."""
 
     steps: tuple[Step | Cycle, ...]
     arguments: tuple[str, ...] = ()
+    summary: str | None = None
 
 
 def _with_answers(where: str, step: Step) -> Iterator[tuple[str, Step]]:
@@ -205,20 +232,29 @@ def leaving_outcomes(
 
 
 class FilledNames(NamedTuple):
-    """The names a scenario fills: `names`, those its steps carry, and
-    `printed`, those its steps print. They stay apart, as a step's name is
-    handed as a path and a printed name as its text."""
+    """The names a scenario fills: `names`, those its steps carry, `printed`,
+    those its steps print, and `runs_on`, those of `printed` that run on through
+    the run. The first two stay apart, as a step's name is handed as a path and
+    a printed name as its text."""
 
     names: tuple[str, ...]
     printed: tuple[str, ...]
+    runs_on: tuple[str, ...]
+
+    @property
+    def emptied(self) -> tuple[str, ...]:
+        """The names a call of the scenario begins by emptying: every one it
+        fills but those that run on."""
+        return (*self.names, *(name for name in self.printed if name not in self.runs_on))
 
 
 def filled_names(scenario: Scenario) -> FilledNames:
     """The names the steps of `scenario` and of every scenario it calls carry
-    and print, each once, in the order first met; a scenario called more than
-    once is read once."""
+    and print, and which of the printed run on, each once, in the order first
+    met; a scenario called more than once is read once."""
     names: dict[str, None] = {}
     printed: dict[str, None] = {}
+    runs_on: dict[str, None] = {}
     visited: set[int] = set()
 
     def visit(current: Scenario) -> None:
@@ -229,11 +265,12 @@ def filled_names(scenario: Scenario) -> FilledNames:
             if step.name is not None:
                 names[step.name] = None
             printed.update(dict.fromkeys(step.prints))
+            runs_on.update(dict.fromkeys(step.runs_on))
             if step.call is not None:
                 visit(step.call.scenario)
 
     visit(scenario)
-    return FilledNames(tuple(names), tuple(printed))
+    return FilledNames(tuple(names), tuple(printed), tuple(runs_on))
 
 
 def refusal(path: Path, concern: str, detail: str = "") -> ScenarioRefusal:
@@ -312,6 +349,46 @@ def _check_word(path: Path, where: str, value: object) -> str:
             "a non-empty word with no whitespace is required",
         )
     return value
+
+
+def _check_words(path: Path, where: str, value: object) -> tuple[str, ...]:
+    """A non-empty list of non-empty strings, each kept as written, whitespace
+    in it included, or a refusal on `where`."""
+    if not isinstance(value, list):
+        raise refusal(path, f"{where}: a list is required, found {type(value).__name__}")
+    if not value:
+        raise refusal(path, f"{where}: empty")
+    for i, entry in enumerate(value):
+        if type(entry) is not str:
+            raise refusal(
+                path, f"{where}[{i}]: a string is required, found {type(entry).__name__}"
+            )
+        if not entry:
+            raise refusal(
+                path, f"{where}[{i}]: {entry!r} is not allowed; a non-empty string is required"
+            )
+    return tuple(value)
+
+
+def _check_outcomes(path: Path, where: str, value: object) -> tuple[str, ...]:
+    """A non-empty list of outcomes a step may declare, in the file's order, or
+    a refusal on `where`."""
+    if not isinstance(value, list):
+        raise refusal(path, f"{where}: a list is required, found {type(value).__name__}")
+    if not value:
+        raise refusal(path, f"{where}: empty")
+    for i, entry in enumerate(value):
+        if type(entry) is not str or _OUTCOME.fullmatch(entry) is None:
+            raise refusal(
+                path,
+                f"{where}[{i}]: {entry!r} is not allowed; an ASCII letter with "
+                "ASCII letters, digits, '-' and '_' after it is required",
+            )
+        if entry in CLIMBING:
+            raise refusal(
+                path, f"{where}[{i}]: {entry!r} is not allowed; a step may not declare it"
+            )
+    return tuple(value)
 
 
 def _printed_names(kinds: Mapping[str, StepKind]) -> frozenset[str]:
@@ -406,16 +483,14 @@ def _load_kind_step(
     read."""
     spec = kinds[kind]
     value = raw[kind]
-    if type(value) is not str:
-        raise refusal(
-            path,
-            f"{where}.{kind}: a string is required, found {type(value).__name__}",
-        )
-    if spec.values is None:
+    options: dict[str, str | tuple[str, ...]] = {}
+    if spec.is_list:
+        options[kind] = _check_words(path, f"{where}.{kind}", value)
+        value = kind
+    elif spec.values is None:
         _check_word(path, f"{where}.{kind}", value)
     else:
         _check_string(path, f"{where}.{kind}", value, spec.values)
-    options: dict[str, str | tuple[str, ...]] = {}
     name: str | None = None
     for key, option_value in raw.items():
         if key in (kind, "on"):
@@ -436,6 +511,9 @@ def _load_kind_step(
                 for i, entry in enumerate(option_value)
             )
             continue
+        if spec.options[key].is_outcomes:
+            options[key] = _check_outcomes(path, f"{where}.{key}", option_value)
+            continue
         allowed_values = spec.options[key].values
         if allowed_values is None:
             options[key] = _check_word(path, f"{where}.{key}", option_value)
@@ -446,7 +524,11 @@ def _load_kind_step(
     for key, option in spec.options.items():
         if option.required and key not in options:
             raise refusal(path, f"{where}.{key}: missing")
-    return Step(kind, value, options, name, spec.prints.get(value, ()))
+    prints = spec.prints.get(value, ())
+    return Step(
+        kind, value, options, name, prints,
+        runs_on=tuple(printed for printed in prints if printed in spec.runs_on),
+    )
 
 
 def _load_call(
@@ -712,6 +794,25 @@ def load_scenario(
     return _load_file(path, kinds, calls)
 
 
+def _load_summary(path: Path, raw: object, scenario: Scenario) -> str:
+    """The line `raw` declares for `scenario`, a line break at its end not kept.
+    Its placeholders are the scenario's declared arguments and the values the
+    commands of this scenario or of one it calls, in turn, print. A step's name
+    is none of them, since it gives a path."""
+    if type(raw) is not str:
+        raise refusal(path, f"summary: a string is required, found {type(raw).__name__}")
+    lines = raw.splitlines()
+    if len(lines) > 1:
+        raise refusal(path, f"summary: one line is required, found {len(lines)}")
+    if not lines or not lines[0]:
+        raise refusal(path, "summary: empty")
+    try:
+        check_placeholders(lines[0], (*scenario.arguments, *filled_names(scenario).printed), "summary")
+    except ScenarioRefusal as exc:
+        raise refusal(path, str(exc)) from exc
+    return lines[0]
+
+
 def _load_file(
     path: Path, kinds: Mapping[str, StepKind], calls: _Calls | None
 ) -> Scenario:
@@ -720,7 +821,9 @@ def _load_file(
     The checks that need the `arguments` loaded are made last — that of a step
     which reads a declared argument, that of a call's arguments, then that of
     the steps' names against the arguments and against one another — so every
-    refusal a step's own keys or an `arguments` entry raise stands first.
+    refusal a step's own keys or an `arguments` entry raise stands first. The
+    check of `summary` comes after them all, since it needs both the arguments
+    and the steps loaded.
     """
     data = _load_document(path)
 
@@ -729,10 +832,10 @@ def _load_file(
             path, f"top level: a mapping is required, found {type(data).__name__}"
         )
     for key in data:
-        if key not in ("steps", "arguments"):
+        if key not in ("steps", "arguments", "summary"):
             raise refusal(
                 path,
-                f"{key}: only `steps` and `arguments` are allowed at the top level",
+                f"{key}: only `steps`, `arguments` and `summary` are allowed at the top level",
             )
     if "steps" not in data:
         raise refusal(path, "steps: missing")
@@ -755,4 +858,7 @@ def _load_file(
     _check_kind_arguments(path, steps, arguments, kinds)
     _check_call_arguments(path, steps, arguments)
     _check_step_names(path, steps, arguments)
-    return Scenario(steps=tuple(steps), arguments=arguments)
+    scenario = Scenario(steps=tuple(steps), arguments=arguments)
+    if "summary" not in data:
+        return scenario
+    return replace(scenario, summary=_load_summary(path, data["summary"], scenario))

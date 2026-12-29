@@ -128,6 +128,154 @@ def test_a_role_step_s_texts_that_are_no_list_are_refused(tmp_path):
         load_scenario(path, _SCENARIO_KINDS)
 
 
+def test_a_program_step_holds_its_words_as_written(tmp_path):
+    path = _write(tmp_path, 'steps:\n  - program: [tools/slicer, "two words"]\n    name: slice\n')
+
+    assert load_scenario(path, _SCENARIO_KINDS).steps == (
+        Step("program", "program", {"program": ("tools/slicer", "two words")}, "slice"),
+    )
+
+
+@pytest.mark.parametrize(("written", "refused"), [
+    ("slicer", "steps[0].program: a list is required, found str"),
+    ("[]", "steps[0].program: empty"),
+    ("[slicer, 3]", "steps[0].program[1]: a string is required, found int"),
+    ("[slicer, '']", "steps[0].program[1]: '' is not allowed; a non-empty string is required"),
+], ids=["a-string", "an-empty-list", "a-number", "an-empty-word"])
+def test_a_program_that_is_no_list_of_words_is_refused(tmp_path, written, refused):
+    path = _write(tmp_path, f"steps:\n  - program: {written}\n")
+
+    with pytest.raises(ScenarioRefusal, match=re.escape(refused)):
+        load_scenario(path, _SCENARIO_KINDS)
+
+
+def test_an_on_and_an_until_are_taken_by_an_outcome_the_program_step_returns(tmp_path):
+    path = _write(tmp_path, """\
+steps:
+  - program: [slicer]
+    outcomes: [found, no-more]
+    on:
+      no-more: [{alert: done}]
+  - cycle:
+      until: no-more
+      steps:
+        - {program: [slicer], outcomes: [found, no-more]}
+  - program: [tidy]
+    on:
+      done: [{alert: done}]
+""")
+
+    declared, cycle, undeclared = load_scenario(path, _SCENARIO_KINDS).steps
+
+    assert declared.options == {"program": ("slicer",), "outcomes": ("found", "no-more")}
+    assert tuple(declared.on) == ("no-more",)
+    assert cycle.until == "no-more"
+    assert tuple(undeclared.on) == ("done",)
+
+
+@pytest.mark.parametrize(("item", "refused"), [
+    (
+        "{program: [slicer], outcomes: [found, no-more], on: {lost: [{alert: done}]}}",
+        "steps[0].on: 'lost' is not returned by the step; it returns: 'found', 'no-more'",
+    ),
+    (
+        "{program: [slicer], outcomes: [found, no-more], on: {done: [{alert: done}]}}",
+        "steps[0].on: 'done' is not returned by the step; it returns: 'found', 'no-more'",
+    ),
+    (
+        "{cycle: {until: lost, steps: [{program: [slicer], outcomes: [found, no-more]}]}}",
+        "steps[0].cycle.until: 'lost' is returned by none of its steps",
+    ),
+    (
+        "{cycle: {until: done, steps: [{program: [slicer], outcomes: [found, no-more]}]}}",
+        "steps[0].cycle.until: 'done' is returned by none of its steps",
+    ),
+], ids=["on-an-unknown", "on-done", "until-an-unknown", "until-done"])
+def test_an_outcome_a_program_step_does_not_declare_is_refused(tmp_path, item, refused):
+    path = _write(tmp_path, f"steps:\n  - {item}\n")
+
+    with pytest.raises(ScenarioRefusal, match=re.escape(refused)):
+        load_scenario(path, _SCENARIO_KINDS)
+
+
+def test_an_on_is_taken_by_a_word_a_role_step_declares_and_by_an_escalation(tmp_path):
+    path = _write(tmp_path, """\
+steps:
+  - role: architect
+    template: t.md
+    outcomes: [CONSENSUS, DISAGREEMENT]
+    on:
+      DISAGREEMENT: [{alert: done}]
+      ESCALATION: [{alert: done}]
+""")
+
+    (step,) = load_scenario(path, _SCENARIO_KINDS).steps
+
+    assert step.options["outcomes"] == ("CONSENSUS", "DISAGREEMENT")
+    assert tuple(step.on) == ("DISAGREEMENT", "ESCALATION")
+
+
+def test_an_on_by_a_done_a_role_step_does_not_declare_is_refused(tmp_path):
+    path = _write(tmp_path, """\
+steps:
+  - role: architect
+    template: t.md
+    outcomes: [CONSENSUS, DISAGREEMENT]
+    on:
+      done: [{alert: done}]
+""")
+
+    with pytest.raises(ScenarioRefusal, match=re.escape(
+        "steps[0].on: 'done' is not returned by the step; "
+        "it returns: 'CONSENSUS', 'DISAGREEMENT', 'ESCALATION'"
+    )):
+        load_scenario(path, _SCENARIO_KINDS)
+
+
+def test_an_until_by_a_word_a_role_step_does_not_declare_is_refused(tmp_path):
+    path = _write(tmp_path, """\
+steps:
+  - cycle:
+      until: REVIEW_PASS
+      steps:
+        - {role: reviewer, template: t.md}
+""")
+
+    with pytest.raises(ScenarioRefusal, match=re.escape(
+        "steps[0].cycle.until: 'REVIEW_PASS' is returned by none of its steps"
+    )):
+        load_scenario(path, _SCENARIO_KINDS)
+
+
+_OUTCOME_FORM = (
+    "is not allowed; an ASCII letter with ASCII letters, digits, '-' and '_' after it is required"
+)
+
+
+@pytest.mark.parametrize(("written", "refused"), [
+    ("found", "steps[0].outcomes: a list is required, found str"),
+    ("[]", "steps[0].outcomes: empty"),
+    ("[found, 1st]", f"steps[0].outcomes[1]: '1st' {_OUTCOME_FORM}"),
+    ("[found, no/more]", f"steps[0].outcomes[1]: 'no/more' {_OUTCOME_FORM}"),
+    ("[found, 3]", f"steps[0].outcomes[1]: 3 {_OUTCOME_FORM}"),
+    (
+        "[found, ESCALATION]",
+        "steps[0].outcomes[1]: 'ESCALATION' is not allowed; a step may not declare it",
+    ),
+    (
+        "[found, exhausted]",
+        "steps[0].outcomes[1]: 'exhausted' is not allowed; a step may not declare it",
+    ),
+], ids=[
+    "a-string", "an-empty-list", "a-leading-digit", "a-slash", "a-number", "ESCALATION", "exhausted",
+])
+def test_a_declaration_that_is_no_list_of_outcomes_is_refused(tmp_path, written, refused):
+    path = _write(tmp_path, f"steps:\n  - {{program: [slicer], outcomes: {written}}}\n")
+
+    with pytest.raises(ScenarioRefusal, match=re.escape(refused)):
+        load_scenario(path, _SCENARIO_KINDS)
+
+
 _ANSWERED = """\
 steps:
   - command: commit
@@ -143,6 +291,7 @@ steps:
       steps:
         - role: builder
           template: t.md
+          outcomes: [REVIEW_PASS, done]
           on:
             ESCALATION:
               - alert: escalation
@@ -300,11 +449,17 @@ def test_a_call_holds_only_the_values_its_step_wrote(tmp_path, step, written):
         (Cycle("committed", (Step("command", "commit"),), "passes"), Step("alert", "done")),
         {"exhausted", "done"},
     ),
-    ((Cycle("REVIEW_PASS", (Step("role", "builder"),)),), {"REVIEW_PASS", "ESCALATION"}),
+    (
+        (Cycle("REVIEW_PASS", (Step("role", "builder", {"outcomes": ("REVIEW_PASS", "done")}),)),),
+        {"REVIEW_PASS", "ESCALATION"},
+    ),
     (
         (
             Cycle("REVIEW_PASS", (
-                Step("role", "builder", on={"ESCALATION": (Step("command", "commit"),)}),
+                Step(
+                    "role", "builder", {"outcomes": ("REVIEW_PASS", "done")},
+                    on={"ESCALATION": (Step("command", "commit"),)},
+                ),
                 Step("command", "commit", on={"committed": (Step("role", "fixer"),)}),
             )),
         ),
@@ -387,5 +542,67 @@ def test_the_filled_names_reach_the_callee_s_callee_and_hold_each_name_once(tmp_
     scenario = load_scenario(tmp_path / "top.yaml", _SCENARIO_KINDS, resolve)
 
     assert filled_names(scenario) == FilledNames(
-        names=("plan", "taken", "landed", "after"), printed=("task", "phase")
+        names=("plan", "taken", "landed", "after"),
+        printed=("task", "tasks", "phase"),
+        runs_on=("tasks",),
     )
+
+
+@pytest.mark.parametrize(("command", "filled"), [
+    ("next-task", FilledNames(names=(), printed=("task", "tasks"), runs_on=("tasks",))),
+    ("land", FilledNames(names=(), printed=("phase", "tasks"), runs_on=("tasks",))),
+])
+def test_the_filled_names_tell_a_value_of_the_callee_s_callee_that_runs_on(tmp_path, command, filled):
+    resolve, _ = _files(
+        tmp_path,
+        top="arguments: [roadmap]\nsteps:\n  - scenario: a\n",
+        a="arguments: [roadmap]\nsteps:\n  - scenario: b\n",
+        b=f"arguments: [roadmap]\nsteps:\n  - command: {command}\n",
+    )
+
+    assert filled_names(load_scenario(tmp_path / "top.yaml", _SCENARIO_KINDS, resolve)) == filled
+
+
+@pytest.mark.parametrize(("files", "summary"), [
+    (
+        {
+            "top": 'arguments: [roadmap]\nsummary: "{roadmap}: {task}"\nsteps:\n  - scenario: a\n',
+            "a": "arguments: [roadmap]\nsteps:\n  - command: next-task\n",
+        },
+        "{roadmap}: {task}",
+    ),
+    (
+        {"top": 'arguments: [roadmap]\nsummary: "phase {phase}"\nsteps:\n  - command: land\n'},
+        "phase {phase}",
+    ),
+    (
+        {"top": "arguments: [roadmap]\nsummary: |\n  {tasks} tasks done\nsteps:\n  - command: land\n"},
+        "{tasks} tasks done",
+    ),
+], ids=["a-value-only-a-called-scenario-prints", "a-printed-name-the-engine-has-too", "a-break-at-the-end"])
+def test_a_summary_loads_as_one_line_over_the_arguments_and_the_printed_values(tmp_path, files, summary):
+    resolve, _ = _files(tmp_path, **files)
+
+    assert load_scenario(tmp_path / "top.yaml", _SCENARIO_KINDS, resolve).summary == summary
+
+
+@pytest.mark.parametrize(("written", "placeholder"), [
+    ("3", ""),
+    ('""', ""),
+    (r'"one\ntwo"', ""),
+    ('"{plan}"', "{plan}"),
+    ('"{project}"', "{project}"),
+    ('"{nothing}"', "{nothing}"),
+], ids=["a-number", "empty", "two-lines", "a-step-s-name", "an-engine-s-name", "a-name-nothing-gives"])
+def test_a_summary_that_does_not_fit_is_refused_naming_the_file_and_the_key(tmp_path, written, placeholder):
+    path = _write(
+        tmp_path,
+        "arguments: [roadmap]\nsummary: " + written + "\nsteps:\n"
+        "  - {role: builder, template: t.md, name: plan}\n"
+        "  - command: land\n",
+    )
+    with pytest.raises(ScenarioRefusal) as caught:
+        load_scenario(path, _SCENARIO_KINDS)
+
+    assert f"{path}: summary" in str(caught.value)
+    assert placeholder in str(caught.value)

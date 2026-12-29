@@ -86,8 +86,8 @@ def standing_id(root: Path, name: str) -> str | None:
 
 
 def answer_copy(root: Path, name: str) -> Path:
-    """`<root>/<name>.answer`: a step's deposit, a role's or a command's, no
-    exchange file."""
+    """`<root>/<name>.answer`: a step's deposit, a role's, a command's or a
+    program's, no exchange file."""
     return root / f"{name}{_ANSWER_SUFFIX}"
 
 

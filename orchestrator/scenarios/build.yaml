@@ -17,3 +17,4 @@ steps:
           texts: [reviewer]
           name: verdict
           keeps: review
+          outcomes: [REVIEW_PASS, done]

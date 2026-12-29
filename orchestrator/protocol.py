@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -39,9 +40,18 @@ def _read_artifact(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _last_signal(text: str, signals: Collection[str]) -> str | None:
+    """Return the last of the last 5 lines that is one of `signals`, the whitespace
+    round the line taken off, or None if none is."""
+    for line in reversed(text.splitlines()[-5:]):
+        if (word := line.strip()) in signals:
+            return word
+    return None
+
+
 def _has_signal(text: str, signal: str) -> bool:
     """Return True if signal appears as an exact line within the last 5 lines."""
-    return any(line.strip() == signal for line in text.splitlines()[-5:])
+    return _last_signal(text, (signal,)) is not None
 
 
 def _has_escalation(text: str) -> bool:

@@ -13,7 +13,7 @@ from typing import NamedTuple
 from .common_settings import CommonSettings
 from .notify import Outcome, report
 from .ports import DONE, TASK, StepCall, StepResult
-from .runtime import _run_summary
+from .run_line import RunLine
 
 
 class AlertKind(NamedTuple):
@@ -34,16 +34,30 @@ ALERT_KINDS: dict[str, AlertKind] = {
 
 class AlertStep:
     """The step kind `alert`: sends one notification of the kind the step's
-    value names, with the printed task's address as its detail where the kind
-    names the task and the run holds one, and ends `done`, whether or not the
-    send went out."""
+    value names and ends `done`, whether or not the send went out.
 
-    def __init__(self, *, common: CommonSettings, project_dir: Path) -> None:
+    Where the kind names the task and the run holds one, the detail is the
+    task's roadmap and its printed address, the address alone where `roadmap`,
+    the declared value of the scenario that holds the step, is `None`. The last
+    line is `run_line`'s, the line of the scenario the run was started with, also
+    where a called one holds the step."""
+
+    def __init__(
+        self, *, common: CommonSettings, project_dir: Path, run_line: RunLine, roadmap: str | None,
+    ) -> None:
         self._common = common
         self._project_dir = project_dir
+        self._run_line = run_line
+        self._roadmap = roadmap
 
     def __call__(self, call: StepCall) -> StepResult:
         kind = ALERT_KINDS[call.value]
-        detail = (call.named.get(TASK) or None) if kind.names_task else None
-        report(self._common, kind.outcome, self._project_dir.name, detail, _run_summary())
+        task = call.named.get(TASK) if kind.names_task else None
+        if task:
+            detail = task if self._roadmap is None else f"{self._roadmap} {task}"
+            last_line = self._run_line.of_task()
+        else:
+            detail = None
+            last_line = self._run_line()
+        report(self._common, kind.outcome, self._project_dir.name, detail, last_line)
         return StepResult(DONE)

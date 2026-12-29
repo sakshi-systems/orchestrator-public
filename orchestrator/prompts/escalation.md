@@ -4,7 +4,7 @@ You may reach a point where producing your own mandated output honestly would re
 
 To escalate:
 
-- Write the exact line `ESCALATION` on its own line, at the end of your answer — mirroring the `PLAN_REVIEW_PASS`/`REVIEW_PASS` exact-line convention. Never mix `ESCALATION` with either of those signals in one answer.
+- Write the exact line `ESCALATION` on its own line, at the end of your answer. It stands in the place of whatever word the answer was asked to end with, and never beside one.
 - Immediately above the marker, write a `## Escalation` section stating the missing decision and its options as a plain list. State the options; do not resolve them — picking one is exactly the authority you do not have.
 
 Escalating stops the run immediately, before burning more of the iteration budget. This is not the old `BLOCKED:` behavior of leaving a checkbox unchecked while independent tasks continue — escalating halts the entire run, pending a human decision.

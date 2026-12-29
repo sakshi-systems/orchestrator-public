@@ -6,18 +6,22 @@ import fcntl
 import itertools
 import json
 import os
+import shlex
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 from pathlib import Path
 
+from orchestrator import alert_step as alert_step_module
 from orchestrator import claude_cli as claude_module
 from orchestrator import codex_cli as codex_module
 from orchestrator import landing as landing_module
 from orchestrator import main as main_module
 from orchestrator import pipeline as pipeline_module
+from orchestrator import runtime as runtime_module
 from orchestrator import state
 from orchestrator import surface as surface_module
 from orchestrator import usage as usage_module
@@ -29,11 +33,12 @@ from orchestrator.layout import (
     _roadmap_relpath,
     _tests_sibling,
 )
-from orchestrator.notify import Outcome
+from orchestrator.notify import Outcome, compose
 from orchestrator.protocol import _read_sessions
 from orchestrator.pipeline import (
     TEST_MODE,
     _artifact_dir,
+    _run_summary,
     process_task,
 )
 from orchestrator.resume import (
@@ -456,6 +461,24 @@ def test_detect_test_task_step_sidecar_test_run_failed_returns_implement(tmp_pat
 
 
 # ---------------------------------------------------------------------------
+# _run_summary — what the script engine says of a run in an alert's last line
+# ---------------------------------------------------------------------------
+
+
+def test_run_summary_with_elapsed_and_count():
+    """Should append the ' · N tasks done' suffix when run_started is set."""
+    saved_started, saved_done = state.run_started, state.tasks_done
+    try:
+        state.run_started = time.monotonic() - 5
+        state.tasks_done = 3
+        result = _run_summary()
+        assert result.startswith("Ran for ")
+        assert result.endswith(" · 3 tasks done")
+    finally:
+        state.run_started, state.tasks_done = saved_started, saved_done
+
+
+# ---------------------------------------------------------------------------
 # cli() exception-routing tests
 # ---------------------------------------------------------------------------
 
@@ -749,6 +772,22 @@ def test_process_task_restores_saved_sessions_from_disk(tmp_path, monkeypatch):
     assert sessions["planner"] == "saved-planner"
     assert sessions["code-reviewer"] == backend.returned[1]
     assert sessions["implementer"] == backend.returned[0]
+
+
+def test_process_task_counts_the_task_it_landed_in_its_alert(tmp_path, monkeypatch):
+    """The alert of a landed task ends in the run's count with that task in it."""
+    _, review_2 = _seed_review_failed(
+        tmp_path, {"planner": "saved-planner", "implementer": "saved-impl",
+                   "code-reviewer": "saved-reviewer", "step": "review_failed:1"}
+    )
+    _neutralize_side_effects(monkeypatch)
+    texts = []
+    monkeypatch.setattr(pipeline_module, "report", lambda alerts, *said: texts.append(compose(*said)))
+    monkeypatch.setattr(pipeline_module, "_run_elapsed", lambda: "41m 10s")
+
+    process_task(tmp_path, _TaskStub(), 1, _flow_config(), backend=_review_writing_backend(review_2), alerts=common_settings(), tree=(Repository(directory=tmp_path, folder=None),))
+
+    assert texts == [f"Completed: {tmp_path.name}\nSome task\nRan for 41m 10s · 1 tasks done"]
 
 
 def test_process_task_phase_session_never_reaches_the_code_reviewer(tmp_path, monkeypatch):
@@ -1314,7 +1353,7 @@ def completion_env(tmp_path, monkeypatch):
     for name, value in (
         ("queue_exhausted", False), ("stop_requested", False), ("run_started", None),
         ("tasks_done", 0), ("config", None), ("project_dir", None), ("sigint_presses", 0),
-        ("usage_watcher", None),
+        ("usage_watcher", None), ("run_line", None),
     ):
         monkeypatch.setattr(state, name, value)
     old_handler = signal.getsignal(signal.SIGINT)
@@ -1802,7 +1841,7 @@ def test_run_proof_follows_the_scenarios_end_not_a_queues_exhaustion(completion_
     _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
     _completion_roadmap(env)
 
-    def scenario_ends(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+    def scenario_ends(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
         # Returns how the run ended: a stop requested during the last step
         # leaves a finished run.
         if ending == "ends-abnormally":
@@ -1837,7 +1876,7 @@ def test_run_exhausted_fails_the_run_and_removes_the_call_of_the_standing_step(
     _completion_roadmap(env)
     left = []
 
-    def exhausted(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+    def exhausted(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
         position = ["0-cycle", "3", "1-reviewer"]
         record.write(position, {}, values)
         call = exchange_paths(record.calls, "/".join(position), "0123456789abcdef0123456789abcdef")
@@ -1876,7 +1915,7 @@ def test_run_escalated_reports_the_deposit_and_removes_the_standing_steps_files(
     _completion_roadmap(env)
     left = []
 
-    def escalated(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+    def escalated(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
         position = ["0-cycle", "3", "1-plan-reviewer"]
         record.write(position, {}, {})
         call = exchange_paths(record.calls, "/".join(position), "0123456789abcdef0123456789abcdef")
@@ -1915,7 +1954,7 @@ def test_run_escalated_reports_the_deposit_and_removes_the_standing_steps_files(
 def _record_paths(monkeypatch):
     """The paths of the records `run` builds, the engine replaced by a stand-in."""
     paths = []
-    monkeypatch.setattr(main_module, "run_scenario", lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call: paths.append(record.path))
+    monkeypatch.setattr(main_module, "run_scenario", lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values: paths.append(record.path))
     return paths
 
 
@@ -1931,7 +1970,7 @@ def test_run_scenario_keys_the_record_by_the_arguments_in_declared_order(complet
 def _start_points(monkeypatch):
     """The start points `run` hands the engine, the engine replaced by a stand-in."""
     starts = []
-    monkeypatch.setattr(main_module, "run_scenario", lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call: starts.append(start))
+    monkeypatch.setattr(main_module, "run_scenario", lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values: starts.append(start))
     return starts
 
 
@@ -1992,7 +2031,7 @@ def test_run_scenario_halts_on_a_position_missed_inside_the_run(completion_env, 
     _write_scenario(env, "two", _TWO_STEPS)
     _completion_roadmap(env)
 
-    def misses(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+    def misses(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
         raise PositionMiss("5-gone")
 
     monkeypatch.setattr(main_module, "run_scenario", misses)
@@ -2017,7 +2056,7 @@ def test_run_scenario_given_from_start_removes_the_kept_record_and_starts_at_the
     handed = []
     monkeypatch.setattr(
         main_module, "run_scenario",
-        lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call: handed.append((start, record.path.exists())),
+        lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values: handed.append((start, record.path.exists())),
     )
     _scenario_cli(env, monkeypatch, "two", from_start=True)
     assert handed == [(StartPoint(0, None, None), False)]
@@ -2074,7 +2113,7 @@ def test_a_role_step_may_name_the_steps_before_it_and_those_of_its_own_cycle():
     before, first, second, after = role("a", "before"), role("b", "first"), role("c", "second"), role("d", "after")
     scenario = Scenario(steps=(before, Cycle("done", (first, second)), after))
 
-    assert main_module._role_step_names(scenario) == [
+    assert main_module._step_names(scenario) == [
         (before, ()),
         (first, ("before", "first", "second")),
         (second, ("before", "first", "second")),
@@ -2086,14 +2125,16 @@ def test_a_role_step_may_name_what_the_steps_before_it_and_of_its_own_cycle_prin
     def command(*prints):
         return Step("command", "c", prints=prints)
 
+    before, own, later = command("before"), command("own"), command("later")
     role = Step("role", "r", {"template": "t.md"})
-    scenario = Scenario(steps=(
-        command("before"),
-        Cycle("done", (role, command("own"))),
-        command("later"),
-    ))
+    scenario = Scenario(steps=(before, Cycle("done", (role, own)), later))
 
-    assert main_module._role_step_names(scenario) == [(role, ("before", "own"))]
+    assert main_module._step_names(scenario) == [
+        (before, ()),
+        (role, ("before", "own")),
+        (own, ("before", "own")),
+        (later, ("before", "own")),
+    ]
 
 
 def _named_role(value, name, on=None):
@@ -2107,7 +2148,7 @@ def test_an_answering_role_step_may_name_the_step_it_answers_and_a_later_step_th
     after = _named_role("d", "after")
     scenario = Scenario(steps=(before, answered, after))
 
-    assert main_module._role_step_names(scenario) == [
+    assert main_module._step_names(scenario) == [
         (before, ()),
         (answered, ("before",)),
         (answer, ("before", "answered")),
@@ -2123,12 +2164,64 @@ def test_every_role_step_of_a_cycle_may_name_the_members_answering_steps():
     scenario = Scenario(steps=(Cycle("done", (first, second)),))
 
     whole = ("first", "one", "second", "two")
-    assert main_module._role_step_names(scenario) == [
+    assert main_module._step_names(scenario) == [
         (first, whole),
         (one, whole),
         (second, whole),
         (two, whole),
     ]
+
+
+def test_run_hands_a_programs_output_to_the_role_step_after_it(completion_env, monkeypatch):
+    env = completion_env
+    env.scenario_settings = scenario_settings(_attempt_roles())
+    slicer = env.project / "tools" / "slicer"
+    slicer.parent.mkdir()
+    slicer.write_text('#!/bin/sh\necho "sliced for $1"\n')
+    slicer.chmod(0o755)
+    _write_template(env, "t.md", "Read {slice}.\n")
+    _write_scenario(
+        env, "sliced", "steps:\n  - program: [tools/slicer, tidy]\n    name: slice\n" + _role(),
+    )
+    deposit = RunRecord(env.project, "sliced", ()).calls / "0-program.answer"
+    read = []
+
+    def play(call):
+        # Read here: a run that ends removes its record, the deposits with it.
+        read.append((call.prompt, deposit.read_bytes()))
+        return "A plain answer."
+
+    backend = FakeAgentBackend(on_call=play)
+    monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: backend)
+
+    _scenario_cli(env, monkeypatch, "sliced", roadmap=None)
+
+    ((prompt, written),) = read
+    assert f"Read {shlex.quote(str(deposit))}." in prompt
+    assert written == b"sliced for tidy\n"
+
+
+def test_run_fills_a_called_programs_words_with_a_callers_name_and_its_own_argument(completion_env, monkeypatch):
+    env = completion_env
+    tools = env.project / "tools"
+    tools.mkdir()
+    for name, script in (
+        ("slicer", '#!/bin/sh\necho "sliced for $1"\n'),
+        ("keep", '#!/bin/sh\ncat "$1" > "$2"\n'),
+    ):
+        (tools / name).write_text(script)
+        (tools / name).chmod(0o755)
+    _write_scenario(
+        env, "inner", "arguments: [target]\nsteps:\n" + _program("{project}/tools/keep", "{slice}", "{target}"),
+    )
+    _write_scenario(
+        env, "top",
+        "steps:\n" + _program("tools/slicer", "tidy", name="slice") + _calls("inner", "{target: billing}"),
+    )
+
+    _scenario_cli(env, monkeypatch, "top", roadmap=None)
+
+    assert (env.project / "billing").read_bytes() == b"sliced for tidy\n"
 
 
 # ---------------------------------------------------------------------------
@@ -2192,7 +2285,7 @@ def test_run_twice_in_one_process_holds_its_tree_each_time(completion_env, monke
     _completion_roadmap(env)
     held = []
 
-    def recorded(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+    def recorded(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
         held.append(_tree_is_held(env.project))
         return ScenarioEnd.FINISHED
 
@@ -2236,7 +2329,7 @@ def test_run_handed_its_lock_starts_and_keeps_it_from_what_it_starts(completion_
     os.set_inheritable(descriptor, True)
     seen = []
 
-    def recorded(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call):
+    def recorded(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
         seen.append((os.get_inheritable(descriptor), _tree_is_held(env.project)))
         return ScenarioEnd.FINISHED
 
@@ -2282,7 +2375,7 @@ def test_run_lets_the_tree_go_before_the_invocation_directory(completion_env, mo
     invocation = _handed_lock(directory)
     monkeypatch.setattr(
         main_module, "run_scenario",
-        lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call: ScenarioEnd.FINISHED,
+        lambda scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values: ScenarioEnd.FINISHED,
     )
     real_close = os.close
     record = []
@@ -2343,6 +2436,12 @@ def _write_template(env, name, text):
 def _role(role="planner", template="t.md", name=None):
     """One `role` step as a scenario file writes it."""
     step = f"  - role: {role}\n    template: {template}\n"
+    return step if name is None else f"{step}    name: {name}\n"
+
+
+def _program(*words, name=None):
+    """One `program` step as a scenario file writes it."""
+    step = f"  - program: {json.dumps(list(words))}\n"
     return step if name is None else f"{step}    name: {name}\n"
 
 
@@ -2968,6 +3067,19 @@ def test_a_called_role_step_may_not_name_what_its_own_scenario_fills_later(tmp_p
     assert "{shared}" in _refused_load(env)
 
 
+def test_a_called_role_step_may_name_a_value_that_runs_on_though_its_own_scenario_prints_it_later(tmp_path):
+    env = SimpleNamespace(project=tmp_path)
+    _write_template(env, "uses.md", "Landed so far: {tasks}.\n")
+    _write_scenario(
+        env, "inner", _DECLARE_ROADMAP + "steps:\n" + _role(template="uses.md") + "  - command: land\n",
+    )
+    _write_scenario(env, "top", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n" + _calls("inner"))
+
+    loaded = main_module._load_run(tmp_path, "top", ["roadmap=ROADMAP"])
+
+    assert set(loaded.templates) == {"uses.md"}
+
+
 def test_a_called_role_step_may_not_name_an_argument_only_its_caller_declares(tmp_path):
     env = SimpleNamespace(project=tmp_path)
     _write_template(env, "uses.md", "Read {lens}.\n")
@@ -2990,6 +3102,24 @@ def test_a_template_is_checked_at_every_place_its_scenario_is_called_from(tmp_pa
     assert "{held}" in _refused_load(env)
 
 
+@pytest.mark.parametrize(("word", "placeholder"), [
+    ("{later}", "{later}"),
+    ("--to={team}", "{team}"),
+], ids=["a-later-step", "the-team"])
+def test_a_called_programs_word_outside_the_closed_set_is_refused_by_its_place(tmp_path, word, placeholder):
+    env = SimpleNamespace(project=tmp_path)
+    inner = _write_scenario(
+        env, "inner",
+        "steps:\n" + _program("tidy") + _program("slicer", "next", word) + _program("tidy", name="later"),
+    )
+    _write_scenario(env, "top", "steps:\n" + _calls("inner"))
+
+    assert _refused_load(env) == (
+        f"The scenario file is refused: {inner}: steps[1].program[2] "
+        f"holds a placeholder outside the closed set: {placeholder}"
+    )
+
+
 def test_a_role_step_after_a_call_may_name_what_the_call_leaves():
     def call(name, scenario):
         return Step("scenario", name, call=ScenarioCall(name, Path(f"{name}.yaml"), scenario))
@@ -2999,7 +3129,7 @@ def test_a_role_step_after_a_call_may_name_what_the_call_leaves():
     after = Step("role", "r", {"template": "t.md"})
     scenario = Scenario(steps=(call("inner", inner), after))
 
-    assert main_module._role_step_names(scenario)[-1] == (after, ("near", "deep", "task"))
+    assert main_module._step_names(scenario)[-1] == (after, ("near", "deep", "task"))
 
 
 @pytest.mark.parametrize("inner", [
@@ -3029,3 +3159,147 @@ def test_run_announces_a_called_scenario_that_shadows_a_shipped_one_once(tmp_pat
 
     line = f"Scenario 'test': the project's {path} runs in place of the shipped one"
     assert capsys.readouterr().out.splitlines() == [line]
+
+
+# ---------------------------------------------------------------------------
+# What an alert of a run says of the run
+# ---------------------------------------------------------------------------
+
+
+def _alert_texts(monkeypatch):
+    """The texts the run's alerts are given, in order, with a fixed elapsed time.
+    Called after `completion_env`, whose own recorders it lies over."""
+    texts = []
+
+    def record(common, outcome, project, detail, run_summary):
+        texts.append(compose(outcome, project, detail, run_summary))
+
+    monkeypatch.setattr(main_module, "report", record)
+    monkeypatch.setattr(alert_step_module, "report", record)
+    monkeypatch.setattr(runtime_module, "report", record)
+    monkeypatch.setattr(runtime_module, "_fmt_elapsed", lambda seconds: "41m 10s")
+    return texts
+
+
+def test_an_alert_of_a_called_scenario_says_the_scenario_the_run_was_started_with(completion_env, monkeypatch):
+    env = completion_env
+    texts = _alert_texts(monkeypatch)
+    _write_named_roadmap(env.project, "alice")
+    _write_scenario(
+        env, "inner",
+        _DECLARE_ROADMAP + "steps:\n  - command: next-task\n  - alert: task\n  - alert: done\n",
+    )
+    _write_scenario(env, "top", "arguments: [source]\nsteps:\n" + _calls("inner", "{roadmap: alice}"))
+
+    class TaskCommand:
+        def __init__(self, **kwargs):
+            pass
+
+        def __call__(self, call):
+            return StepResult("task", {"task": "1.2"})
+
+    monkeypatch.setattr(main_module, "CommandStep", TaskCommand)
+
+    _scenario_cli(env, monkeypatch, "top", roadmap=None, args=["source=billing"])
+
+    assert texts == [
+        "Completed: target\nalice 1.2\nRan for 41m 10s",
+        "Finished: target\ntop, source=billing · Ran for 41m 10s",
+    ]
+
+
+def test_a_halt_of_a_run_says_the_scenario_and_its_arguments_and_no_count(completion_env, monkeypatch):
+    env = completion_env
+    texts = _alert_texts(monkeypatch)
+    _write_scenario(env, "plain", _DECLARE_ROADMAP + "steps:\n  - command: next-task\n")
+
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "plain")
+
+    assert caught.value.code == 0
+    assert texts == ["Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP · Ran for 41m 10s"]
+
+
+def test_the_shipped_implement_with_no_open_task_says_that_none_was_done(completion_env, monkeypatch):
+    env = completion_env
+    env.scenario_settings = _head_roles(env)
+    texts = _alert_texts(monkeypatch)
+    _completion_roadmap(env, content="- [x] **Finished** — already complete\n")
+    monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: FakeAgentBackend())
+
+    _scenario_cli(env, monkeypatch, "implement")
+
+    assert texts == ["Finished: target\nimplement, roadmap=ROADMAP · Ran for 41m 10s · 0 tasks done"]
+
+
+_COUNTING = _DECLARE_ROADMAP + 'summary: "{tasks} tasks done"\nsteps:\n  - command: next-task\n'
+
+
+def test_a_halt_before_the_first_step_says_the_count_the_kept_record_holds(completion_env, monkeypatch):
+    env = completion_env
+    texts = _alert_texts(monkeypatch)
+    _write_scenario(env, "plain", _COUNTING)
+    _kept_record(env, "plain").write(["0-next-task"], {}, {"tasks": "3"})
+
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "plain")
+
+    assert caught.value.code == 0
+    assert texts == [
+        "Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP · Ran for 41m 10s · 3 tasks done",
+    ]
+
+
+def test_a_record_that_cannot_be_read_halts_ahead_of_a_missing_roadmap_and_with_no_count(completion_env, monkeypatch):
+    env = completion_env
+    texts = _alert_texts(monkeypatch)
+    _write_scenario(env, "plain", _COUNTING)
+    path = _kept_record(env, "plain").path
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "plain")
+
+    assert caught.value.code == 0
+    assert texts == [
+        "Halted: target\nThe run's record could not be read\nplain, roadmap=ROADMAP · Ran for 41m 10s",
+    ]
+
+
+def test_a_force_quit_says_the_scenario_and_the_count_the_run_holds_then(completion_env, monkeypatch):
+    env = completion_env
+    texts = _alert_texts(monkeypatch)
+    _write_scenario(env, "plain", _COUNTING)
+    _completion_roadmap(env)
+
+    def pressed_twice(scenario, kinds, record, start, stop_requested, bounds, arguments, kinds_by_call, tell_values):
+        tell_values({"tasks": "2"})
+        # Called and not signalled: with no handler installed a signal would end
+        # the test run.
+        runtime_module._handle_sigint(None, None)
+        runtime_module._handle_sigint(None, None)
+
+    monkeypatch.setattr(main_module, "run_scenario", pressed_twice)
+
+    with pytest.raises(SystemExit) as caught:
+        _scenario_cli(env, monkeypatch, "plain")
+
+    assert caught.value.code == 1
+    assert texts == ["Force-quit: target\nplain, roadmap=ROADMAP · Ran for 41m 10s · 2 tasks done"]
+
+
+def test_a_halt_of_the_script_engine_says_the_time_and_the_tasks_done(completion_env, monkeypatch):
+    env = completion_env
+    texts = _alert_texts(monkeypatch)
+    _completion_roadmap(env, content="- [ ] **Pending** — unfinished\n")
+
+    def halt(project, task, effective_mode):
+        raise HaltError("original halt")
+
+    env.process = halt
+    with pytest.raises(SystemExit) as caught:
+        _completion_cli(env, monkeypatch)
+
+    assert caught.value.code == 0
+    assert texts == ["Halted: target\noriginal halt\nRan for 41m 10s · 0 tasks done"]

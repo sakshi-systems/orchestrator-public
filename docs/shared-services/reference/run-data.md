@@ -77,7 +77,7 @@ A disposition's `kind` is one of three literals, `fixed`, `routed` and `dismisse
 
 ## What an agent writes
 
-What an agent writes in its answer is a token a program scans, and it stays as it is: the PASS signals and `ESCALATION` ([Completion signals](../signals.md#completion-signals)), and the deferred observations section a review may carry, whose entries are lines of this form, the reviewer writing nothing after the text:
+What an agent writes in its answer is a token a program scans, and it stays as it is: the script engine's PASS signals, the words a scenario's step declares and `ESCALATION` ([Completion signals](../signals.md#completion-signals)), and the deferred observations section a review may carry, whose entries are lines of this form, the reviewer writing nothing after the text:
 
 ```text
 ## Deferred observations

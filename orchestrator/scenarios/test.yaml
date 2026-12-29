@@ -1,5 +1,6 @@
 # test: every open task of the test roadmap the run names, one after another; the test-task scenario closes a phase when its last task has landed
 arguments: [roadmap]
+summary: "{tasks} tasks done"
 steps:
   - cycle:
       until: no-task

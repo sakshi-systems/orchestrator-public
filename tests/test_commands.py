@@ -2,8 +2,9 @@
 leaves, against real git, the task `next-task` takes from a roadmap, the
 phase `next-phase` finds in it, the record `start-task` opens or leaves as it
 stands, the state of a task `share-state` puts on the task's ref, the commit and
-outcome `land` ends a task with, and the outcome and deposit `run-test-command`
-leaves, with the round it keeps."""
+outcome `land` ends a task with, the count of landed tasks that `next-task` and
+`land` print, and the outcome and deposit `run-test-command` leaves, with the
+round it keeps."""
 
 import json
 
@@ -116,12 +117,14 @@ def test_the_deposit_lies_where_the_record_names_it_and_ends_in_the_token(tmp_pa
     assert git_in(factory, "status", "--porcelain") == ""
 
 
-def _next_task(tmp_path, roadmap):
+def _next_task(tmp_path, roadmap, held=""):
+    """What `next-task` gives over `roadmap` in a run that holds the count
+    `held`, the empty text where it holds none."""
     project = tmp_path / "project"
     (project / ".ai-factory").mkdir(parents=True)
     (project / ".ai-factory" / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
     step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="ROADMAP.md")
-    return step(StepCall("next-task", {}, ("0-next-task",), {}))
+    return step(StepCall("next-task", {}, ("0-next-task",), {"tasks": held}))
 
 
 @pytest.mark.parametrize(("open_line", "address"), [
@@ -133,7 +136,7 @@ def test_next_task_prints_the_address_of_the_first_open_task(tmp_path, open_line
 
     result = _next_task(tmp_path, roadmap)
 
-    assert (result.outcome, result.printed) == ("task", {"task": address})
+    assert (result.outcome, result.printed) == ("task", {"task": address, "tasks": "0"})
 
 
 def test_next_task_takes_no_task_past_the_stop_marker(tmp_path):
@@ -141,7 +144,17 @@ def test_next_task_takes_no_task_past_the_stop_marker(tmp_path):
 
     result = _next_task(tmp_path, roadmap)
 
-    assert (result.outcome, result.printed) == ("no-task", {})
+    assert (result.outcome, result.printed) == ("no-task", {"tasks": "0"})
+
+
+@pytest.mark.parametrize(("roadmap", "outcome", "printed"), [
+    ("- [x] **1.1 — Alpha** — done\n- [ ] **1.2 — Beta** — open\n", "task", {"task": "1.2", "tasks": "3"}),
+    ("- [x] **1.1 — Alpha** — done\n- [x] **1.2 — Beta** — done\n", "no-task", {"tasks": "3"}),
+], ids=["an-open-task", "all-done"])
+def test_next_task_prints_the_count_the_run_holds_as_it_stands(tmp_path, roadmap, outcome, printed):
+    result = _next_task(tmp_path, roadmap, held="3")
+
+    assert (result.outcome, result.printed) == (outcome, printed)
 
 
 def _next_phase(tmp_path, roadmap):
@@ -427,9 +440,11 @@ def _landable_project(tmp_path, roadmap, elapsed=None):
     return project, task, record
 
 
-def _land(project, calls):
+def _land(project, calls, held=""):
+    """What `land` gives for task 1.2 in a run that holds the count `held`, the
+    empty text where it holds none."""
     step = CommandStep(project_dir=project, calls=calls, roadmap="ROADMAP.md")
-    return step(StepCall("land", {}, ("0-land",), {"task": "1.2"}))
+    return step(StepCall("land", {}, ("0-land",), {"task": "1.2", "tasks": held}))
 
 
 LAST_OF_PHASE = "## Phase 7 — Work\n\n- [x] **1.1 — Alpha** — done\n- [ ] **1.2 — Beta** — open\n"
@@ -464,28 +479,31 @@ def test_land_stamps_the_line_with_the_record_s_time(tmp_path, elapsed, line):
 def test_a_repeated_land_changes_nothing_and_still_says_the_phase_is_done(tmp_path):
     project, _, _ = _landable_project(tmp_path, LAST_OF_PHASE)
 
-    first = _land(project, tmp_path / "calls")
+    first = _land(project, tmp_path / "calls", held="2")
     head = _head(project)
     roadmap = (project / ".ai-factory" / "ROADMAP.md").read_bytes()
-    second = _land(project, tmp_path / "calls")
+    second = _land(project, tmp_path / "calls", held="2")
 
     assert _head(project) == head
     assert (project / ".ai-factory" / "ROADMAP.md").read_bytes() == roadmap
-    assert (first.outcome, first.printed) == ("phase-done", {"phase": "7"})
-    assert (second.outcome, second.printed) == ("phase-done", {"phase": "7"})
+    assert (first.outcome, first.printed) == ("phase-done", {"phase": "7", "tasks": "3"})
+    assert (second.outcome, second.printed) == ("phase-done", {"phase": "7", "tasks": "3"})
 
 
+@pytest.mark.parametrize(("held", "tasks"), [("", "1"), ("3", "4")], ids=["none-held", "a-count-held"])
 @pytest.mark.parametrize(("roadmap", "outcome", "printed"), [
     (LAST_OF_PHASE, "phase-done", {"phase": "7"}),
     (LAST_OF_PHASE + "\n---STOP---\n\n- [ ] **1.3 — Gamma** — open\n", "landed", {}),
     ("- [ ] **1.2 — Beta** — open\n", "landed", {}),
 ], ids=["last-of-its-phase", "open-past-stop", "no-phase"])
-def test_land_says_whether_the_task_was_the_last_of_its_phase(tmp_path, roadmap, outcome, printed):
+def test_land_says_whether_the_task_was_the_last_of_its_phase(
+    tmp_path, roadmap, outcome, printed, held, tasks,
+):
     project, _, _ = _landable_project(tmp_path, roadmap)
 
-    result = _land(project, tmp_path / "calls")
+    result = _land(project, tmp_path / "calls", held)
 
-    assert (result.outcome, result.printed) == (outcome, printed)
+    assert (result.outcome, result.printed) == (outcome, {**printed, "tasks": tasks})
 
 
 def _project_with_plan(tmp_path, plan_text=None):

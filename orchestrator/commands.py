@@ -75,6 +75,8 @@ PRUNED = "pruned"
 RETRO = "retro"
 MEASURE = "measure"
 MEASURED = "measured"
+# The name `next-task` and `land` print the count of tasks landed in the run under.
+TASKS = "tasks"
 
 
 class CommandCall(NamedTuple):
@@ -120,17 +122,27 @@ def _commit(call: CommandCall) -> CommandResult:
     return CommandResult(COMMITTED, account)
 
 
+def _landed_count(call: CommandCall) -> int:
+    """The count of tasks landed that the run holds, taken from what the step is
+    handed alone. A run that holds none hands the empty text, which counts as
+    zero. A step run again is handed what it was first handed, so a repeat
+    counts nothing twice."""
+    return int(call.named.get(TASKS) or 0)
+
+
 def _next_task(call: CommandCall) -> CommandResult:
     """Take the first open task of the roadmap before its `---STOP---` marker
     and print its address: its number, or a flat task's title. With none open
-    the outcome is `no-task` and nothing is printed."""
+    the outcome is `no-task`. Either outcome prints the count of tasks landed in
+    the run as it stands, and `no-task` prints nothing else."""
     # A command that reads the roadmap stands only in a scenario that declares it.
     assert call.roadmap is not None
     tasks = parse_roadmap(call.project_dir / ".ai-factory" / call.roadmap).tasks
     task = next((task for task in tasks if not task.done), None)
+    count = str(_landed_count(call))
     if task is None:
-        return CommandResult(NO_TASK, "No task is open.")
-    return CommandResult(TASK, f"The task taken: {task.title}", {TASK: task.address})
+        return CommandResult(NO_TASK, "No task is open.", {TASKS: count})
+    return CommandResult(TASK, f"The task taken: {task.title}", {TASK: task.address, TASKS: count})
 
 
 def _next_phase(call: CommandCall) -> CommandResult:
@@ -212,8 +224,9 @@ def _land(call: CommandCall) -> CommandResult:
     left unstamped where the record holds none, and say whether it was the last
     of its phase: `phase-done`, printing the phase's number, where every task of
     the phase is done, those past `---STOP---` counted, and `landed` otherwise,
-    a task under no phase included. A repeat over a task that is marked already
-    ends in the same outcome."""
+    a task under no phase included. Either outcome prints the count of tasks
+    landed in the run, one more than the run holds. A repeat over a task that is
+    marked already ends in the same outcome and prints the same count."""
     # A command that reads the roadmap stands only in a scenario that declares it.
     assert call.roadmap is not None
     task = call_task(call.project_dir, call.roadmap, call.named, LAND)
@@ -228,12 +241,17 @@ def _land(call: CommandCall) -> CommandResult:
         None if elapsed is None else int(elapsed),
     )
     account = f"The task landed: {task.title}"
+    count = str(_landed_count(call) + 1)
     if task.phase is not None:
         # Read afresh, after the mark.
         tasks = phase_tasks(call.project_dir, call.roadmap).get(task.phase)
         if tasks and all(each.done for each in tasks):
-            return CommandResult(PHASE_DONE, f"{account}\nPhase {task.phase} is done.", {PHASE: str(task.phase)})
-    return CommandResult(LANDED, account)
+            return CommandResult(
+                PHASE_DONE,
+                f"{account}\nPhase {task.phase} is done.",
+                {PHASE: str(task.phase), TASKS: count},
+            )
+    return CommandResult(LANDED, account, {TASKS: count})
 
 
 def _run_test_command(call: CommandCall) -> CommandResult:
@@ -299,17 +317,23 @@ def _measure(call: CommandCall) -> CommandResult:
 COMMANDS: Mapping[str, Command] = {
     "commit": Command(run=_commit, outcomes=frozenset({COMMITTED})),
     "next-task": Command(
-        run=_next_task, outcomes=frozenset({TASK, NO_TASK}), prints=(TASK,), reads_roadmap=True,
+        run=_next_task, outcomes=frozenset({TASK, NO_TASK}), prints=(TASK, TASKS), reads_roadmap=True,
     ),
     "next-phase": Command(run=_next_phase, outcomes=frozenset({PHASE, NO_PHASE}), reads_roadmap=True),
     START_TASK: Command(run=_start_task, outcomes=frozenset({STARTED}), reads_roadmap=True),
     SHARE_STATE: Command(run=_share_state, outcomes=frozenset({SHARED}), reads_roadmap=True),
-    LAND: Command(run=_land, outcomes=frozenset({LANDED, PHASE_DONE}), prints=(PHASE,), reads_roadmap=True),
+    LAND: Command(
+        run=_land, outcomes=frozenset({LANDED, PHASE_DONE}), prints=(PHASE, TASKS), reads_roadmap=True,
+    ),
     RUN_TEST_COMMAND: Command(run=_run_test_command, outcomes=frozenset({TEST_PASS, TEST_FAIL}), reads_roadmap=True),
     "prune": Command(run=_prune, outcomes=frozenset({PRUNED})),
     "start-retrospective": Command(run=_start_retrospective, outcomes=frozenset({STARTED}), prints=(RETRO,)),
     MEASURE: Command(run=_measure, outcomes=frozenset({MEASURED})),
 }
+
+# The names the commands print that run on through the run, whichever command
+# prints them: a scenario's call does not empty them.
+RUNS_ON = frozenset({TASKS})
 
 
 class CommandStep:
