@@ -31,6 +31,7 @@ A retrospective now leaves one text and its numbers. Until now it also left a fi
 - **The text tells of the team too:** how the project has changed over the stretch, and how the team that thinks it up and builds it has.
 - **There is no `NNNN-heads-memory.md` any more.** What a head takes along goes into its own buffer, and its snapshots are its memory.
 - **If you have a `retro-reading.md` or a `retro-text.md` of your own** in `.ai-factory/scenarios/templates/`, it still runs in place of ours. Compare both with ours: your `retro-reading.md` goes on leaving the readings in the memory, and your `retro-text.md` looks for them there, where ours no longer puts them.
+- **If you have a `retrospective.yaml` of your own** that calls our `retro-text.md`, give its first call of the builder `name: readings`, as ours has. Without it the run refuses to start and names what is missing.
 - **What earlier retrospectives left stays where it is.** You can remove the files `NNNN-reading-<name>.md` and `NNNN-heads-memory.md` by hand; nothing of ours reads them.
 
 ## v3.0.0 — 2026-12-30

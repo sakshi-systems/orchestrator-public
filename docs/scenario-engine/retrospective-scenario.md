@@ -1,6 +1,6 @@
 # The retrospective scenario
 
-A retrospective is the distillation of a project's memory. The team reads everything that is closed, each head alone and by its own question, and the builder brings the readings together into one text of what the project and its team have become; then what was read is removed. What stays is the retrospective's three files, the features and the latest snapshot of each head.
+A retrospective is the distillation of a project's memory. The team reads everything that is closed, each head alone and by its own question, and the builder brings the readings together into one text of what the project and its team have become; then what was read is removed. What stays is [the retrospective's files](#the-files-it-leaves), the features and the latest snapshot of each head.
 
 ## The file
 
@@ -44,7 +44,7 @@ A head starts it, or the person does. Where the person has switched it on, a scr
 
 ## The steps
 
-**What is closed.** `start-retrospective` lists the closed phases of every roadmap, whoever owns it, the rescue reports, the chronicle and the folder of every head in this memory. It prints `retro`, the path every file of this retrospective begins with, up to its number.
+**What is closed.** `start-retrospective` lists the closed phases of every roadmap, whoever owns it, the rescue reports, the chronicle and the folder of every head in this memory. It prints `retro`, the path [the files it leaves](#the-files-it-leaves) begin with, up to their number.
 
 **The reading.** The builder, and each head of his team by his letter, reads by the skill `retrospective` and by its own question: what is closed, with what the runs left of it, an observation nobody disposed of included, by [`show`](../shared-services/run-data.md#what-show-gives); its own buffer and snapshots, and its hands'; and the person's words of those days where the project records them. Then it mends its buffer: what it takes along goes in, and what has found a home goes out. Last it writes its reading to the builder. The call ends when every head he wrote to has answered, and its answer names the files of the readings, his own among them. Where the run was stopped in the middle and the builder is called again, a head whose reading he has is not asked again, and he does not read again where his own stands.
 
