@@ -13,6 +13,31 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v3.0.0 — 2026-12-30
+
+Who reads with your builder is now your project's setting, in planning and in a retrospective. `atom`, `decompose`, `ticket` and `retrospective` name the builder alone, so a project with no razor or no architect can run them, and so can a head that works a project by itself. Until now four heads were written into our files, and a project that lacked one was refused.
+
+**How far this was tried.** Live on macOS, with four heads on Claude that Sakshi held: `atom` for a step with nothing to write, where the readers read all the same; `atom` by one head alone; and a retrospective by a builder with a razor, an architect and a refactorer, stopped once the builder had read, started again and taken through to the prune, with nobody asked twice. With answers written by a stand-in for the heads: `decompose` and `retrospective` for a project with no razor, for one head alone, and for a project led by heads of another repository. Not tried: a real ticket, and heads on Codex.
+
+**What to do on upgrade**
+
+- **project** — Before you install, let every unfinished run of `decompose`, `ticket` or `retrospective` end. One you do not want to finish is started once with `--from-start` after the update. A `decompose` stopped in the middle can otherwise go on at the wrong step with no sign.
+- **machine** — Then install the new tag, when no run is going.
+- **project** — In each person's file in `.ai-factory/scenario-settings/`, name who reads: `"teams": {"atom": ["razor", "architect"], "retrospective": ["razor", "architect", "refactorer"]}`, beside the teams that stand there. Write only roles you have; each has to stand in `roles` and be played by a head. Without an entry your builder reads alone, and only the line `Team of 'atom': alone` at the start of a run says so. A head that works alone needs no entry.
+- **project** — Look in `.ai-factory/scenarios/` for files of your own that lean on what is gone. The scenario `retro-heads` is no longer shipped: take a file of that name out, and mend a `retrospective.yaml` that calls it. The templates `brief.md`, `reading.md` and `reconcile.md` are no longer shipped either: an `atom.yaml` of your own that names them is refused unless you have them too.
+- **project** — Look in `.ai-factory/scenarios/templates/` for a `write.md`, a `draft.md`, a `retro-reading.md` or a `retro-text.md` of your own. It runs in place of ours, and what ours ask for has changed: compare them.
+- **project** — If you call `decompose` for a phase nobody has outlined, or for a ticket by itself, run the outline first: `orchestrator run atom PROJECT --arg step=roadmap-outline --arg roadmap=ROADMAP --arg target=phase-12`. `decompose` begins with the docs now. `ticket` does this by itself.
+- **project** — Last, and in every project: run `orchestrator adopt PROJECT` and commit the file it writes. The surface is `3.0.0`, and until then every command that works on the project is refused.
+
+**What changed**
+
+- **A step of planning is drafted first and read after.** In the first call the builder writes the step where it will stand, with his hand if he has one. In the second his team reads that draft, all at once and each by its own role, and he mends it and commits. Where there is nothing to write, the team reads why, so no head decides that alone. Before, two heads were asked one question before anything was written.
+- **`atom` makes an outline too,** of a phase, of a ticket or of what you and your builder have talked over: `target` may be any short name.
+- **`decompose` takes a phase that stands** and brings it from its docs to its tasks and their skeleton. `ticket` makes the ticket's phases first, by one call of `atom`, and then goes on as before.
+- **At a retrospective the builder reads first,** writes his reading down, and only then calls the others. Each head's file is named as `teams` names the head. If the run is stopped, whoever has written his reading is not asked again.
+- **A ticket that asks for what is there already** is told so only if it has no phase of its own open or waiting for its pull request.
+- **The builder has to be a head** wherever he has a team to call. A session of the run's own cannot wait for others.
+
 ## v2.0.1 — 2026-12-30
 
 An alert of a scenario run is easier to read on a phone: the scenario with its arguments stands on one line, and the time with what came of the run on the next. Until now both stood on one line, which wrapped.

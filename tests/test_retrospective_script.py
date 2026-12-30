@@ -27,9 +27,28 @@ def _run(payload, repositories):
     return status, stdout.getvalue().decode("utf-8"), stderr.getvalue()
 
 
-def _check(checkout, *repositories, roles=("builder",)):
-    payload = json.dumps({"cwd": str(checkout), "roles": roles}).encode("utf-8")
-    return _run(payload, repositories or (checkout,))
+def _folder(repository, owner="alice", number="01"):
+    return f"{repository}/.ai-factory/architects/{owner}/{number}"
+
+
+def _settings_file(checkout, owner="alice"):
+    return checkout / ".ai-factory" / "scenario-settings" / f"{owner}.json"
+
+
+def _settings(checkout, repository, owner="alice", number="01"):
+    path = _settings_file(checkout, owner)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = {"repository": str(repository), "owner": owner, "folder": number}
+    path.write_text(_builder({"runtime": "head", "head": head}), encoding="utf-8")
+
+
+def _builder(entry):
+    return json.dumps({"roles": {"builder": entry}})
+
+
+def _check(folder, *repositories):
+    payload = json.dumps({"folder": folder}).encode("utf-8")
+    return _run(payload, repositories)
 
 
 def _roadmap(path, tasks):
@@ -64,7 +83,8 @@ def test_notice_counts_all_roadmaps_and_resolves_snapshot_ties(tmp_path, state) 
 
     alias = tmp_path / "alias"
     alias.symlink_to(checkout, target_is_directory=True)
-    status, stdout, stderr = _check(alias, checkout)
+    _settings(checkout, checkout)
+    status, stdout, stderr = _check(_folder(alias), checkout)
 
     repository = checkout.resolve()
     assert (status, stderr) == (0, "")
@@ -84,38 +104,170 @@ def test_listed_checkouts_share_a_level_that_can_fall_and_rise(tmp_path, state, 
     memory = tmp_path / "memory"
     roadmap = memory / "ROADMAP.md"
     _roadmap(roadmap, 120)
-    first, second, unlisted = [tmp_path / name for name in ("first", "second", "unlisted")]
-    for checkout in (first, second, unlisted):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for checkout in (first, second):
         checkout.mkdir()
         (checkout / ".ai-factory").symlink_to(memory, target_is_directory=True)
+    _settings(first, first)
+    _settings_file(first, "bob").write_text(_settings_file(first).read_text(encoding="utf-8"), encoding="utf-8")
+    folder = _folder(first)
 
     with monkeypatch.context() as environment:
         environment.delenv("SAKSHI_STATE_DIR")
-        assert _check(unlisted, first, second) == (0, "", "")
-        assert _check(first, first, second, roles=("Builder", "builder-helper")) == (0, "", "")
+        assert _check(_folder(first, number="02"), first, second) == (0, "", "")
+        assert _check(_folder(second), first, second) == (0, "", "")
+        assert _check(_folder(first, owner="bob"), first, second) == (0, "", "")
 
-    status, notice, stderr = _check(first, first, second)
+    status, notice, stderr = _check(folder, first, second)
     assert (status, stderr) == (0, "")
     assert f"of {first.resolve()}." in notice
+    assert f"of {second.resolve()}." not in notice
     assert "120 finished tasks" in notice
     assert "snapshots" not in notice
-    assert _check(second, first, second) == (0, "", "")
+    assert _check(folder, first, second) == (0, "", "")
     assert read_level(state, "retrospective", memory.resolve()) == 2
 
     _roadmap(roadmap, 60)
-    assert _check(second, first, second) == (0, "", "")
+    assert _check(folder, first, second) == (0, "", "")
     assert read_level(state, "retrospective", memory.resolve()) == 1
 
     roadmap.unlink()
-    assert _check(first, first, second) == (0, "", "")
+    assert _check(folder, first, second) == (0, "", "")
     assert read_level(state, "retrospective", memory.resolve()) == 0
 
     _snapshots(memory / "architects" / "alice" / "01", 30)
-    status, notice, stderr = _check(second, first, second)
+    status, notice, stderr = _check(folder, first, second)
     assert (status, stderr) == (0, "")
-    assert f"of {second.resolve()}." in notice
+    assert f"of {first.resolve()}." in notice
+    assert f"of {second.resolve()}." not in notice
     assert "alice/01 has 30 snapshots" in notice
     assert "finished tasks" not in notice
+
+
+def test_head_of_another_repository_is_told_of_the_listed_one(tmp_path, state) -> None:
+    home, listed = tmp_path / "home", tmp_path / "listed"
+    home.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(home, target_is_directory=True)
+    _roadmap(listed / ".ai-factory" / "ROADMAP.md", 60)
+    _settings(listed, alias, owner="bob")
+
+    status, stdout, stderr = _check(_folder(home, owner="bob"), listed)
+
+    assert (status, stderr) == (0, "")
+    assert f"of {listed.resolve()}." in stdout
+
+
+def test_hand_of_the_builder_is_told_nothing(tmp_path, state) -> None:
+    memory = tmp_path / ".ai-factory"
+    _roadmap(memory / "ROADMAP.md", 60)
+    _settings(tmp_path, tmp_path)
+    hand = f"{_folder(tmp_path)}/editor"
+
+    assert _check(hand, tmp_path) == (0, "", "")
+    assert not level_path(state, "retrospective", memory.resolve()).exists()
+
+    _settings_file(tmp_path).unlink()
+    status, stdout, stderr = _check(hand, tmp_path)
+
+    assert (status, stdout) == (1, "")
+    assert str(tmp_path) in stderr
+
+
+_ADDRESS = {"repository": "/repository", "owner": "alice", "folder": "01"}
+
+
+@pytest.mark.parametrize("settings", [
+    None,
+    "{",
+    json.dumps({"roles": {}}),
+    _builder({"runtime": "claude", "model": "opus", "effort": "high", "session": "scenario"}),
+    _builder({"runtime": "head", "head": "01"}),
+    _builder({"runtime": "head", "head": {**_ADDRESS, "repository": "repository"}}),
+    _builder({"runtime": "head", "head": {"repository": "/repository", "owner": "alice"}}),
+    _builder({"runtime": "head", "head": {**_ADDRESS, "owner": 1}}),
+], ids=[
+    "missing", "not-json", "no-builder", "model", "head-not-object",
+    "relative-repository", "no-folder", "owner-not-string",
+])
+def test_settings_naming_no_head_are_a_fault(tmp_path, state, settings) -> None:
+    _roadmap(tmp_path / ".ai-factory" / "ROADMAP.md", 60)
+    if settings is not None:
+        path = _settings_file(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_text(settings, encoding="utf-8")
+
+    status, stdout, stderr = _check(_folder(tmp_path), tmp_path)
+
+    assert (status, stdout) == (1, "")
+    assert str(tmp_path) in stderr
+    assert not (state / "scripts").exists()
+
+
+@pytest.mark.parametrize("faulty_first", [True, False])
+def test_faulty_repository_keeps_back_no_other_text(tmp_path, state, faulty_first) -> None:
+    due, faulty = tmp_path / "due", tmp_path / "faulty"
+    _roadmap(due / ".ai-factory" / "ROADMAP.md", 60)
+    _settings(due, due)
+    faulty.mkdir()
+    repositories = (faulty, due) if faulty_first else (due, faulty)
+
+    status, stdout, stderr = _check(_folder(due), *repositories)
+
+    assert status == 0
+    assert f"of {due.resolve()}." in stdout
+    assert str(faulty) in stderr
+
+
+def test_malformed_record_keeps_back_no_other_text(tmp_path, state) -> None:
+    broken, sound = tmp_path / "broken", tmp_path / "sound"
+    for checkout in (broken, sound):
+        _roadmap(checkout / ".ai-factory" / "ROADMAP.md", 60)
+        _settings(checkout, broken)
+    record = level_path(state, "retrospective", (broken / ".ai-factory").resolve())
+    record.parent.mkdir(parents=True)
+    record.write_text("true", encoding="utf-8")
+
+    status, stdout, stderr = _check(_folder(broken), broken, sound)
+
+    assert status == 0
+    assert f"of {sound.resolve()}." in stdout
+    assert f"of {broken.resolve()}." not in stdout
+    assert str(broken) in stderr
+    assert record.read_text(encoding="utf-8") == "true"
+
+
+def test_due_repositories_are_told_together_in_the_listed_order(tmp_path, state, monkeypatch) -> None:
+    listed = tmp_path / "beta", tmp_path / "alpha"
+    for checkout in listed:
+        _roadmap(checkout / ".ai-factory" / "ROADMAP.md", 60)
+        _settings(checkout, listed[0])
+    folder = _folder(listed[0])
+    alone = [_check(folder, checkout)[1] for checkout in listed]
+    together = tmp_path / "together"
+    together.mkdir()
+    monkeypatch.setenv("SAKSHI_STATE_DIR", str(together))
+
+    status, stdout, stderr = _check(folder, *listed)
+
+    assert (status, stderr) == (0, "")
+    assert all(alone)
+    assert stdout == "\n".join(alone)
+    for checkout in listed:
+        assert read_level(together, "retrospective", (checkout / ".ai-factory").resolve()) == 1
+
+
+def test_notice_that_cannot_be_written_is_a_failure(tmp_path, state) -> None:
+    _roadmap(tmp_path / ".ai-factory" / "ROADMAP.md", 60)
+    _settings(tmp_path, tmp_path)
+    payload = json.dumps({"folder": _folder(tmp_path)}).encode("utf-8")
+    stderr = io.StringIO()
+
+    def fail_write(text):
+        raise BrokenPipeError("cannot write notice")
+
+    assert retrospective_script.run([str(tmp_path)], io.BytesIO(payload), fail_write, stderr) == 1
+    assert "cannot write notice" in stderr.getvalue()
 
 
 @pytest.mark.parametrize("failure", ["list", "replace"])
@@ -124,6 +276,7 @@ def test_failure_preserves_previous_level_and_prints_no_notice(tmp_path, state, 
     _roadmap(memory / "ROADMAP.md", 120)
     head = memory / "architects" / "alice" / "01"
     _snapshots(head, 30)
+    _settings(tmp_path, tmp_path)
     identity = memory.resolve()
     write_level(state, "retrospective", identity, 1)
     record = level_path(state, "retrospective", identity)
@@ -146,7 +299,7 @@ def test_failure_preserves_previous_level_and_prints_no_notice(tmp_path, state, 
         monkeypatch.setattr(whole_file.os, "replace", fail_replace)
         diagnostic = "cannot write level"
 
-    status, stdout, stderr = _check(tmp_path)
+    status, stdout, stderr = _check(_folder(tmp_path), tmp_path)
 
     assert (status, stdout) == (1, "")
     assert diagnostic in stderr
@@ -154,9 +307,7 @@ def test_failure_preserves_previous_level_and_prints_no_notice(tmp_path, state, 
 
 
 @pytest.mark.parametrize("payload", [
-    b"{", b"[]", b'{"cwd":"\\u0000","roles":[]}', b'{"cwd":"","roles":[]}',
-    b'{"cwd":"here","roles":"builder"}', b'{"cwd":"here","roles":[1]}',
-    b'{"cwd":"here"}', b'{"cwd":"\xff","roles":[]}',
+    b'{"folder":"\xff"}', b"{", b"[]", b"{}", b'{"folder":1}', b'{"folder":"here"}',
 ])
 def test_malformed_input_fails(tmp_path, payload) -> None:
     status, stdout, stderr = _run(payload, (tmp_path,))
@@ -175,8 +326,9 @@ def test_eligible_calls_require_available_state(tmp_path, monkeypatch, state_val
     else:
         value = str(unavailable) if state_value in ("missing", "file") else state_value
         monkeypatch.setenv("SAKSHI_STATE_DIR", value)
+    _settings(tmp_path, tmp_path)
 
-    status, stdout, stderr = _check(tmp_path)
+    status, stdout, stderr = _check(_folder(tmp_path), tmp_path)
 
     assert (status, stdout) == (1, "")
     assert "SAKSHI_STATE_DIR" in stderr
@@ -188,8 +340,9 @@ def test_malformed_record_fails_before_notice(tmp_path, state) -> None:
     record = level_path(state, "retrospective", memory.resolve())
     record.parent.mkdir(parents=True)
     record.write_text("true", encoding="utf-8")
+    _settings(tmp_path, tmp_path)
 
-    status, stdout, stderr = _check(tmp_path)
+    status, stdout, stderr = _check(_folder(tmp_path), tmp_path)
 
     assert (status, stdout) == (1, "")
     assert "Invalid script level" in stderr

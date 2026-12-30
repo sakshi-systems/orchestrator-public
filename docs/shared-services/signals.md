@@ -10,7 +10,7 @@ The script engine's signals are its own:
 - `PLAN_REVIEW_PASS` ends a plan review that passes;
 - `REVIEW_PASS` ends a code review that passes.
 
-In the scenario engine the words are those the role's step declares ([Role answers](../scenario-engine/reference.md#role-answers)). The shipped scenarios declare `PLAN_REVIEW_PASS` for a plan review that passes and for a decision of [the atom](../scenario-engine/atom-scenario.md#the-write) that holds nothing to write, and `REVIEW_PASS` for a code review that passes.
+In the scenario engine the words are those the role's step declares ([Role answers](../scenario-engine/reference.md#role-answers)). The shipped scenarios declare `PLAN_REVIEW_PASS` for a plan review that passes, and `REVIEW_PASS` for a code review that passes.
 
 Both engines share the rest:
 - `TEST_PASS` ends a test run's output when the test command exits 0;

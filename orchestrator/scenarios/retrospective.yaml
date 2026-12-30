@@ -3,7 +3,8 @@ steps:
   - command: commit                     # the memory as it stands before it is read
   - command: start-retrospective        # what is closed; prints retro
     name: closed
-  - scenario: retro-heads               # each head reads, alone
+  - role: builder                       # reads, alone, and then has his team read, each alone
+    template: retro-reading.md
   - command: measure                    # after the readings, so that no number sways them
   - role: builder
     template: retro-text.md

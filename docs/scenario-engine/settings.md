@@ -22,13 +22,13 @@ An example, with the implementer on Hermes and the builder and the razor as head
     "builder":       { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "01" } },
     "razor":         { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "02" } }
   },
-  "teams": { "rescue": ["razor"], "close-phase": ["razor"] }
+  "teams": { "rescue": ["razor"], "close-phase": ["razor"], "atom": ["razor"], "retrospective": ["razor"] }
 }
 ```
 
 ## Roles
 
-`roles` is an object from a role's name to who plays it. A role's name is the one a scenario writes, lowercase words joined by hyphens. The shipped scenarios name the four roles of a task, `planner`, `plan-reviewer`, `implementer` and `code-reviewer`, and `builder` for a rescue, a closure and a prune, the atom names `builder`, `razor` and `architect` ([The atom scenario](atom-scenario.md#its-settings)), and the retrospective names these three and `refactorer` ([The retrospective scenario](retrospective-scenario.md#its-settings)). Any other name a scenario uses is a role in the same way. An entry is complete as written, whatever the shipped entry of its name holds: for a `claude` or `codex` player it names `runtime`, `model`, `effort` and `session`, for a Hermes instance `runtime`, `instance` and `session`, and for a head, which keeps its own memory, `runtime` and the address alone. A field missing is a startup error ([Layering and validation](#layering-and-validation)).
+`roles` is an object from a role's name to who plays it. A role's name is the one a scenario writes, lowercase words joined by hyphens. The shipped scenarios name the four roles of a task, `planner`, `plan-reviewer`, `implementer` and `code-reviewer`, and `builder` for a rescue, a closure, a prune, [the atom](atom-scenario.md#its-settings) and [the retrospective](retrospective-scenario.md#its-settings). They name no reader: the razor, the architect and the refactorer stand in `roles` because `teams` names them, under `atom` and under `retrospective`. Any other name a scenario uses is a role in the same way. An entry is complete as written, whatever the shipped entry of its name holds: for a `claude` or `codex` player it names `runtime`, `model`, `effort` and `session`, for a Hermes instance `runtime`, `instance` and `session`, and for a head, which keeps its own memory, `runtime` and the address alone. A field missing is a startup error ([Layering and validation](#layering-and-validation)).
 
 | Field | Value |
 |---|---|
@@ -45,7 +45,7 @@ The shipped config plays every role on Claude, so these are its `model` and `eff
 | `implementer` | `sonnet`, `high` | `gpt-6.1-sol`, `high` |
 | `code-reviewer` | `opus`, `high` | `gpt-6.1-sol`, `high` |
 
-How each player is reached is in [A role and who plays it](../shared-services/agent-runtime.md). A role a scenario names that `roles` does not hold refuses the scenario at its start, naming the role and the file. The shipped config holds the four roles of a task and cannot hold `builder`, `razor`, `architect` or `refactorer`, since a head needs an address only the person has. So the shipped `implement`, whose `rescue` and `close-phase` call `builder`, runs only with a person's file that adds it, `builder` alone being enough, and so does the shipped `prune`, the shipped `atom` and `decompose` run only with a file that adds the razor and the architect too, and the shipped `retrospective` with one that adds all four.
+How each player is reached is in [A role and who plays it](../shared-services/agent-runtime.md). A role a scenario names that `roles` does not hold refuses the scenario at its start, naming the role and the file. The shipped config holds the four roles of a task and cannot hold `builder`, `razor`, `architect` or `refactorer`, since a head needs an address only the person has. So the shipped `implement`, whose `rescue` and `close-phase` call `builder`, runs only with a person's file that adds it, `builder` alone being enough, and so do the shipped `prune`, `atom`, `decompose` and `retrospective`. A reader is added with the team that names it. The entry `builder` has one reader outside the orchestrator: Sakshi's script `retrospective` tells the head it names (The shipped scripts).
 
 ## Sessions
 

@@ -2125,13 +2125,18 @@ def test_retrospective_runs_without_a_daemon(tmp_path) -> None:
     state.mkdir()
     other = tmp_path / "other"
     other.mkdir()
+    settings = memory / "scenario-settings" / "alice.json"
+    settings.parent.mkdir()
+    head = {"repository": str(repository), "owner": "alice", "folder": "01"}
+    settings.write_text(json.dumps({"roles": {"builder": {"runtime": "head", "head": head}}}), encoding="utf-8")
     ended = _command(
         "script", "retrospective", str(other), str(repository),
-        input_data=json.dumps({"cwd": str(repository), "roles": ["builder"]}).encode("utf-8"),
+        input_data=json.dumps({"folder": f"{repository}/.ai-factory/architects/alice/01"}).encode("utf-8"),
         env={**os.environ, "SAKSHI_STATE_DIR": str(state), "PYTHONIOENCODING": "ascii:strict"},
     )
 
-    assert (ended.returncode, ended.stderr) == (0, b"")
+    assert ended.returncode == 0
+    assert os.fsencode(other) in ended.stderr
     assert ended.stdout.startswith(f"It is time for a retrospective of {repository.resolve()}.\n".encode())
 
 

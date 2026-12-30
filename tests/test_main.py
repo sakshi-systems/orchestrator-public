@@ -2744,17 +2744,16 @@ def test_the_shipped_task_answers_each_stop_with_its_alert_and_then_a_rescue(tmp
 
 # The atom's steps of the shipped `decompose`, in its order.
 _DECOMPOSE_STEPS = (
-    "roadmap-outline", "aif-docs", "roadmap-decompose", "roadmap-outline-fine",
-    "roadmap-decompose-skeleton",
+    "aif-docs", "roadmap-decompose", "roadmap-outline-fine", "roadmap-decompose-skeleton",
 )
 _DECOMPOSE_PLACES = tuple(f"{index}-atom" for index in range(len(_DECOMPOSE_STEPS)))
 
 
 def _decompose_settings():
-    """The settings of a person who names the atom's three roles and the
-    retrospective's `refactorer`, each a fresh Claude session on every call."""
+    """The settings of a person who names the builder, a fresh Claude session on
+    every call."""
     entry = {"runtime": "claude", "model": "opus", "effort": "high", "session": "attempt"}
-    return scenario_settings({name: dict(entry) for name in ("builder", "razor", "architect", "refactorer")})
+    return scenario_settings({"builder": entry})
 
 
 def test_the_shipped_decompose_loads_with_the_atom_and_its_templates_and_lays_no_text(tmp_path):
@@ -2766,7 +2765,7 @@ def test_the_shipped_decompose_loads_with_the_atom_and_its_templates_and_lays_no
 
     assert [entry.name for entry in loaded.scenarios] == ["decompose", "atom"]
     assert loaded.templates == {
-        name: TEMPLATES_DIR / name for name in ("brief.md", "reading.md", "reconcile.md", "write.md")
+        name: TEMPLATES_DIR / name for name in ("draft.md", "write.md")
     }
     assert texts == {}
 
@@ -2809,70 +2808,40 @@ def _run_over_stand_ins(env, monkeypatch, name, args, ran, answer, outcome_of,
     return backend
 
 
-def _run_decompose(env, monkeypatch, nothing_at, ran):
-    """Run the shipped `decompose` over the stand-ins and return the player.
-
-    The decision of each atom whose place is in `nothing_at` finds nothing to
-    write."""
-
-    def answer(call):
-        place, _, seat = call.exchange.rpartition("/")
-        if seat == "3-builder" and place in nothing_at:
-            return "What stands answers it.\nPLAN_REVIEW_PASS"
-        return "A plain answer."
-
+def _run_decompose(env, monkeypatch, ran):
+    """Run the shipped `decompose` over the stand-ins and return the player."""
     return _run_over_stand_ins(
-        env, monkeypatch, "decompose", ["roadmap=alice", "target=phase-12"], ran, answer,
+        env, monkeypatch, "decompose", ["roadmap=alice", "target=phase-12"], ran,
+        lambda call: "A plain answer.",
         lambda call: "committed",
     )
 
 
-def _atom_places(place, writes=True):
-    """The places of the role calls of the atom at `place`: the brief, the two
-    readings and the decision, then the write where the decision holds one."""
-    seats = ("0-builder", "1-razor", "2-architect", "3-builder")
-    write = [f"{place}/3-builder/done/0-builder"] if writes else []
-    return [*(f"{place}/{seat}" for seat in seats), *write]
+def _atom_places(place):
+    """The places of the role calls of the atom at `place`: the builder's draft
+    and his write."""
+    return [f"{place}/0-builder", f"{place}/1-builder"]
 
 
-@pytest.mark.parametrize("nothing_at", [
-    set(),
-    set(_DECOMPOSE_PLACES),
-    {"3-atom", "4-atom"},
-], ids=[
-    "every-step-writes",
-    "every-step-finds-nothing",
-    "the-finer-outline-and-the-skeleton-find-nothing",
-])
-def test_the_shipped_decompose_asks_each_step_once_then_commits(completion_env, monkeypatch, nothing_at):
+def test_the_shipped_decompose_asks_each_step_once_then_commits(completion_env, monkeypatch):
     env = completion_env
     ran = []
 
-    _run_decompose(env, monkeypatch, nothing_at, ran)
+    _run_decompose(env, monkeypatch, ran)
 
     assert ran == [
-        *(
-            call
-            for place in _DECOMPOSE_PLACES
-            for call in _atom_places(place, writes=place not in nothing_at)
-        ),
-        "5-commit",
+        *(call for place in _DECOMPOSE_PLACES for call in _atom_places(place)),
+        "4-commit",
     ]
     _assert_completion(env, "SUCCESS")
 
 
-def test_the_shipped_decompose_names_each_steps_skill_in_every_call_and_the_target_in_each_brief(
+def test_the_shipped_decompose_names_each_steps_skill_and_the_target_in_every_call(
     completion_env, monkeypatch,
 ):
     env = completion_env
 
-    backend = _run_decompose(env, monkeypatch, set(), [])
-
-    briefs = [call.prompt for call in backend.calls if call.exchange.endswith("-atom/0-builder")]
-    assert len(briefs) == len(_DECOMPOSE_STEPS)
-    for step, prompt in zip(_DECOMPOSE_STEPS, briefs):
-        assert f"The step to be thought through is `{step}`," in prompt
-        assert "the target `phase-12` of the roadmap `alice`" in prompt
+    backend = _run_decompose(env, monkeypatch, [])
 
     checked = 0
     for place, step in zip(_DECOMPOSE_PLACES, _DECOMPOSE_STEPS):
@@ -2880,6 +2849,7 @@ def test_the_shipped_decompose_names_each_steps_skill_in_every_call_and_the_targ
         assert calls, place
         for call in calls:
             assert f"Use the skill `{step}`." in call.prompt, call.exchange
+            assert "the target `phase-12` of the roadmap `alice`" in call.prompt, call.exchange
         checked += len(calls)
     assert checked == len(backend.calls)
 
@@ -2896,9 +2866,8 @@ def test_the_shipped_ticket_loads_with_every_scenario_and_template_it_calls(tmp_
     }
     assert loaded.templates == {
         name: TEMPLATES_DIR / name for name in (
-            "ticket-branch.md", "ticket-pull-request.md", "brief.md", "reading.md", "reconcile.md",
-            "write.md", "planner.md", "plan-review.md", "implementer.md", "reviewer.md",
-            "closure.md", "rescue.md",
+            "ticket-branch.md", "ticket-pull-request.md", "draft.md", "write.md", "planner.md",
+            "plan-review.md", "implementer.md", "reviewer.md", "closure.md", "rescue.md",
         )
     }
 
@@ -2926,14 +2895,14 @@ def _run_ticket(env, monkeypatch, ran, phases, branch_answer="The branch is tick
 def _ticket_pass_places(number):
     """The places of the role calls and commands of one pass over a ticket's
     phase: it is decomposed, built, and the next one is looked for."""
-    under = f"1-cycle/{number}"
+    under = f"2-cycle/{number}"
     return [
         *(
             call
             for place in _DECOMPOSE_PLACES
             for call in _atom_places(f"{under}/0-decompose/{place}")
         ),
-        f"{under}/0-decompose/5-commit",
+        f"{under}/0-decompose/4-commit",
         f"{under}/1-implement/0-cycle/1/0-next-task",
         f"{under}/2-next-phase",
     ]
@@ -2947,11 +2916,16 @@ def test_the_shipped_ticket_goes_over_its_phases_until_none_waits_then_opens_the
 
     backend = _run_ticket(env, monkeypatch, ran, iter(["phase", "no-phase"]))
 
-    assert ran == ["0-builder", *_ticket_pass_places(1), *_ticket_pass_places(2), "2-builder", "3-commit"]
+    assert ran == [
+        "0-builder", *_atom_places("1-atom"), *_ticket_pass_places(1), *_ticket_pass_places(2),
+        "3-builder", "4-commit",
+    ]
     _assert_completion(env, "SUCCESS")
     prompts = {call.exchange: call.prompt for call in backend.calls}
-    for place in ("0-builder", "2-builder"):
+    for place in ("0-builder", "3-builder"):
         assert "the target `issue-45` of the roadmap `alice`" in prompts[place], place
+    for place in _atom_places("1-atom"):
+        assert "Use the skill `roadmap-outline`." in prompts[place], place
 
 
 def test_the_shipped_ticket_whose_phases_never_end_is_exhausted_after_the_shipped_bound(
@@ -2965,7 +2939,10 @@ def test_the_shipped_ticket_whose_phases_never_end_is_exhausted_after_the_shippe
 
     assert caught.value.code == 0
     passes = range(1, env.scenario_settings.bounds["phases"] + 1)
-    assert ran == ["0-builder", *(place for number in passes for place in _ticket_pass_places(number))]
+    assert ran == [
+        "0-builder", *_atom_places("1-atom"),
+        *(place for number in passes for place in _ticket_pass_places(number)),
+    ]
     assert env.reports == [Outcome.UNCONVERGED]
     _assert_completion(env, "FAIL")
 
@@ -2986,7 +2963,7 @@ def test_an_escalated_branch_ends_the_shipped_ticket_before_decompose(completion
     _assert_completion(env, "ESCALATION")
 
 
-def test_the_shipped_retrospective_calls_each_head_once_measures_after_them_and_prunes(
+def test_the_shipped_retrospective_calls_the_builder_to_read_measures_after_it_and_prunes(
     completion_env, monkeypatch,
 ):
     env = completion_env
@@ -3003,11 +2980,10 @@ def test_the_shipped_retrospective_calls_each_head_once_measures_after_them_and_
         lambda call: {"retro": retro} if call.value == "start-retrospective" else {},
     )
 
-    heads = [f"2-retro-heads/{seat}" for seat in ("0-builder", "1-razor", "2-architect", "3-refactorer")]
     assert ran == [
         "0-commit",
         "1-start-retrospective",
-        *heads,
+        "2-builder",
         "3-measure",
         "4-builder",
         "5-prune/0-builder",
@@ -3016,11 +2992,14 @@ def test_the_shipped_retrospective_calls_each_head_once_measures_after_them_and_
     _assert_completion(env, "SUCCESS")
 
     closed = str(RunRecord(env.project, "retrospective", ()).deposit_path(["1-start-retrospective"]))
-    checked = [call for call in backend.calls if call.exchange in (*heads, "4-builder")]
-    assert len(checked) == 5
+    checked = [call for call in backend.calls if call.exchange in ("2-builder", "4-builder")]
+    assert len(checked) == 2
     for call in checked:
         assert retro in call.prompt, call.exchange
         assert closed in call.prompt, call.exchange
+    # Only the reading's letter holds this sentence, so the two letters have not changed places.
+    prompts = {call.exchange: call.prompt for call in checked}
+    assert "Use the skill `retrospective`." in prompts["2-builder"]
 
 
 def test_the_shipped_prune_asks_the_builder_and_prunes(completion_env, monkeypatch):

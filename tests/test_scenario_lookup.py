@@ -99,10 +99,8 @@ def test_the_shipped_rescue_template_carries_each_value_it_is_filled_with():
 
 def test_each_shipped_atom_template_holds_the_names_it_works_from():
     required = {
-        "brief.md": ("{step}", "{roadmap}", "{target}"),
-        "reading.md": ("{brief}", "{step}"),
-        "reconcile.md": ("{brief}", "{razor}", "{architect}", "{step}", "{roadmap}", "{target}"),
-        "write.md": ("{decision}", "{roadmap}", "{target}", "{step}", "`committing`"),
+        "draft.md": ("{step}", "{roadmap}", "{target}", ".ai-factory/roadmaps/{roadmap}.md"),
+        "write.md": ("{step}", "{roadmap}", "{target}", "{draft}", "{team}", "`committing`"),
     }
     scenario = load_scenario(SCENARIOS_DIR / "atom.yaml", _SCENARIO_KINDS)
 
@@ -112,12 +110,6 @@ def test_each_shipped_atom_template_holds_the_names_it_works_from():
         text = check_template(TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names))
         for name in required[template]:
             assert name in text, template
-        # The closed set allows every declared argument, so the start check would
-        # let through a template that names the roadmap or the target to the
-        # readers.
-        if template == "reading.md":
-            for name in ("{roadmap}", "{target}"):
-                assert name not in text, template
         visited.add(template)
 
     assert visited == set(required)
@@ -211,8 +203,8 @@ def test_the_shipped_test_hands_the_implementer_the_test_run_as_its_verdict():
 
 def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
     required = {
-        "retro-reading.md": ("{project}", "{closed}", "{retro}", "`retrospective`"),
-        "retro-text.md": ("{closed}", "{retro}"),
+        "retro-reading.md": ("{project}", "{closed}", "{retro}", "{team}", "`retrospective`"),
+        "retro-text.md": ("{closed}", "{retro}", "{team}"),
         "prune.md": ("{project}", "`roadmap-prune`"),
     }
     path = SCENARIOS_DIR / "retrospective.yaml"
@@ -233,7 +225,7 @@ def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
             visited.add((loaded.name, template))
 
     assert visited == {
-        ("retro-heads", "retro-reading.md"),
+        ("retrospective", "retro-reading.md"),
         ("retrospective", "retro-text.md"),
         ("prune", "prune.md"),
     }

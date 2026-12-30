@@ -2,6 +2,38 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.9.0 — 2026-12-30
+
+The script `retrospective` now tells the head that a repository's own settings name as its builder, wherever that head lives. So a head that leads a second repository from its own is told of both, and a head that works alone is told as well. Until now it told only a head with the role `builder` on record, and only of the repository that head lives in.
+
+**How far this was tried.** The script was run by hand on real settings, and on small made-up projects: a head that leads two repositories, a head that works alone, a hand, and a repository without settings. Not tried live: the word reaching a head through a running Sakshi.
+
+**What to do on upgrade**
+
+If `sakshi.json` has no line with `sakshi script retrospective`, only the first step is yours.
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, then call `sakshi setup`, and `sakshi setup --restart` in a terminal. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs, and call `sakshi setup` and the restart once, after all their changes to `sakshi.json`.
+- **machine** — For each repository on that line, look at `.ai-factory/scenario-settings/<owner>.json` in it, `<owner>` being the folder under `.ai-factory/architects/` that your heads lie in. It has to name a head as builder:
+
+  ```json
+  {
+    "roles": {
+      "builder": { "runtime": "head", "head": { "repository": "/path/to/repo", "owner": "alice", "folder": "01" } }
+    }
+  }
+  ```
+
+  Where it does not, write it, or take the repository off the line. The role you gave a head by `sakshi hold --role` no longer counts for this.
+- **machine** — Add to the line each repository that your heads lead from another one. If you wrote a script of your own for that, take its line out.
+- **machine** — If one of these projects has no razor, no architect or no refactorer, take the orchestrator's `v3.0.0` too, with its own steps. Before it such a project is told that it is time, and its retrospective is refused.
+
+**What changed**
+
+- **The settings decide who is told,** the same ones the retrospective itself goes by. Before, the script looked at the roles you had given in Sakshi, and the two could differ.
+- **A head needs no role on record** to be told.
+- **A listed repository that names no head as its builder is now a fault,** and no longer passed over in silence. The log names it, and after three turns in a row you are told once, by the bot where you have named one. It keeps back no word about another repository.
+- **If several repositories are due at once,** the head is told of all of them together.
+
 ## sakshi-v0.8.2 — 2026-12-30
 
 You can now change `hooks` and `hand` in `sakshi.json` while Sakshi runs: he goes by the new values with no restart, so adding a script or choosing another model for the hands no longer cuts the turns of your heads.

@@ -1,4 +1,5 @@
-"""Tell the builder when the shared memory is due for a retrospective."""
+"""Tell the head each listed repository names as builder when its memory is due
+for a retrospective."""
 
 import json
 import os
@@ -8,7 +9,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
-from foundation.locator import is_head_number, is_path_text, snapshot_number
+from foundation.locator import HeadIdentity, identity_of_folder, is_head_number, snapshot_number
 
 from .script_levels import read_level, write_level
 
@@ -81,54 +82,86 @@ def _notice(repository: Path, tasks: int, snapshots: int, owner: str, head: str)
     return "\n".join(lines)
 
 
+def _is_builder(repository: Path, identity: HeadIdentity) -> bool:
+    """Whether the repository's settings name this head, and never its hand, as builder."""
+    settings = repository / ".ai-factory" / "scenario-settings" / f"{identity.owner}.json"
+    document = json.loads(settings.read_text(encoding="utf-8"), parse_constant=_reject_constant)
+    roles = document.get("roles") if isinstance(document, dict) else None
+    builder = roles.get("builder") if isinstance(roles, dict) else None
+    head = builder.get("head") if isinstance(builder, dict) and builder.get("runtime") == "head" else None
+    if not (
+        isinstance(head, dict)
+        and all(isinstance(head.get(field), str) for field in ("repository", "owner", "folder"))
+        and Path(head["repository"]).is_absolute()
+    ):
+        raise ValueError(f"{settings} names no head under roles.builder")
+    return (
+        not identity.hand
+        and head["owner"] == identity.owner
+        and head["folder"] == identity.folder
+        and Path(head["repository"]).resolve() == identity.repository.resolve()
+    )
+
+
+def _due_notice(repository: Path, identity: HeadIdentity) -> bytes | None:
+    """The text this head is due for one repository, keeping the level of its memory."""
+    if not _is_builder(repository, identity):
+        return None
+    state = Path(os.environ.get("SAKSHI_STATE_DIR", ""))
+    if not state.is_absolute():
+        raise ValueError("SAKSHI_STATE_DIR must name an absolute directory")
+    if not state.is_dir() or not os.access(state, os.R_OK | os.W_OK | os.X_OK):
+        raise ValueError(f"SAKSHI_STATE_DIR is unavailable at {state}")
+
+    repository = repository.resolve()
+    memory = (repository / ".ai-factory").resolve(strict=True)
+    tasks = _task_count(memory)
+    snapshots, owner, head = min(
+        _head_counts(memory / "architects"),
+        key=lambda entry: (-entry[0], entry[1], entry[2]),
+        default=(0, "", ""),
+    )
+    level = max(tasks // _TASK_BOUND, snapshots // _SNAPSHOT_BOUND)
+    previous = read_level(state, _NAMESPACE, memory)
+    notice = None
+    if level > previous:
+        notice = os.fsencode(_notice(repository, tasks, snapshots, owner, head) + "\n")
+    if level != previous:
+        write_level(state, _NAMESPACE, memory, level)
+    return notice
+
+
 def run(repositories: list[str], stdin: BinaryIO,
         write_stdout: Callable[[bytes], None], stderr: TextIO) -> int:
     try:
         payload = json.loads(stdin.read().decode("utf-8"), parse_constant=_reject_constant)
         if not isinstance(payload, dict):
             raise ValueError("expected a JSON object")
-        cwd = payload.get("cwd")
-        roles = payload.get("roles")
-        if not isinstance(cwd, str) or not cwd or not is_path_text(cwd):
-            raise ValueError("'cwd' must be a nonempty path string")
-        if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):
-            raise ValueError("'roles' must be an array of strings")
+        folder = payload.get("folder")
+        if not isinstance(folder, str):
+            raise ValueError("'folder' must be a string")
+        identity = identity_of_folder(folder)
     except (OSError, ValueError, RecursionError) as error:
         print(f"Cannot read retrospective input: {error}", file=stderr)
         return 1
 
-    if "builder" not in roles:
-        return 0
-    try:
-        repository = Path(cwd).resolve()
-        if not any(repository == Path(path).resolve() for path in repositories):
-            return 0
-        if not repository.is_dir():
-            raise ValueError(f"Expected a checkout directory at {repository}")
-        state = Path(os.environ.get("SAKSHI_STATE_DIR", ""))
-        if not state.is_absolute():
-            raise ValueError("SAKSHI_STATE_DIR must name an absolute directory")
-        if not state.is_dir() or not os.access(state, os.R_OK | os.W_OK | os.X_OK):
-            raise ValueError(f"SAKSHI_STATE_DIR is unavailable at {state}")
-
-        memory = repository / ".ai-factory"
-        memory = memory.resolve(strict=_present(memory))
-        tasks = _task_count(memory)
-        snapshots, owner, head = min(
-            _head_counts(memory / "architects"),
-            key=lambda entry: (-entry[0], entry[1], entry[2]),
-            default=(0, "", ""),
-        )
-        level = max(tasks // _TASK_BOUND, snapshots // _SNAPSHOT_BOUND)
-        previous = read_level(state, _NAMESPACE, memory)
-        notice = None
-        if level > previous:
-            notice = os.fsencode(_notice(repository, tasks, snapshots, owner, head) + "\n")
-        if level != previous:
-            write_level(state, _NAMESPACE, memory, level)
+    notices: list[bytes] = []
+    faulted = False
+    for listed in repositories:
+        try:
+            notice = _due_notice(Path(listed), identity)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"Cannot check retrospective of {listed}: {error}", file=stderr)
+            faulted = True
+            continue
         if notice is not None:
-            write_stdout(notice)
+            notices.append(notice)
+
+    if not notices:
+        return 1 if faulted else 0
+    try:
+        write_stdout(b"\n".join(notices))
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"Cannot check retrospective: {error}", file=stderr)
+        print(f"Cannot write retrospective notice: {error}", file=stderr)
         return 1
     return 0

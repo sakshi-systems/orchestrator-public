@@ -1,20 +1,8 @@
-# One step of the cycle, thought through by the team before it is written
+# One step of planning: drafted by the builder with his hand, then read by his team, mended and committed
 arguments: [step, roadmap, target]
 steps:
-  - role: builder
-    template: brief.md
-    name: brief
-  - role: razor
-    template: reading.md
-    name: razor
-  - role: architect
-    template: reading.md
-    name: architect
-  - role: builder
-    template: reconcile.md
-    name: decision
-    outcomes: [PLAN_REVIEW_PASS, done]
-    on:
-      done:                             # the decision holds something to write
-        - role: builder
-          template: write.md
+  - role: builder                       # drafts it with his hand, where it will stand
+    template: draft.md
+    name: draft
+  - role: builder                       # has the team read the draft, mends it by their readings, and commits
+    template: write.md
