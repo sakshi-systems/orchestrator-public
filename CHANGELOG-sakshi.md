@@ -2,6 +2,24 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.8.2 — 2026-12-30
+
+You can now change `hooks` and `hand` in `sakshi.json` while Sakshi runs: he goes by the new values with no restart, so adding a script or choosing another model for the hands no longer cuts the turns of your heads.
+
+**How far this was tried.** Live on macOS with heads on Claude, in one process with no restart: a script added while a head stood ran at the end of its next turn; a broken file left the old list running and was told in the log once, and a second mistake was told anew; `sakshi hold` was refused with the reason and left everything as it was; once the file was mended, the new script ran and the same `hold` gave the hand. No bot was named, so the alert itself was not sent. Not tried live: a head on Codex or Hermes, a script at a start or at your message, and Linux.
+
+**What to do on upgrade**
+
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, then call `sakshi setup`, and `sakshi setup --restart` in a terminal. This update needs that restart as any other does, since a living Sakshi runs the old code until then. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs, and call `sakshi setup` and the restart once, after all their changes to `sakshi.json`.
+
+**What changed**
+
+- **A change of `hooks` acts from the next moment on:** the next start of a session, message of yours or end of a turn. A script you add, change or take out needs nothing more than the saved file.
+- **A change of `hand` acts at the next `sakshi hold` of a head that has no hand.** A hand that already runs keeps what it was opened with. To change that one, call `sakshi hold <the head's folder>/editor` with the new `--model` or `--effort`.
+- **Every other key still needs `sakshi setup --restart`,** the Telegram bot's and `tickets` among them.
+- **A mistake in the file stops nothing that runs.** He goes on by the last list of `hooks` that was right, writes what is wrong into his log, and tells you by the Telegram bot if you had named one when he started, with `stop` among its alerts. He tells you of one mistake once. The whole file is checked, so a mistake under any key counts.
+- **While the file has a mistake, `sakshi hold` is refused for a head that has no hand,** also if you use no hands. It answers `settings-unusable` and prints what is wrong, and the head stays as it was. Mend the file and call it again.
+
 ## sakshi-v0.8.1 — 2026-12-28
 
 The script `retrospective` now waits longer before it counts a head's snapshots as a reason for a retrospective: 30 of them, where it was 15. A head that talks a lot gathers snapshots far faster than its team finishes tasks, so the word came when little work was done.

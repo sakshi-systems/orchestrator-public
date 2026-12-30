@@ -1,5 +1,6 @@
 """Sakshi's settings: one validated file, never converted, refused by
-key with the file named.
+key with the file named, and the exception that says the file cannot be used
+in a process that goes on living.
 
 Standard library only, beside ``reviews``, whose repository and slug
 forms these settings share, and the foundation's ``locator``, for the
@@ -51,6 +52,11 @@ _TEAM_KEYS = ("memory", "deadline_seconds", "roles", "musafir")
 _TEAM_REQUIRED = ("memory", "deadline_seconds")
 _ROLE_KEYS = ("seed", "user", "model", "effort", "head")
 _ROLE_OPTIONAL = ("source",)
+
+
+class SettingsUnusable(Exception):
+    """The settings file cannot be used now, in a process that goes on
+    living."""
 
 
 @dataclass(frozen=True)

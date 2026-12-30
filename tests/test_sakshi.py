@@ -878,11 +878,14 @@ async def _heads_door(directory: Path, handler: _RecordingHeads):
         await asyncio.wait_for(task, TIMEOUT)
 
 
-def _asked(answer: HeadsAnswer, *args: str,
+def _asked(answer: HeadsAnswer, *args: str, settings: str | None = None,
            ) -> tuple[subprocess.CompletedProcess, list[HeadsRequest]]:
     """Run one command against a heads' door that gives ``answer``, and give
-    the command's end with the requests that reached the door."""
+    the command's end with the requests that reached the door.  ``settings`` is
+    the text of the state directory's settings file, where there is one."""
     state = _short("state")
+    if settings is not None:
+        (state / "sakshi.json").write_text(settings, encoding="utf-8")
     handler = _RecordingHeads(answer)
 
     async def scenario() -> subprocess.CompletedProcess:
@@ -1054,7 +1057,8 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
             if runtime.start_scripts is not None} == {"hermes"}
     assert sakshi_module._HELD_RUNTIMES["hermes"](state).start_scripts is None
     assert runners == [state]
-    assert hands == [HandSettings("codex", "a-model", "a-effort")]
+    [hand] = hands
+    assert hand() == HandSettings("codex", "a-model", "a-effort")
     assert calls == [
         (HookEvent.SESSION_START, hermes.folder, hermes.session, {"source": "startup"})]
     [session] = [session for session in opener.sessions
@@ -1089,6 +1093,28 @@ def test_a_command_tells_the_door_s_answer(
     ended, _requests = _asked(answer, command, HEAD_FOLDER)
 
     assert (ended.returncode, ended.stdout, ended.stderr) == (code, out, err)
+
+
+def test_a_hold_refused_for_the_settings_prints_the_file_s_fault() -> None:
+    ended, _requests = _asked(
+        HeadsAnswer(HeadsRefusal.SETTINGS_UNUSABLE, None), "hold",
+        HEAD_FOLDER, settings='{"unknown": 1}')
+
+    assert (ended.returncode, ended.stdout) == (1, b"")
+    value, *fault = ended.stderr.decode().splitlines()
+    assert value == "settings-unusable"
+    [fault_line] = fault
+    for part in ("sakshi.json", "'unknown'", "unknown key"):
+        assert part in fault_line
+
+
+def test_a_settings_file_mended_meanwhile_adds_nothing() -> None:
+    ended, _requests = _asked(
+        HeadsAnswer(HeadsRefusal.SETTINGS_UNUSABLE, None), "hold",
+        HEAD_FOLDER, settings="{}")
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (
+        1, b"", b"settings-unusable\n")
 
 
 def test_a_heads_door_that_fails_stops_sakshi_and_runs_the_stop(
@@ -1300,6 +1326,59 @@ def test_an_open_window_is_closed_after_the_heads_have_stopped(
             session.close_gate.set()
             assert await _window_end(reader) == b""
         await asyncio.wait_for(staying, TIMEOUT)
+
+    asyncio.run(scenario())
+
+
+def test_a_list_changed_while_sakshi_stays_is_the_one_the_next_moment_runs(
+        monkeypatch) -> None:
+    state = _short("state")
+    repository = _short("repo")
+    folder = str(repository / ".ai-factory/architects/someone/01")
+    entry = replace(ENTRY, folder=folder, runtime="claude")
+    (state / "heads.json").write_text(
+        json.dumps({"heads": [asdict(entry)]}), encoding="utf-8")
+
+    def list_hook(command: str) -> None:
+        (state / "sakshi.json").write_text(json.dumps({"hooks": [
+            {"event": "UserPromptSubmit", "command": command},
+        ]}), encoding="utf-8")
+
+    list_hook("first")
+    opener = FakeOpener(FakeClock(), heads_by_session={entry.session: folder})
+    monkeypatch.setattr(sakshi_module, "AcpOpener", lambda bounds: opener)
+    monkeypatch.setattr(sakshi_module, "PAGE_BOUNDS",
+                        PAGE_BOUNDS._replace(load_wait=0.0))
+    commands = []
+
+    async def call(argv, *, cwd, environment, bound, stdin):
+        commands.append(argv[-1])
+        return OutsideResult(0, b"", b"")
+
+    monkeypatch.setattr(sakshi_module, "call_outside", call)
+
+    async def scenario() -> None:
+        staying = asyncio.create_task(_stay(state))
+        try:
+            async with _window(state) as (reader, writer):
+                loaded = await _window_answer(
+                    reader, writer, 1, "session/load", {"sessionId": folder})
+                assert loaded["result"] == {}
+                for number, command in ((2, "first"), (3, "second")):
+                    list_hook(command)
+                    await _window_answer(
+                        reader, writer, number, "session/prompt",
+                        {"sessionId": folder,
+                         "prompt": [{"type": "text", "text": "hello"}]})
+                    await until(lambda: command in commands)
+            assert commands == ["first", "second"]
+            os.kill(os.getpid(), signal.SIGTERM)
+            await soon(staying)
+        finally:
+            if not staying.done():
+                staying.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await staying
 
     asyncio.run(scenario())
 

@@ -19,14 +19,17 @@ _BOUND = 10.0
 
 
 class HookRunner:
-    """Run scripts in settings order and count each entry's failures across heads."""
+    """Run scripts in the order of the list asked for at each run, and count
+    failures by the entry, its event and its command, across heads and over
+    readings of the list."""
 
-    def __init__(self, *, entries: Sequence[HookEntry],
+    def __init__(self, *, entries: Callable[[], Awaitable[Sequence[HookEntry]]],
                  call: Callable[..., Awaitable[OutsideResult]],
                  parent_environment: Mapping[str, str], state_dir: Path,
                  report_failure: Callable[[str], None],
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self._entries = tuple((entry, FailureCount()) for entry in entries)
+        self._entries = entries
+        self._counts: dict[HookEntry, FailureCount] = {}
         self._call = call
         self._environment = {
             name: value for name, value in parent_environment.items()
@@ -38,7 +41,11 @@ class HookRunner:
 
     async def run(self, event: HookEvent, folder: str, session_id: str,
                   **fields: str | int) -> str | None:
-        entries = [(entry, failures) for entry, failures in self._entries
+        listed = await self._entries()
+        # Remade from the whole list: an entry of another event keeps its count.
+        self._counts = {entry: self._counts.get(entry) or FailureCount()
+                        for entry in listed}
+        entries = [(entry, self._counts[entry]) for entry in listed
                    if entry.event == event]
         if not entries:
             return None

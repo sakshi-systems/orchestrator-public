@@ -66,6 +66,9 @@ class HeadsRefusal(StrEnum):
     ANOTHER_RUNTIME_NEEDS_A_SESSION = "another-runtime-needs-a-session"
     #: The session is another head's.
     SESSION_ALREADY_LISTED = "session-already-listed"
+    #: A ``hold`` of a head with no hand on the list met a settings file that
+    #: cannot be used.
+    SETTINGS_UNUSABLE = "settings-unusable"
     #: The team's record is faulty or cannot be written.
     TEAM_RECORD_FAILED = "team-record-failed"
     LOAD_REFUSED = HoldReason.LOAD_REFUSED.value

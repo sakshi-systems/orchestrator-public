@@ -8,13 +8,14 @@ folder never has a second gate.  Each is made with its context cycle, which
 listens to what the head says and how full its context is.  A release of a head
 takes its hand with it, the listed one and one still opening.
 
-Where the settings name what a hand runs on, a ``hold`` of a head, not of a
-hand's own folder, that finds no hand of it listed opens the hand first and
-then loads the head.  The hand opens in a task of its own, outside the head's
-queue, and the ``hold`` admits the head's load once the hand stands.  Holds of
-one head that meet share one opening; the one that put the hand tells the head
-of it.  A hand that fails to open fails the ``hold``, and no load of the head
-follows.
+What a hand runs on is read at a ``hold``, only where that is of a head, not of
+a hand's own folder, with no hand of it listed.  A settings file that cannot be
+used refuses that ``hold`` before a role is written.  Where the settings name
+what a hand runs on, such a ``hold`` opens the hand first and then loads the
+head.  The hand opens in a task of its own, outside the head's queue, and the
+``hold`` admits the head's load once the hand stands.  Holds of one head that
+meet share one opening; the one that put the hand tells the head of it.  A hand
+that fails to open fails the ``hold``, and no load of the head follows.
 
 A request is refused or admitted with no await between the two, so what one
 admission takes the next one sees: a session a ``hold`` was given is its
@@ -76,7 +77,7 @@ from .held_head import (
 )
 from .held_list import HeldList
 from .held_runtime import HeldRuntimeProtocol
-from .sakshi_settings import HandSettings
+from .sakshi_settings import HandSettings, SettingsUnusable
 from .session_record import RecordReader
 from .team_record import (
     TeamRecordFault,
@@ -185,7 +186,8 @@ class HeldHeads:
                  parent_environment: Mapping[str, str],
                  stop_scripts: StopScriptsProtocol | None = None,
                  prompt_scripts: PromptScriptsProtocol | None = None,
-                 hand: HandSettings | None = None) -> None:
+                 hand: Callable[[], HandSettings | None] | None = None,
+                 ) -> None:
         self._opener = opener
         self._runtimes = runtimes
         self._entries = entries
@@ -199,7 +201,8 @@ class HeldHeads:
         self._parent_environment = parent_environment
         self._stop_scripts = stop_scripts
         self._prompt_scripts = prompt_scripts
-        # What a hand runs on; with none, a ``hold`` gives no hand.
+        # Gives what a hand runs on at the call; with none, a ``hold`` gives no
+        # hand.
         self._hand = hand
         self._heads: dict[str, HeldHead] = {}
         self._first_loads: list[asyncio.Task] = []
@@ -249,6 +252,10 @@ class HeldHeads:
         """Lay what the request gives over the head's entry, or over none, and
         answer once the session is open and the entry written.
 
+        What a hand runs on is read at this call, only where no hand of the
+        head is listed and the folder is not a hand's own.  A settings file
+        that cannot be used then refuses the request before a role is written.
+
         A head with no hand is given one first, where the settings name what
         it runs on and the folder is not a hand's own: the hand's load is begun
         and waited for until its session stands, not for its name or its start,
@@ -278,6 +285,14 @@ class HeldHeads:
             return HeadsAnswer(refusal, None)
         # No await from the refusal to the load's task: the session's start
         # hook reads the record while that load begins the session.
+        hand_settings: HandSettings | None = None
+        if (self._hand is not None
+                and not identity_of_folder(request.folder).hand
+                and self._entries.listed_hand(request.folder) is None):
+            try:
+                hand_settings = self._hand()
+            except SettingsUnusable:
+                return HeadsAnswer(HeadsRefusal.SETTINGS_UNUSABLE, None)
         differ = False
         if request.roles is not None:
             try:
@@ -291,7 +306,7 @@ class HeldHeads:
         record = _Hold(request.folder, request.session, opened)
         # The load lays it over the entry it finds when it runs.
         wish = _wish_of(request)
-        self._begin(self._hold(record, head, wish,
+        self._begin(self._hold(record, head, wish, hand_settings,
                                request.roles is not None, differ), record)
         try:
             session = await asyncio.shield(opened)
@@ -483,6 +498,7 @@ class HeldHeads:
         task.add_done_callback(self._holds.pop)
 
     async def _hold(self, record: _Hold, head: HeldHead, wish: HeldWish,
+                    hand_settings: HandSettings | None,
                     roles_given: bool, differ: bool) -> None:
         """Give the head of one ``hold`` its hand where it is to have one, then
         run its load, telling it its sentence where roles were given or this
@@ -491,11 +507,11 @@ class HeldHeads:
         put = False
         # Decided with no await before it: a gate that is closed goes straight
         # to the head's load, which refuses, and no hand is opened.
-        if (self._hand is not None and not record.released and head.admits
+        if (hand_settings is not None and not record.released and head.admits
                 and not identity_of_folder(folder).hand
                 and self._entries.listed_hand(folder) is None):
             try:
-                put = await self._give_hand(folder)
+                put = await self._give_hand(folder, hand_settings)
             except Exception as error:
                 # The hand's head has told its own failure.
                 opened.set_exception(
@@ -512,7 +528,8 @@ class HeldHeads:
         await head.load(wish, opened, say=say,
                         say_standing=differ or tells_hand)
 
-    async def _give_hand(self, folder: str) -> bool:
+    async def _give_hand(self, folder: str,
+                         setting: HandSettings) -> bool:
         """Have the hand of a head's folder stand, waiting for its session
         alone, and say whether this call is the one that put it.  An opening
         another ``hold`` of the head began is joined.  Raises what the hand's
@@ -524,7 +541,6 @@ class HeldHeads:
                 await asyncio.shield(record.opened)
                 return False
         opened = _opening()
-        setting = self._hand
         wish = HeldWish(setting.runtime, setting.model, setting.effort, None,
                         False, only_unlisted=True)
         self._begin(self.head(hand).load(wish, opened),

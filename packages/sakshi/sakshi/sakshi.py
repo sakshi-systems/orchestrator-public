@@ -41,6 +41,7 @@ from .alerts import (
     report_head_not_held,
     report_review_failure,
     report_script_failure,
+    report_settings_not_read,
     report_start_refused,
     report_ticket_not_started,
     report_ticket_stopped,
@@ -58,9 +59,15 @@ from .git_credential import GitCredentialError, answer_to
 from .held_heads import HeldHeads
 from .held_list import LIST_NAME, HeldList
 from .held_runtime import HeldRuntimeProtocol
-from .heads_door import HeadsDoorUnavailable, ask_heads, serve_heads
+from .heads_door import (
+    HeadsDoorUnavailable,
+    HeadsRefusal,
+    ask_heads,
+    serve_heads,
+)
 from .hermes_runtime import HermesRuntime
 from .hook_runner import HookRunner
+from .live_settings import LiveSettings
 from .login_service import LoginService
 from .machine_setup import Machine, run_command, set_up, start_anew, take_away
 from .moments import read_process, read_session_start, session_start_line, session_start_text
@@ -72,6 +79,7 @@ from .review_workspace import ReviewWorkspaces
 from .sakshi_settings import (
     SETTINGS_NAME,
     GitHubAppSettings,
+    HookEntry,
     HookEvent,
     load_sakshi_settings,
 )
@@ -278,8 +286,12 @@ async def _stay(directory: Path) -> bool:
             runtime=runtime, intake=intake,
             workspaces=ReviewWorkspaces(settings.workspace_root),
             report_failure=partial(report_review_failure, settings)))
+    live_settings = LiveSettings(
+        directory / SETTINGS_NAME, _HELD_RUNTIMES.keys(), settings.hooks,
+        partial(report_settings_not_read, settings,
+                directory / SETTINGS_NAME, directory / LOG_NAME))
     hooks = HookRunner(
-        entries=settings.hooks, call=call_outside,
+        entries=live_settings.hooks, call=call_outside,
         parent_environment=os.environ, state_dir=directory,
         report_failure=partial(report_script_failure, settings,
                                directory / LOG_NAME))
@@ -319,7 +331,7 @@ async def _stay(directory: Path) -> bool:
         parent_environment={**os.environ, "SAKSHI_STATE_DIR": str(directory)},
         stop_scripts=stop_scripts,
         prompt_scripts=prompt_scripts,
-        hand=settings.hand)
+        hand=live_settings.hand)
     doors: list[tuple[str, DoorProtocol]] = [
         ("review", serve(directory, intake)),
         ("heads'", serve_heads(directory, held, _HELD_RUNTIMES.keys())),
@@ -530,7 +542,11 @@ def _review(args: argparse.Namespace) -> int:
 
 def _ask_heads(state_dir: str | None, fields: dict[str, object]) -> int:
     """Send one request to the running Sakshi over the heads' socket and
-    wait for its outcome, printing the session of an accepted hold."""
+    wait for its outcome, printing the session of an accepted hold.
+
+    On ``settings-unusable`` the value is followed by what is wrong with the
+    settings file of the state directory, read here; a file mended meanwhile
+    adds nothing."""
     directory = _state_dir(state_dir)
     try:
         answer = ask_heads(directory, fields)
@@ -539,6 +555,13 @@ def _ask_heads(state_dir: str | None, fields: dict[str, object]) -> int:
         return 4
     if answer.refusal is not None:
         print(answer.refusal.value, file=sys.stderr)
+        if answer.refusal is HeadsRefusal.SETTINGS_UNUSABLE:
+            # The wire carries the value alone, so the fault is read here.
+            try:
+                load_sakshi_settings(
+                    directory / SETTINGS_NAME, _HELD_RUNTIMES.keys())
+            except SystemExit as refusal:
+                print(refusal, file=sys.stderr)
         return 1
     if answer.session is not None:
         print(answer.session)
@@ -671,8 +694,12 @@ def _hook(args: argparse.Namespace) -> int:
             return 0
         settings = load_sakshi_settings(
             directory / SETTINGS_NAME, _HELD_RUNTIMES.keys())
+
+        async def loaded_hooks() -> list[HookEntry]:
+            return settings.hooks
+
         runner = HookRunner(
-            entries=settings.hooks, call=call_outside,
+            entries=loaded_hooks, call=call_outside,
             parent_environment=os.environ, state_dir=directory,
             report_failure=lambda _command: None)
         text = asyncio.run(runner.run(

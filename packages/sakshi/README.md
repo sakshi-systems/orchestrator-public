@@ -94,9 +94,9 @@ A head can have a hand: a second session that does the long work while you talk 
 }
 ```
 
-Call `sakshi setup --restart`, since he reads the file at his start. From then on every head you hold gets its hand with it. A head he holds already gets one by a `sakshi hold <its folder>` with nothing more. Where that call is refused, look at `hand` first: his log names the folder whose session did not open. A hand is one more running session, some 300 MB for one on Claude.
+Nothing is to be restarted: from then on every head you hold gets its hand with it. Where the file has a mistake, that `sakshi hold` is refused and says which. A head he holds already gets one by a `sakshi hold <its folder>` with nothing more. Where that call is refused, look at `hand` first: his log names the folder whose session did not open. A hand is one more running session, some 300 MB for one on Claude.
 
-The hand lives in `editor`, in its head's folder, and is a row of its own in the window. `sakshi hold` and `sakshi release` take that folder too: change the model of one hand by it, or take one hand away. A head you release takes its hand with it.
+The hand lives in `editor`, in its head's folder, and is a row of its own in the window. `sakshi hold` and `sakshi release` take that folder too: change the model of one hand by it, or take one hand away. A hand that stands keeps what it was opened with when you change `hand` in the file. A head you release takes its hand with it.
 
 ## The window
 
@@ -203,7 +203,7 @@ Two more want a path of yours. To add them, or a command of your own, write the 
 
 At a start and at the end of a turn, what it prints is said to the head, and nothing printed is silence; at your message nothing is said. The scripts of one moment have ten seconds together. One that ends with a status other than `0`, or is not done in time, says nothing.
 
-Sakshi reads the file at his start, so call `sakshi setup --restart` after a change.
+A change of the list acts from the next moment on, with no restart. Where a mistake makes the file unusable, he goes on by the last list that was right and tells you, by the bot where [you have named one](#when-he-is-not-running) and in his log.
 
 ## Updating
 
@@ -239,7 +239,7 @@ He can tell you by a Telegram bot. His settings file, `~/.local/state/sakshi/sak
 }
 ```
 
-The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, and of a script that failed three times running. He reads the file at his start, so after a change call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
+The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, of a script that failed three times running, and of a settings file a change has made unusable while he runs. `hooks` and `hand` he reads anew each time he needs them. Every other key he reads at his start, so after a change of one call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals of a start he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
 
 ## The way back
 

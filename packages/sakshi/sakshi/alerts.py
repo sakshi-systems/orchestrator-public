@@ -1,8 +1,9 @@
 """What Sakshi reports to the person, each in fixed lines: a failed review, a
 head that is not held, a head that is not compacted, a start that was
 refused, tickets not looked at, a ticket not started, a ticket whose run
-ended with ``FAIL``, the App's token that was not renewed, and a failing
-script (`report_script_failure`)."""
+ended with ``FAIL``, the App's token that was not renewed, a failing script
+(`report_script_failure`) and a settings file that cannot be used
+(`report_settings_not_read`)."""
 
 from __future__ import annotations
 
@@ -47,6 +48,19 @@ def report_script_failure(settings: NotificationSettingsProtocol,
         f"Script failing: {command}",
         "Reason: it failed three times running, and the log says how: "
         f"{log}",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_settings_not_read(settings: NotificationSettingsProtocol,
+                             path: Path, log: Path) -> None:
+    """Compose and send the fixed two lines of a settings file that cannot be
+    used while Sakshi lives, one send, as a stop. The text carries nothing of
+    the refusal's own words."""
+    text = "\n".join([
+        f"Settings not read: {path}",
+        "Reason: the last good list of hooks stays in force, and the log says "
+        f"why: {log}",
     ])
     notify(settings, text, "stop")
 

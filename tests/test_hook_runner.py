@@ -38,9 +38,15 @@ def folder_of(repo, number=1):
     return repo / ".ai-factory" / "architects" / "owner" / str(number)
 
 
-def runner_for(repo, entries, calls, reports):
+def runner_for(repo, entries, calls, reports, *, listed=None):
+    """A runner over ``entries`` as they stand at each run, or over what
+    ``listed`` gives."""
+
+    async def present():
+        return list(entries)
+
     return HookRunner(
-        entries=entries, call=calls,
+        entries=listed or present, call=calls,
         parent_environment={**dict.fromkeys(PARENT_SESSION_NAMES, "parent"),
                             "PATH": "/bin", "SAKSHI_HEAD": "old",
                             "SAKSHI_STATE_DIR": "old"},
@@ -108,9 +114,9 @@ def test_a_hands_script_is_handed_no_roles(tmp_path):
     assert payload["folder"] == str(hand)
 
 
-def test_failure_rows_follow_list_positions_across_heads(tmp_path, capsys):
+def test_each_entry_has_its_own_failure_row_across_heads(tmp_path, capsys):
     reports = []
-    # Equal commands still have independent rows. The second stays successful.
+    # Each entry has a row of its own. The second stays successful.
     first_row = [FAILED, OSError("could not start"), TimeoutError("bound"),
                  FAILED, OK, FAILED, FAILED, FAILED]
     responses = []
@@ -120,7 +126,9 @@ def test_failure_rows_follow_list_positions_across_heads(tmp_path, capsys):
         else:
             responses.extend(((0, result), (0, OK)))
     calls = Calls(*responses)
-    runner = runner_for(tmp_path, [HookEntry(STOP, "repeat")] * 2, calls, reports)
+    runner = runner_for(
+        tmp_path, [HookEntry(STOP, "repeat"), HookEntry(STOP, "other")],
+        calls, reports)
 
     async def run():
         for index in range(len(first_row)):
@@ -155,6 +163,77 @@ def test_cancellation_leaves_the_failure_row_intact(tmp_path):
 
     asyncio.run(run())
     assert reports == ["one"]
+
+
+def test_a_changed_list_acts_at_the_next_run(tmp_path):
+    calls = Calls((0, OK), (0, OK), (0, OK))
+    entries = [HookEntry(STOP, "one")]
+    runner = runner_for(tmp_path, entries, calls, [])
+    folder = str(folder_of(tmp_path))
+    prompt = HookEvent.USER_PROMPT_SUBMIT
+
+    async def run():
+        await runner.run(prompt, folder, "id")
+        await runner.run(STOP, folder, "id")
+        entries[:] = [HookEntry(STOP, "two"), HookEntry(prompt, "words")]
+        await runner.run(STOP, folder, "id")
+        await runner.run(prompt, folder, "id")
+
+    asyncio.run(run())
+    assert [argv[-1] for argv, _ in calls.calls] == ["one", "two", "words"]
+
+
+def test_a_kept_entry_keeps_its_count_over_a_reading(tmp_path):
+    calls = Calls((0, FAILED), (0, FAILED), (0, OK), (0, FAILED))
+    reports = []
+    entries = [HookEntry(STOP, "one")]
+    runner = runner_for(tmp_path, entries, calls, reports)
+    folder = str(folder_of(tmp_path))
+
+    async def run():
+        await runner.run(STOP, folder, "id")
+        await runner.run(STOP, folder, "id")
+        entries.insert(0, HookEntry(STOP, "added"))
+        assert reports == []
+        await runner.run(STOP, folder, "id")
+
+    asyncio.run(run())
+    assert reports == ["one"]
+
+
+def test_a_dropped_entry_starts_its_count_anew(tmp_path):
+    calls = Calls((0, FAILED), (0, FAILED), (0, FAILED))
+    reports = []
+    entry = HookEntry(STOP, "one")
+    entries = [entry]
+    runner = runner_for(tmp_path, entries, calls, reports)
+    folder = str(folder_of(tmp_path))
+
+    async def run():
+        await runner.run(STOP, folder, "id")
+        await runner.run(STOP, folder, "id")
+        entries.clear()
+        await runner.run(STOP, folder, "id")
+        entries.append(entry)
+        await runner.run(STOP, folder, "id")
+
+    asyncio.run(run())
+    assert len(calls.calls) == 3
+    assert reports == []
+
+
+def test_the_list_is_asked_for_before_the_scripts_time_begins(tmp_path):
+    calls = Calls((2, OK), (0, OK))
+
+    async def listed():
+        calls.now += 4
+        return [HookEntry(STOP, "first"), HookEntry(STOP, "second")]
+
+    runner = runner_for(tmp_path, [], calls, [], listed=listed)
+
+    asyncio.run(runner.run(STOP, str(folder_of(tmp_path)), "id"))
+
+    assert [options["bound"] for _, options in calls.calls] == [10, 8]
 
 
 def test_script_failure_alert_has_fixed_lines(tmp_path, monkeypatch):

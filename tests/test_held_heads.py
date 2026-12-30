@@ -22,13 +22,17 @@ refused for a text that is no head's folder, for which no head is made.
 Where the settings name what a hand runs on, a ``hold`` of a head with no
 listed hand opens the hand first and then loads the head, which is told of it.
 The order holds through a failure of either, a release, a stop, a cancelled
-command and ``hold``s that meet."""
+command and ``hold``s that meet.  What a hand runs on is what the settings say
+at that ``hold``; a settings file that cannot be used refuses it with no role
+written and nothing opened, and a ``hold`` that is to give no hand reads
+nothing."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -56,7 +60,7 @@ from sakshi.held_head import (
 )
 from sakshi.held_heads import HeldHeads
 from sakshi.held_list import HeldEntry, HeldList
-from sakshi.sakshi_settings import HandSettings
+from sakshi.sakshi_settings import HandSettings, SettingsUnusable
 from sakshi.team_record import (
     RECORD_NAME,
     TeamRecordFault,
@@ -99,7 +103,14 @@ THIRD = HeldEntry(THIRD_FOLDER, "claude", "session-3", "sonnet", "medium",
 def heads_of(stand: Stand, *,
              stop_scripts: StopScriptsProtocol | None = None,
              prompt_scripts: PromptScriptsProtocol | None = None,
-             hand: HandSettings | None = None) -> HeldHeads:
+             hand: (HandSettings | Callable[[], HandSettings | None]
+                    | None) = None) -> HeldHeads:
+    if isinstance(hand, HandSettings):
+        setting = hand
+
+        def hand() -> HandSettings:
+            return setting
+
     return HeldHeads(
         opener=stand.opener, runtimes=RUNTIMES, entries=stand.entries,
         bounds=PAGE_BOUNDS,
@@ -1707,6 +1718,95 @@ def test_a_hands_own_folder_is_given_no_hand(tmp_path: Path):
         [session] = stand.opener.sessions
         assert session.closed
         assert stand.entries.entries() == ()
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+def test_a_hand_is_given_on_what_is_said_at_its_hold(tmp_path: Path):
+    async def main():
+        first = folder_in(tmp_path)
+        second = folder_in(tmp_path, "02")
+        stand = Stand(tmp_path)
+        said = [HAND]
+        calls: list[HandSettings] = []
+
+        def hand() -> HandSettings:
+            calls.append(said[0])
+            return said[0]
+
+        heads = heads_of(stand, hand=hand)
+
+        await soon(heads.hold(
+            hold_of(first, "opus", "high", runtime="claude")))
+        said[0] = HandSettings("claude", "opus", "medium")
+        await soon(heads.hold(
+            hold_of(second, "opus", "high", runtime="claude")))
+
+        assert calls == [HAND, said[0]]
+        assert [(opening.model, opening.effort)
+                for opening in stand.opener.openings
+                if opening.environment["SAKSHI_HEAD"].endswith("/editor")] == [
+            ("sonnet", "low"), ("opus", "medium")]
+        await soon(heads.stop())
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("faulty_record", [False, True],
+                         ids=["no-record", "faulty-record"])
+def test_an_unusable_settings_file_refuses_a_hold(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        faulty_record: bool):
+    async def main():
+        folder = folder_in(tmp_path)
+        record = Path(folder).parent / RECORD_NAME
+        if faulty_record:
+            record.parent.mkdir(parents=True)
+            record.write_text("{", encoding="utf-8")
+        stand = Stand(tmp_path)
+
+        def hand() -> HandSettings:
+            raise SettingsUnusable("the file cannot be used")
+
+        heads = heads_of(stand, hand=hand)
+
+        assert await soon(heads.hold(hold_of(
+            folder, "opus", "high", roles=ROLES,
+            runtime="claude"))) == refused(HeadsRefusal.SETTINGS_UNUSABLE)
+        await settle()
+
+        assert stand.opener.openings == []
+        assert stand.entries.writes == 0
+        if faulty_record:
+            assert record.read_text(encoding="utf-8") == "{"
+        else:
+            assert not record.exists()
+        await soon(heads.stop())
+
+    asyncio.run(main())
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_hold_that_is_to_give_no_hand_reads_no_setting(tmp_path: Path):
+    async def main():
+        folder = folder_in(tmp_path)
+        stand, hand_folder = listed_with_hand(tmp_path, folder)
+        calls: list[None] = []
+
+        def hand() -> HandSettings:
+            calls.append(None)
+            raise SettingsUnusable("the file cannot be used")
+
+        heads = heads_of(stand, hand=hand)
+        await both_loaded(stand, heads, folder, hand_folder)
+
+        assert await soon(heads.hold(hold_of(hand_folder))) == accepted(
+            "session-hand")
+        assert await soon(heads.hold(hold_of(folder))) == accepted(
+            "session-1")
+
+        assert calls == []
         await soon(heads.stop())
 
     asyncio.run(main())
