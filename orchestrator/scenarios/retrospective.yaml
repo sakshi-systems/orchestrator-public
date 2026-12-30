@@ -5,8 +5,9 @@ steps:
     name: closed
   - role: builder                       # reads, alone, and then has his team read, each alone
     template: retro-reading.md
+    name: readings
   - command: measure                    # after the readings, so that no number sways them
-  - role: builder
+  - role: builder                       # brings the readings together, with his hand, into one text
     template: retro-text.md
   - scenario: prune                     # what was read is removed
   - alert: done

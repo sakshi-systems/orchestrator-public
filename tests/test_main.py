@@ -2968,7 +2968,7 @@ def test_the_shipped_retrospective_calls_the_builder_to_read_measures_after_it_a
 ):
     env = completion_env
     ran = []
-    # Without a printed value every template would be filled with an empty text.
+    # Without a printed value the text's template would be filled with an empty text.
     retro = "/sentinel/retrospectives/alice/0042"
     outcomes = {"commit": "committed", "start-retrospective": "started",
                 "measure": "measured", "prune": "pruned"}
@@ -2995,11 +2995,9 @@ def test_the_shipped_retrospective_calls_the_builder_to_read_measures_after_it_a
     checked = [call for call in backend.calls if call.exchange in ("2-builder", "4-builder")]
     assert len(checked) == 2
     for call in checked:
-        assert retro in call.prompt, call.exchange
         assert closed in call.prompt, call.exchange
-    # Only the reading's letter holds this sentence, so the two letters have not changed places.
     prompts = {call.exchange: call.prompt for call in checked}
-    assert "Use the skill `retrospective`." in prompts["2-builder"]
+    assert retro in prompts["4-builder"]
 
 
 def test_the_shipped_prune_asks_the_builder_and_prunes(completion_env, monkeypatch):

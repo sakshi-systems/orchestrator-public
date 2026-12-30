@@ -13,6 +13,26 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v3.1.0 — 2026-12-30
+
+A retrospective now leaves one text and its numbers. Until now it also left a file for each head that read and one more for what the heads had learned, and nothing took them away again.
+
+**How far this was tried.** On one Mac, with four live Claude heads on a toy project, a retrospective was stopped after the readings and started again. No head was asked twice, the text was made from the readings, and after the prune the three files stood there and nothing else. Not tried: a team with a hand, a head on Codex, and a project with letters of its own. No test suite was run.
+
+**What to do on upgrade**
+
+- **machine** — Before you install, let every unfinished `retrospective` end. One that stands between the readings and the text is otherwise not stopped by the update: it goes on, and its text is written without the readings. If you do not want to finish it first, start it once with `--from-start` after the update.
+- **machine** — Install the new tag, when no run is going. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs.
+
+**What changed**
+
+- **The outcome is these files:** the text, `NNNN-code.json` and, where there was prose to measure, `NNNN-prose.json`, in `.ai-factory/retrospectives/<user-slug>/`.
+- **A head's reading is a letter to the builder,** a file outside every repository. It serves to make the text and never enters the project's memory or its git history. The builder brings the readings together with his hand, if he has one.
+- **The text tells of the team too:** how the project has changed over the stretch, and how the team that thinks it up and builds it has.
+- **There is no `NNNN-heads-memory.md` any more.** What a head takes along goes into its own buffer, and its snapshots are its memory.
+- **If you have a `retro-reading.md` or a `retro-text.md` of your own** in `.ai-factory/scenarios/templates/`, it still runs in place of ours. Compare both with ours: your `retro-reading.md` goes on leaving the readings in the memory, and your `retro-text.md` looks for them there, where ours no longer puts them.
+- **What earlier retrospectives left stays where it is.** You can remove the files `NNNN-reading-<name>.md` and `NNNN-heads-memory.md` by hand; nothing of ours reads them.
+
 ## v3.0.0 — 2026-12-30
 
 Who reads with your builder is now your project's setting, in planning and in a retrospective. `atom`, `decompose`, `ticket` and `retrospective` name the builder alone, so a project with no razor or no architect can run them, and so can a head that works a project by itself. Until now four heads were written into our files, and a project that lacked one was refused.

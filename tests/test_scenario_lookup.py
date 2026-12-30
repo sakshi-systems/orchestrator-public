@@ -203,8 +203,8 @@ def test_the_shipped_test_hands_the_implementer_the_test_run_as_its_verdict():
 
 def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
     required = {
-        "retro-reading.md": ("{project}", "{closed}", "{retro}", "{team}", "`retrospective`"),
-        "retro-text.md": ("{closed}", "{retro}", "{team}"),
+        "retro-reading.md": ("{project}", "{closed}", "{team}", "`retrospective`"),
+        "retro-text.md": ("{readings}", "{closed}", "{retro}", "{team}"),
         "prune.md": ("{project}", "`roadmap-prune`"),
     }
     path = SCENARIOS_DIR / "retrospective.yaml"
