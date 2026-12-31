@@ -12,7 +12,7 @@ Use the skill `retrospective`. Read alone, by the question of your own role, or 
 
 Then mend your buffer: what you take along goes in, and what has found a home goes out.
 
-Your reading is a letter to the builder, always a file, a short one too, and outside every repository. Write it last, after the buffer is mended and before you open anybody else's reading.
+Your reading is a letter to the builder, always a file, a short one too, and outside every repository. Say there what you take along. Write it last, after the buffer is mended and before you open anybody else's reading.
 
 Remove no file and commit nothing: the run does both later.
 

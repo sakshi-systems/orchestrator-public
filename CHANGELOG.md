@@ -13,6 +13,26 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v3.2.0 — 2026-12-31
+
+The text of a retrospective now holds every head's view, and each head says whether its own is whole before anything is removed. In v3.1.0 the builder was asked only to bring the readings together, and what came of it could be a short summary, with the readings themselves kept nowhere.
+
+**How far this was tried.** On one Mac, with four live Claude heads on a toy project, from four real readings of a larger one, 6355 words together. The text came to 6088, with every head's part in it and what several had said told once. The look found one count and one proposal told otherwise than their head had meant, and one verdict and one lesson cut too far; all were mended before the prune. Not tried: a team with a hand, a head on Codex, and a run stopped at the look. No test suite was run.
+
+**What to do on upgrade**
+
+- **machine** — Before you install, let every unfinished `retrospective` end. If one was stopped after its text was written and you have updated already, it halts and names its record. Then run `orchestrator run prune PROJECT`, which does what was left, and start the next retrospective of that project once with `--from-start`. Do not use `--from-start` in place of that `prune`: it would make a second retrospective beside the text that stands.
+- **machine** — Install the new tag, when no run is going. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs.
+
+**What changed**
+
+- **The builder joins the readings and says each thing once.** What more than one head says stands first and whole, with whose it is, every reason, number and example any of them gave, and where they differ. Then each head's own part holds what that head alone says, in its own words and not shortened. It is still no summary: the text is shorter than the readings together only by what they repeat, and much longer than one of v3.1.0. The builder is asked to cut repetition boldly, because each head looks at the text after him.
+- **Each head looks at the text once, before the prune.** It gets the whole text with its own reading beside it, and is asked whether anything important is missing or told otherwise than it meant. The builder puts in what it names. This is one more call of the builder, by the new template `retro-look.md`. A head that works alone lays its own reading beside the text.
+- **A head's reading says again what it takes along,** and that stands in the text as part of its view. There is still no file for the heads' memory.
+- **A run that was stopped while the text was being written** may go on with the old request, and its text may still be a summary. The look comes after it and can catch what is missing.
+- **If you have a `retrospective.yaml` of your own** in `.ai-factory/scenarios/`, it goes on without the look. A `retro-text.md` or a `retro-reading.md` of your own in `.ai-factory/scenarios/templates/` goes on asking what it asked. Compare them with ours.
+- **A text made by v3.1.0 may be such a summary.** Its readings lay outside the repository, often in a temporary folder, which a restart of the machine may empty. If they are still there, have your builder join them into the text by hand, and have each head look at the result. The readings of retrospectives before v3.1.0 are in the git history of the project's memory.
+
 ## v3.1.0 — 2026-12-30
 
 A retrospective now leaves one text and its numbers. Until now it also left a file for each head that read and one more for what the heads had learned, and nothing took them away again.

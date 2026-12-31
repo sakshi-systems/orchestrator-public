@@ -205,6 +205,7 @@ def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
     required = {
         "retro-reading.md": ("{project}", "{closed}", "{team}", "`retrospective`"),
         "retro-text.md": ("{readings}", "{closed}", "{retro}", "{team}"),
+        "retro-look.md": ("{text}", "{readings}", "{team}"),
         "prune.md": ("{project}", "`roadmap-prune`"),
     }
     path = SCENARIOS_DIR / "retrospective.yaml"
@@ -227,6 +228,7 @@ def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
     assert visited == {
         ("retrospective", "retro-reading.md"),
         ("retrospective", "retro-text.md"),
+        ("retrospective", "retro-look.md"),
         ("prune", "prune.md"),
     }
 

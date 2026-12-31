@@ -2986,8 +2986,9 @@ def test_the_shipped_retrospective_calls_the_builder_to_read_measures_after_it_a
         "2-builder",
         "3-measure",
         "4-builder",
-        "5-prune/0-builder",
-        "5-prune/1-prune",
+        "5-builder",
+        "6-prune/0-builder",
+        "6-prune/1-prune",
     ]
     _assert_completion(env, "SUCCESS")
 
