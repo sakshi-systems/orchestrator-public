@@ -42,9 +42,10 @@ def _project(tmp_path, rounds, title="Beta"):
     record."""
     project = tmp_path / "project"
     factory = project / ".ai-factory"
-    (factory / "plans").mkdir(parents=True)
-    (factory / "ROADMAP.md").write_text(f"- [ ] **1.2 — {title}** — open\n", encoding="utf-8")
-    [task] = parse_roadmap(factory / "ROADMAP.md").tasks
+    (factory / "plans" / "dana").mkdir(parents=True)
+    (factory / "roadmaps").mkdir()
+    (factory / "roadmaps" / "dana.md").write_text(f"- [ ] **1.2 — {title}** — open\n", encoding="utf-8")
+    [task] = parse_roadmap(factory / "roadmaps" / "dana.md").tasks
     stem = f"01-{task.slug}"
     held = {
         "bases": BASES,
@@ -53,18 +54,18 @@ def _project(tmp_path, rounds, title="Beta"):
         "escalation": "code-reviewer: Which door? (review.md)",
         "rounds": rounds,
     }
-    (factory / "plans" / f"{stem}.json").write_text(json.dumps(held), encoding="utf-8")
-    return project, stem, RunRecord(project, "implement", ("ROADMAP",))
+    (factory / "plans" / "dana" / f"{stem}.json").write_text(json.dumps(held), encoding="utf-8")
+    return project, stem, RunRecord(project, "implement", ("dana",))
 
 
 def _trim(project, record, target, task_place=TASK_PLACE):
-    [task] = parse_roadmap(project / ".ai-factory" / "ROADMAP.md").tasks
-    group = locate_task(project, "ROADMAP.md", task)
-    trim_rounds(project, "ROADMAP.md", group, target=target, record=record, task_place=task_place)
+    [task] = parse_roadmap(project / ".ai-factory" / "roadmaps" / "dana.md").tasks
+    group = locate_task(project, "roadmaps/dana.md", task)
+    trim_rounds(project, "roadmaps/dana.md", group, target=target, record=record, task_place=task_place)
 
 
 def _lay(project, dirname, name, text):
-    path = project / ".ai-factory" / dirname / name
+    path = project / ".ai-factory" / dirname / "dana" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
 
@@ -78,16 +79,16 @@ def _deposit(record, place, text):
 def _files(project, dirname):
     return {
         path.name: path.read_text(encoding="utf-8")
-        for path in (project / ".ai-factory" / dirname).glob("*")
+        for path in (project / ".ai-factory" / dirname / "dana").glob("*")
     }
 
 
 def _record(project, stem):
-    return json.loads((project / ".ai-factory" / "plans" / f"{stem}.json").read_text(encoding="utf-8"))
+    return json.loads((project / ".ai-factory" / "plans" / "dana" / f"{stem}.json").read_text(encoding="utf-8"))
 
 
 def _plan(project, stem):
-    return project / ".ai-factory" / "plans" / f"{stem}.md"
+    return project / ".ai-factory" / "plans" / "dana" / f"{stem}.md"
 
 
 def test_a_word_is_cut_from_its_last_place_and_stops_at_the_first_before_the_target(tmp_path):
@@ -111,12 +112,12 @@ def test_a_stray_file_past_the_count_goes_though_the_record_never_named_it(tmp_p
     project, stem, record = _project(tmp_path, {"review": [_reviewer(1)]})
     _lay(project, "reviews", f"{stem}-review-1.md", "review 1\n")
     _lay(project, "reviews", f"{stem}-review-7.md", "stray\n")
-    _lay(project, "test-runs", f"{stem}-test-1.txt", "stray\n")
+    _lay(project, "plan-reviews", f"{stem}-plan-review-1.md", "stray\n")
 
     _trim(project, record, _reviewer(2))
 
     assert _files(project, "reviews") == {f"{stem}-review-1.md": "review 1\n"}
-    assert _files(project, "test-runs") == {}
+    assert _files(project, "plan-reviews") == {}
 
 
 def test_a_word_left_with_no_place_leaves_the_record_and_its_files(tmp_path):

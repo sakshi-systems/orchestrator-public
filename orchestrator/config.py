@@ -20,7 +20,7 @@ from .common_settings import (
     validate_player_shape,
 )
 from .roles import AgentRole
-from .roadmap import is_tests_roadmap, roadmap_path_refusal, validate_roadmap_path
+from .roadmap import validate_roadmap_path
 
 
 @dataclass
@@ -109,39 +109,40 @@ def _validate_roles(block: object, path: Path, hermes_instances: Mapping[str, ob
 
 
 def load_config(
-    project_dir: Path | None,
-    user_slug: str | None,
+    project_dir: Path,
+    user_slug: str,
     hermes_instances: Mapping[str, object],
 ) -> OrchestratorConfig:
     """Load and validate the configuration from the person's run settings.
 
-    When `project_dir` and `user_slug` are given, the person's run settings
-    `<project_dir>/.ai-factory/run-settings/<user_slug>.json` are read and laid
-    over the shipped script config: a run key the file omits takes the shipped
-    value, and a key it holds replaces the shipped one whole, but for
+    The person's run settings
+    `<project_dir>/.ai-factory/run-settings/<user_slug>.json` are always looked
+    for and laid over the shipped script config: a run key the file omits takes
+    the shipped value, and a key it holds replaces the shipped one whole, but for
     `claude_agents` and `codex_agents`, which merge by role and by field, so each
-    block of the result is complete. A missing file, or no project or slug,
-    loads the shipped config alone. The file refuses any key outside `RUN_KEYS`, naming
-    itself and the key; a key of the machine's base found in it names the base
-    that holds it (a usage key names the base's path), and `heads` in it
-    exits naming itself and the scenario engine's file, where a head is a role.
+    block of the result is complete. A missing file loads the shipped config
+    alone. `{slug}` in `roadmap_path`, from whichever file, is replaced by
+    `user_slug` once the value is checked. The file refuses any key outside
+    `RUN_KEYS`, naming itself and the key; a key of the machine's base found in it
+    names the base that holds it (a usage key names the base's path), and `heads`
+    in it exits naming itself and the scenario engine's file, where a head is a
+    role.
     A legacy `<project_dir>/.ai-factory/orchestrator.json` that exists exits
     naming itself and the person's file, and is never read.
 
     `hermes_instances` is the instance map the common settings hold; a role of the
     file that names an instance must name one of them.
     """
-    if project_dir is not None:
-        legacy_path = project_dir / ".ai-factory" / "orchestrator.json"
-        if legacy_path.exists():
-            raise SystemExit(
-                f"Config file is no longer read: {legacy_path}\n"
-                f"Move its values into {run_settings_file(project_dir, user_slug)} and delete it."
-            )
+    legacy_path = project_dir / ".ai-factory" / "orchestrator.json"
+    if legacy_path.exists():
+        raise SystemExit(
+            f"Config file is no longer read: {legacy_path}\n"
+            f"Move its values into {run_settings_file(project_dir, user_slug)} and delete it."
+        )
 
     person = {}
     person_path = run_settings_file(project_dir, user_slug)
-    if project_dir is not None and user_slug and person_path.exists():
+    if person_path.exists():
         try:
             person = json.loads(person_path.read_text())
         except json.JSONDecodeError as e:
@@ -196,9 +197,7 @@ def load_config(
 
     # Every value that reaches validation below comes from the person's file
     # or from the shipped config, and every diagnostic names the person's file.
-    roadmap_path = validate_roadmap_path(data["roadmap_path"], person_path)
-    if is_tests_roadmap(roadmap_path):
-        raise roadmap_path_refusal(person_path, data["roadmap_path"])
+    roadmap_path = validate_roadmap_path(data["roadmap_path"], person_path).replace("{slug}", user_slug)
 
     runtime = data["runtime"]
     if not isinstance(runtime, str) or runtime not in AGENT_RUNTIMES:

@@ -10,8 +10,7 @@ import pytest
 from orchestrator import task_rounds
 from orchestrator.errors import HaltError
 from orchestrator.roadmap import parse_roadmap
-from orchestrator.run_data import locate_task
-from orchestrator.task_rounds import RoundKeeper, keep_round, task_group
+from orchestrator.task_rounds import RoundKeeper, task_group
 
 NAMED = {"task": "1.2"}
 BASES = ["0" * 40]
@@ -26,39 +25,32 @@ def _project(tmp_path, record=None):
     the project and the stem of the task's files."""
     project = tmp_path / "project"
     factory = project / ".ai-factory"
-    (factory / "plans").mkdir(parents=True)
-    (factory / "ROADMAP.md").write_text("- [ ] **1.2 — Beta** — open\n", encoding="utf-8")
-    [task] = parse_roadmap(factory / "ROADMAP.md").tasks
+    (factory / "plans" / "dana").mkdir(parents=True)
+    (factory / "roadmaps").mkdir()
+    (factory / "roadmaps" / "dana.md").write_text("- [ ] **1.2 — Beta** — open\n", encoding="utf-8")
+    [task] = parse_roadmap(factory / "roadmaps" / "dana.md").tasks
     stem = f"01-{task.slug}"
     held = {"bases": BASES, "engine": "scenario"} if record is None else record
-    (factory / "plans" / f"{stem}.json").write_text(json.dumps(held), encoding="utf-8")
+    (factory / "plans" / "dana" / f"{stem}.json").write_text(json.dumps(held), encoding="utf-8")
     return project, stem
 
 
 def _keeper(project):
-    return RoundKeeper(project_dir=project, roadmap="ROADMAP.md")
+    return RoundKeeper(project_dir=project, roadmap="roadmaps/dana.md")
 
 
 def _keep(project, place, text, word="review", seconds=0, role="reviewer"):
     _keeper(project).keep(NAMED, word=word, place=tuple(place), text=text, seconds=seconds, role=role)
 
 
-def _keep_test_run(project, place, text):
-    [task] = parse_roadmap(project / ".ai-factory" / "ROADMAP.md").tasks
-    group = locate_task(project, "ROADMAP.md", task)
-    keep_round(
-        project, "ROADMAP.md", group, word="test-run", place=tuple(place), text=text, seconds=0, role=None,
-    )
-
-
 def _record(project, stem):
-    return json.loads((project / ".ai-factory" / "plans" / f"{stem}.json").read_text(encoding="utf-8"))
+    return json.loads((project / ".ai-factory" / "plans" / "dana" / f"{stem}.json").read_text(encoding="utf-8"))
 
 
 def _reviews(project):
     return {
         path.name: path.read_text(encoding="utf-8")
-        for path in (project / ".ai-factory" / "reviews").glob("*")
+        for path in (project / ".ai-factory" / "reviews" / "dana").glob("*")
     }
 
 
@@ -101,8 +93,8 @@ def test_a_new_run_s_place_counts_on_from_the_rounds_the_record_holds(tmp_path):
 
 def test_the_number_comes_from_the_record_and_not_from_the_disk(tmp_path):
     project, stem = _project(tmp_path)
-    reviews = project / ".ai-factory" / "reviews"
-    reviews.mkdir()
+    reviews = project / ".ai-factory" / "reviews" / "dana"
+    reviews.mkdir(parents=True)
     (reviews / f"{stem}-review-7.md").write_text("stray\n", encoding="utf-8")
 
     _keep(project, THIRD, "first\n")
@@ -112,7 +104,7 @@ def test_the_number_comes_from_the_record_and_not_from_the_disk(tmp_path):
 
 def test_the_plan_keeps_every_place_and_its_file_stays_one(tmp_path):
     project, stem = _project(tmp_path)
-    plans = project / ".ai-factory" / "plans"
+    plans = project / ".ai-factory" / "plans" / "dana"
 
     _keep(project, FIRST, "first plan\n", word="plan")
     _keep(project, SECOND, "second plan\n", word="plan")
@@ -136,7 +128,7 @@ def test_the_file_holds_the_answer_and_the_rest_of_the_record_stays(tmp_path):
 
     _keep(project, SECOND, answer)
 
-    assert (project / ".ai-factory" / "reviews" / f"{stem}-review-1.md").read_bytes() == answer.encode("utf-8")
+    assert (project / ".ai-factory" / "reviews" / "dana" / f"{stem}-review-1.md").read_bytes() == answer.encode("utf-8")
     assert _record(project, stem) == {
         "bases": BASES,
         "engine": "scenario",
@@ -162,7 +154,7 @@ def test_the_time_is_added_in_the_one_write_that_records_the_round(tmp_path, mon
 
     _keep(project, FIRST, "first\n", seconds=2.6)
 
-    plan_path = project / ".ai-factory" / "plans" / f"{stem}.md"
+    plan_path = project / ".ai-factory" / "plans" / "dana" / f"{stem}.md"
     assert writes == [
         (plan_path, {"bases": BASES, "engine": "scenario", "rounds": {"review": [FIRST]}, "elapsed": after}),
     ]
@@ -176,7 +168,7 @@ def test_an_escalating_answer_writes_the_escalation_with_the_role_and_the_file(t
 
     _keep(project, SECOND, ESCALATING, role="code-reviewer")
 
-    path = project / ".ai-factory" / "reviews" / f"{stem}-review-1.md"
+    path = project / ".ai-factory" / "reviews" / "dana" / f"{stem}-review-1.md"
     assert _record(project, stem) == {
         "bases": BASES,
         "engine": "scenario",
@@ -195,22 +187,9 @@ def test_the_next_answer_clears_the_escalation(tmp_path):
     assert "escalation" not in _record(project, stem)
 
 
-@pytest.mark.parametrize("output", [
-    "1 passed\n",
-    "1 failed\nESCALATION\n",
-], ids=["ordinary-output", "output-with-the-marker"])
-def test_a_test_run_clears_the_escalation(tmp_path, output):
-    project, stem = _project(tmp_path)
-    _keep(project, FIRST, ESCALATING)
-
-    _keep_test_run(project, SECOND, output)
-
-    assert "escalation" not in _record(project, stem)
-
-
 def test_check_with_no_record_halts_naming_the_task(tmp_path):
     project, stem = _project(tmp_path)
-    (project / ".ai-factory" / "plans" / f"{stem}.json").unlink()
+    (project / ".ai-factory" / "plans" / "dana" / f"{stem}.json").unlink()
 
     with pytest.raises(HaltError) as halt:
         _keeper(project).check(NAMED, "review")
@@ -222,11 +201,11 @@ def test_check_with_no_record_halts_naming_the_task(tmp_path):
 
 def test_a_command_s_task_with_no_record_halts_naming_the_way_out(tmp_path):
     project, stem = _project(tmp_path)
-    (project / ".ai-factory" / "plans" / f"{stem}.json").unlink()
-    [task] = parse_roadmap(project / ".ai-factory" / "ROADMAP.md").tasks
+    (project / ".ai-factory" / "plans" / "dana" / f"{stem}.json").unlink()
+    [task] = parse_roadmap(project / ".ai-factory" / "roadmaps" / "dana.md").tasks
 
     with pytest.raises(HaltError) as halt:
-        task_group(project, "ROADMAP.md", task, "share-state")
+        task_group(project, "roadmaps/dana.md", task, "share-state")
 
     assert str(halt.value).splitlines() == [
         "A command's task has no record", "share-state", "1.2", "Start the run with --from-start",
@@ -241,7 +220,7 @@ def test_check_at_a_record_with_no_engine_halts_as_the_script_engine_s(tmp_path)
 
     assert str(halt.value).splitlines() == [
         "A task is held by the script engine",
-        str(project / ".ai-factory" / "plans" / f"{stem}.json"),
+        str(project / ".ai-factory" / "plans" / "dana" / f"{stem}.json"),
         "Roll the task back to `start` to free it.",
         "Where the task is done, start the run with --from-start instead.",
     ]

@@ -1,5 +1,5 @@
 {
-  "roadmap_path": "ROADMAP.md",
+  "roadmap_path": "roadmaps/{slug}.md",
   "runtime": "claude",
   "roles": {},
   "max_iterations": 3,

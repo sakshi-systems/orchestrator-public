@@ -196,12 +196,13 @@ def _ask_git(arguments: Sequence[str], factory: Path, *, bounded: bool = True) -
 def _closing_commit(factory: Path, relpath: str, tasks: list[Task]) -> str:
     """The commit that marked the last task of a phase done, empty where no
     commit did: the latest that changed how many lines mark one of the phase's
-    tasks done."""
+    tasks done. A move of the roadmap's file within the memory's repository is
+    followed."""
     addresses = "|".join(_EXPRESSION_CHARACTER.sub(r"\\\g<0>", task.address) for task in tasks)
     expression = rf"^- \[x\] \*\*({addresses})( |\*\*)"
     # No bound: how long the search takes is the size of the history's.
     return _ask_git(
-        ["log", "-1", "--format=%h", "--pickaxe-regex", f"-S{expression}", "--", relpath],
+        ["log", "-1", "--follow", "--format=%h", "--pickaxe-regex", f"-S{expression}", "--", relpath],
         factory, bounded=False,
     ).strip()
 

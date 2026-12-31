@@ -1,17 +1,16 @@
-"""Roles — the planner, code reviewer, plan reviewer and implementer invoked through the agent-runtime port, and the shell test runner."""
+"""Roles — the planner, code reviewer, plan reviewer and implementer invoked through the agent-runtime port."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from .artifact_layout import REVIEWS_DIRNAME, REVIEW_SUFFIX, TEST_RUNS_DIRNAME, TEST_RUN_SUFFIX, call_stem
+from .artifact_layout import call_stem
 from .errors import EscalationError, HaltError
 from .instructions import compose_instructions
-from .plan_test_command import kept_text, run_plan_test_command
-from .ports import AgentBackendProtocol, IterationState, VerifierProtocol, VerifyKind
+from .ports import AgentBackendProtocol, IterationState
 from .roadmap import SPEC_TAG
 from .roles import AgentRole
-from .protocol import PLAN_REVIEW_PASS, REVIEW_PASS, TEST_PASS, _escalation_excerpt, _has_escalation, _has_signal, _read_artifact, _write_artifact, _write_session
+from .protocol import PLAN_REVIEW_PASS, REVIEW_PASS, _escalation_excerpt, _has_escalation, _has_signal, _read_artifact, _write_artifact, _write_session
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
@@ -37,41 +36,6 @@ def _load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text()
 
 
-def _review_verifier(code_reviewer: VerifierProtocol, project_dir: Path) -> VerifierProtocol:
-    return code_reviewer
-
-
-def _test_run_verifier(code_reviewer: VerifierProtocol, project_dir: Path) -> VerifierProtocol:
-    return TestRunner(project_dir)
-
-
-REVIEW_VERIFY = VerifyKind(
-    step="review",
-    fail_tag="review_failed:",
-    output_dirname=REVIEWS_DIRNAME,
-    output_suffix=REVIEW_SUFFIX,
-    pass_signal=REVIEW_PASS,
-    running_header="REVIEWING",
-    pass_line="REVIEW PASSED — see {path}",
-    fail_line="Review found issues — see {path}",
-    max_iterations_message="Implement failed\n\nLast review: {path}\n\n{content}",
-    make_verifier=_review_verifier,
-)
-
-TEST_RUN_VERIFY = VerifyKind(
-    step="test_run",
-    fail_tag="test_run_failed:",
-    output_dirname=TEST_RUNS_DIRNAME,
-    output_suffix=TEST_RUN_SUFFIX,
-    pass_signal=TEST_PASS,
-    running_header="RUNNING TESTS",
-    pass_line="TESTS PASSED — see {path}",
-    fail_line="Tests failed — see {path}",
-    max_iterations_message="Test failed\n\nLast run: {path}\n\n{content}",
-    make_verifier=_test_run_verifier,
-)
-
-
 class Planner:
     """Plans tasks in a session of its own, never reviewing code."""
 
@@ -79,11 +43,10 @@ class Planner:
         self,
         project_dir: Path,
         backend: AgentBackendProtocol,
-        planner_prompt_name: str = "planner",
     ) -> None:
         self.project_dir = project_dir
         self.backend = backend
-        self.planner_prompt = _load_prompt(planner_prompt_name)
+        self.planner_prompt = _load_prompt("planner")
         self.system_prompt = compose_instructions(self.planner_prompt)
         self.session_id: str | None = None
 
@@ -254,7 +217,7 @@ class CodeReviewer:
                 "Read each changed/new file IN FULL — understand the surrounding code, not just the diff.\n"
                 "Think about what will break at runtime: missing migrations, type mismatches, race conditions, etc.\n"
                 "Return your full review (per-finding verdicts plus any new issues) as your answer.\n"
-                f"If you have no findings at all, end your answer with {REVIEW_VERIFY.pass_signal} on its own line.\n"
+                f"If you have no findings at all, end your answer with {REVIEW_PASS} on its own line.\n"
                 f"\n{body}"
             )
         else:
@@ -264,7 +227,7 @@ class CodeReviewer:
                 "Read each changed/new file IN FULL — understand the surrounding code, not just the diff.\n"
                 "Think about what will break at runtime: missing migrations, type mismatches, race conditions, etc.\n"
                 "Return your full review as your answer.\n"
-                f"If you have no findings at all, end your answer with {REVIEW_VERIFY.pass_signal} on its own line.\n"
+                f"If you have no findings at all, end your answer with {REVIEW_PASS} on its own line.\n"
                 f"\n{body}"
             )
 
@@ -278,17 +241,14 @@ class CodeReviewer:
         )
         _write_session(plan_path, "code-reviewer", self.session_id)
         _write_artifact(review_path, answer)
-        # Look for the review kind's pass signal on its own line in the answer
+        # Look for the review's pass signal on its own line in the answer
         if _has_escalation(answer):
             excerpt = _escalation_excerpt(answer)
             _write_session(plan_path, "escalation", f"reviewer: {excerpt} ({review_path})")
             _write_session(plan_path, "step", "escalated")
             raise EscalationError(f"{review_path}: {excerpt}")
 
-        return _has_signal(answer, REVIEW_VERIFY.pass_signal)
-
-    def verify(self, plan_path: Path, out_path: Path, prev_out_path: Path | None, implementer_answer_path: Path | None, iteration_states: tuple[IterationState, ...]) -> bool:
-        return self.review(plan_path, out_path, prev_review_path=prev_out_path, implementer_answer_path=implementer_answer_path, iteration_states=iteration_states)
+        return _has_signal(answer, REVIEW_PASS)
 
 
 class PlanReviewer:
@@ -417,23 +377,3 @@ class Implementer:
             _write_session(plan_path, "escalation", f"implementer: {excerpt} ({answer_path})")
             _write_session(plan_path, "step", "escalated")
             raise EscalationError(f"{answer_path}: {excerpt}")
-
-
-class TestRunner:
-    """Runs the test command from the plan file and captures output. No LLM."""
-
-    __test__ = False  # not a pytest test class; stops pytest collecting it by name
-
-    def __init__(self, project_dir: Path) -> None:
-        self.project_dir = project_dir
-
-    def verify(self, plan_path: Path, out_path: Path, prev_out_path: Path | None, implementer_answer_path: Path | None, iteration_states: tuple[IterationState, ...]) -> bool:
-        """Run the plan's test command and write its output, ending in the pass
-        line where it passed. Returns True if exit code 0.
-
-        Reads nothing from prev_out_path, implementer_answer_path or the
-        iteration states — the test run reads only the plan and the tree."""
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        run = run_plan_test_command(self.project_dir, plan_path)
-        out_path.write_text(kept_text(run), encoding="utf-8")
-        return run.passed

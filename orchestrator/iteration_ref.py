@@ -9,22 +9,19 @@ from pathlib import Path
 
 from foundation.git_runner import as_bytes, run_git_sync
 
-from .artifact_layout import PLANS_DIRNAME, artifact_dir
 from .errors import IterationCommitNotMadeError
 from .ports import IterationState, Repository
 from .repositories import _raise_git_failure
 
 
-def ref_name_of(project_dir: Path, plan_path: Path) -> str:
+def ref_name_of(plan_path: Path) -> str:
     """The task's own name: the plan's stem under its roadmap's artifact segment.
 
-    A plan in the default pair names itself by its stem alone, `01-slug`; a
-    plan a named roadmap holds, under `plans/<segment>/`, carries that segment
+    A plan lies under `plans/<segment>/` and its name carries that segment
     before its stem, `john-doe/01-slug`, so two roadmaps whose tasks share a
     stem never share a name.
     """
-    segment = plan_path.parent.relative_to(artifact_dir(project_dir, PLANS_DIRNAME, None))
-    return "/".join((*segment.parts, plan_path.stem))
+    return f"{plan_path.parent.name}/{plan_path.stem}"
 
 
 def ref_of(name: str) -> str:
@@ -136,14 +133,14 @@ def _iteration_tree(repository: Repository, base: str, ref: str) -> str:
 
 
 def share_iteration_state(
-    project_dir: Path, tree: tuple[Repository, ...], plan_path: Path, iteration: int | None, bases: tuple[str, ...],
+    tree: tuple[Repository, ...], plan_path: Path, iteration: int | None, bases: tuple[str, ...],
 ) -> tuple[IterationState, ...]:
     """Share the task's state: in each repository of the run's tree, in its
     order, stage what the run takes of it and make the iteration's commit on the
     task's ref over the base at the same index in `bases`, one repository
     finished before the next. Return the states in the tree's order. A fault of
     either act surfaces as it is raised."""
-    task_name = ref_name_of(project_dir, plan_path)
+    task_name = ref_name_of(plan_path)
     states = []
     for index, repository in enumerate(tree):
         _raise_git_failure(run_git_sync(list(repository.stage), cwd=repository.directory))
@@ -151,7 +148,7 @@ def share_iteration_state(
     return tuple(states)
 
 
-def remove_iteration_refs(project_dir: Path, tree: tuple[Repository, ...], plan_path: Path) -> None:
+def remove_iteration_refs(tree: tuple[Repository, ...], plan_path: Path) -> None:
     """Remove the task's iteration ref in each repository of the run's tree,
     under the repository's own name for it — the folder before the task's in
     another repository — so one project's removal never takes another's ref.
@@ -159,7 +156,7 @@ def remove_iteration_refs(project_dir: Path, tree: tuple[Repository, ...], plan_
     repository's ref, once for each repository it fails in, and no such fault
     raises.
     """
-    task_name = ref_name_of(project_dir, plan_path)
+    task_name = ref_name_of(plan_path)
     for repository in tree:
         _remove_repository_refs(repository.directory, ref_of(repository.named(task_name)))
 

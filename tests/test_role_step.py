@@ -224,17 +224,6 @@ def test_the_texts_stand_under_their_names_in_order_between_the_opening_and_the_
     )
 
 
-def test_an_entry_that_is_an_argument_lays_the_text_of_the_arguments_value(tmp_path):
-    step, backend = _step(
-        tmp_path, "Done.\n", texts={"planner": "Plan it.\n"}, arguments={"step": "planner"},
-    )
-
-    _call(step, texts=("{step}",))
-
-    (call,) = backend.calls
-    assert "# planner\n\nPlan it.\n" in call.prompt
-
-
 _ESCALATION = "## Escalation\n\nWhich door?\n\nESCALATION\n"
 _KEPT = RoleSession("kept-sid", "claude", ("0-reviewer",))
 
@@ -600,7 +589,7 @@ def test_a_step_with_no_keeps_neither_checks_nor_keeps(tmp_path):
 def test_a_shipped_review_cycle_takes_another_round_until_the_pass(tmp_path, name, passed, one_round):
     path = SCENARIOS_DIR / f"{name}.yaml"
     scenario = load_scenario(path, _SCENARIO_KINDS)
-    arguments = {"roadmap": "ROADMAP", "planner": "planner"}
+    arguments = {"roadmap": "ROADMAP"}
     answers = iter(["The work.\n", "One finding.\n", "The work, mended.\n", f"No findings.\n\n{passed}\n"])
     ran: list[str] = []
 

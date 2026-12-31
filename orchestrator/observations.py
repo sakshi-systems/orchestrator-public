@@ -92,16 +92,16 @@ def read_entries(text: str) -> list[Entry]:
     return entries
 
 
-def entry_id(segment: str | None, stem: str, affects: str, text: str) -> str:
+def entry_id(segment: str, stem: str, affects: str, text: str) -> str:
     """An entry's opaque name: the hexadecimal digest of the task's segment
     and stem and the entry's `affects` and `text`, so an entry several of a
     task's files carry with identical text is one entry whatever file is
     read."""
-    parts = (segment or "", stem, affects, text)
+    parts = (segment, stem, affects, text)
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
-def collect_entries(segment: str | None, stem: str, rounds: Iterable[tuple[str, int, str]]) -> list[dict]:
+def collect_entries(segment: str, stem: str, rounds: Iterable[tuple[str, int, str]]) -> list[dict]:
     """A task's entries over the files that carry them, in round order: the
     rounds, each its step's name, its round and its file's text, in run
     order; an entry several rounds carry with identical `affects` and text

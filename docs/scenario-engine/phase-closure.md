@@ -1,6 +1,6 @@
 # The closure of a phase
 
-When a phase's last task has landed, the builder and its team are called to dispose of the deferred observations its reviews left. In the implement and test scenarios this is the scenario `close-phase`: that call, then a commit of what they leave ([The implement scenario](implement-scenario.md)). The script engine closes no phase ([its flow](../script-engine/flow.md#beside-the-implement-scenario)), so there whoever holds the project's work disposes of the observations by hand.
+When a phase's last task has landed, the builder and its team are called to dispose of the deferred observations its reviews left. In the implement scenario this is the scenario `close-phase`: that call, then a commit of what they leave ([The implement scenario](implement-scenario.md)). The script engine closes no phase ([its flow](../script-engine/flow.md#beside-the-implement-scenario)), so there whoever holds the project's work disposes of the observations by hand.
 
 ## When a phase is closed
 
@@ -10,7 +10,7 @@ A phase is closed when its last task lands: `land` prints that the phase is done
 
 The call rests on `land`'s `phase-done` alone, so a phase whose last open task a rescue removes rather than lands is not closed by the run: the deferred observations of the tasks that landed are left to the readers of the next retrospective, and the removed task's own go with it, a rollback to `start` removing its reviews, the known behaviour of the shipped scenario. The engine tracks no phase, and a project that wants that case closed adds a step to its own scenario, a command that reports the phase done and then `close-phase`, never a change to the engine.
 
-The run reads nothing of the dispositions, before the call or after it, and keeps no state of its own. A phase that left no deferred observation has nothing for the builder to dispose of, and its answer says so. A test roadmap has phases like any roadmap, and the test scenario closes a phase as `implement` does, with the same `close-phase`.
+The run reads nothing of the dispositions, before the call or after it, and keeps no state of its own. A phase that left no deferred observation has nothing for the builder to dispose of, and its answer says so.
 
 ## The call
 

@@ -42,7 +42,7 @@ RECORD_ON = {
     "plan-reviewer-1": "plan-review-session",
     "elapsed": "42",
     "step": "implemented:1",
-    "escalation": "reviewer: a stop the position clears (reviews/01-1-1-door-review-1.md)",
+    "escalation": "reviewer: a stop the position clears (reviews/dana/01-1-1-door-review-1.md)",
     "bases": ["the-commit-the-task-began-on"],
 }
 
@@ -53,7 +53,7 @@ RECORD_OFF = {
     "elapsed": "7",
     "step": "implemented:1",
     "bases": ["the-commit-the-task-began-on"],
-    "escalation": "reviewer: a stop the position clears (reviews/01-1-1-door-review-1.md)",
+    "escalation": "reviewer: a stop the position clears (reviews/dana/01-1-1-door-review-1.md)",
 }
 
 
@@ -65,9 +65,10 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     at the verification of its first iteration."""
     project = tmp_path / "project"
     factory = project / ".ai-factory"
-    (factory / "plans").mkdir(parents=True)
+    (factory / "plans" / "dana").mkdir(parents=True)
+    (factory / "roadmaps").mkdir()
     roadmap = ROADMAP.replace("- [ ] **1.1 — Door**", DONE_ROADMAP_LINE) if done else ROADMAP
-    (factory / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
+    (factory / "roadmaps" / "dana.md").write_text(roadmap, encoding="utf-8")
     write_surface(project, install_surface())
 
     (project / "tracked.txt").write_text("base\n")
@@ -82,16 +83,14 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     git_in(project, "commit", "-q", "-m", "the base")
 
     # The attempt's artifacts, every kind one round or two.
-    (factory / "plan-reviews").mkdir()
-    (factory / "reviews").mkdir()
-    (factory / "test-runs").mkdir()
-    (factory / "plans" / "01-1-1-door.md").write_text("# Plan: 1.1 — Door\n\nThe plan.\n", encoding="utf-8")
-    (factory / "plan-reviews" / "01-1-1-door-plan-review-1.md").write_text("The plan names its steps.\n\nPLAN_REVIEW_PASS\n", encoding="utf-8")
-    (factory / "plan-reviews" / "01-1-1-door-plan-review-2.md").write_text("A second attempt's review.\n", encoding="utf-8")
-    (factory / "reviews" / "01-1-1-door-implementer-1.md").write_text("Implemented the door.\n", encoding="utf-8")
-    (factory / "reviews" / "01-1-1-door-review-1.md").write_text("No findings.\n\nREVIEW_PASS\n", encoding="utf-8")
-    (factory / "test-runs" / "01-1-1-door-test-1.txt").write_text("1 passed\n", encoding="utf-8")
-    (factory / "plans" / "01-1-1-door.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    (factory / "plan-reviews" / "dana").mkdir(parents=True)
+    (factory / "reviews" / "dana").mkdir(parents=True)
+    (factory / "plans" / "dana" / "01-1-1-door.md").write_text("# Plan: 1.1 — Door\n\nThe plan.\n", encoding="utf-8")
+    (factory / "plan-reviews" / "dana" / "01-1-1-door-plan-review-1.md").write_text("The plan names its steps.\n\nPLAN_REVIEW_PASS\n", encoding="utf-8")
+    (factory / "plan-reviews" / "dana" / "01-1-1-door-plan-review-2.md").write_text("A second attempt's review.\n", encoding="utf-8")
+    (factory / "reviews" / "dana" / "01-1-1-door-implementer-1.md").write_text("Implemented the door.\n", encoding="utf-8")
+    (factory / "reviews" / "dana" / "01-1-1-door-review-1.md").write_text("No findings.\n\nREVIEW_PASS\n", encoding="utf-8")
+    (factory / "plans" / "dana" / "01-1-1-door.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
 
     if tree_change:
         # The implementer's change: a modification, a staged addition, a
@@ -112,7 +111,7 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
     if iteration:
         git_in(project, "add", "-A")
         make_iteration_commit(
-            Repository(directory=project, folder=None), "01-1-1-door", 1,
+            Repository(directory=project, folder=None), "dana/01-1-1-door", 1,
             git_in(project, "rev-parse", "HEAD").strip(),
         )
         if tree_change:
@@ -126,7 +125,7 @@ def _project(tmp_path: Path, *, record: dict | None = RECORD_ON, tree_change: bo
 
 
 def _rollback(
-    root: Path, *arguments: str, roadmap: str | None = "ROADMAP", cwd: Path = REPO,
+    root: Path, *arguments: str, roadmap: str | None = "dana", cwd: Path = REPO,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, with the machine's base the tree
     carries and git's configuration files silenced, so the command reads no
@@ -144,12 +143,12 @@ def _rollback(
 
 def _task_of(project: Path, address: str):
     from orchestrator.roadmap import find_task, parse_roadmap
-    return find_task(parse_roadmap(project / ".ai-factory" / "ROADMAP.md").tasks, address)
+    return find_task(parse_roadmap(project / ".ai-factory" / "roadmaps" / "dana.md").tasks, address)
 
 
-def _positions(project: Path, address: str = "1.1", relpath: str = "ROADMAP.md") -> list[str]:
+def _positions(project: Path, address: str = "1.1", relpath: str = "roadmaps/dana.md") -> list[str]:
     task = _task_of(project, address)
-    return run_data.positions_of(project, relpath, "ROADMAP", task, run_data.locate_task(project, relpath, task))
+    return run_data.positions_of(project, relpath, "dana", task, run_data.locate_task(project, relpath, task))
 
 
 def _factory_files(project: Path) -> set[str]:
@@ -176,7 +175,7 @@ def _state_of(project: Path) -> tuple:
     HEAD is read as its tree, so two identically-built repositories compare
     equal whatever their commit timestamps; the exchange files are named
     relative to the project's exchange root, which differs between them."""
-    sidecar = project / ".ai-factory" / "plans" / "01-1-1-door.json"
+    sidecar = project / ".ai-factory" / "plans" / "dana" / "01-1-1-door.json"
     record = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else None
     status = git_in(project, "status", "--porcelain")
     head_tree = git_in(project, "rev-parse", "HEAD^{tree}").strip()
@@ -207,14 +206,14 @@ def test_a_done_task_lists_none(tmp_path):
     assert _positions(project) == []
 
 
-@pytest.mark.parametrize("step", ["implemented:1", "review_failed:1", "test_run_failed:2"])
+@pytest.mark.parametrize("step", ["implemented:1", "review_failed:1"])
 def test_a_record_whose_step_shows_an_implementation_lists_verify(tmp_path, step):
     """`verify` is listed from the records alone: the record's step shows an
     implementation — the implementer finished an iteration, or the verify
     that read it failed and waits to run again. The implementer's answer is
     removed, so the step alone decides."""
     project = _project(tmp_path, record=dict(RECORD_ON, step=step))
-    (project / ".ai-factory" / "reviews" / "01-1-1-door-implementer-1.md").unlink()
+    (project / ".ai-factory" / "reviews" / "dana" / "01-1-1-door-implementer-1.md").unlink()
     assert _positions(project) == ["start", "plan-review", "verify"]
 
 
@@ -222,7 +221,7 @@ def test_a_record_that_shows_no_implementation_lists_no_verify_whatever_the_tree
     """The working tree is never read: a change outside `.ai-factory`,
     however plain, is no word of where the attempt stands."""
     project = _project(tmp_path, record=dict(RECORD_ON, step="planned:1"))
-    (project / ".ai-factory" / "reviews" / "01-1-1-door-implementer-1.md").unlink()
+    (project / ".ai-factory" / "reviews" / "dana" / "01-1-1-door-implementer-1.md").unlink()
     assert _positions(project) == ["start", "plan-review"]
 
 
@@ -243,8 +242,8 @@ def test_plan_review_leaves_the_plan_and_the_tree_and_rewrites_the_record(tmp_pa
     project = _project(tmp_path)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "plan-review")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 4,\n  "position": "plan-review"\n}\n'
-    record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
+    assert result.stdout == b'{\n  "version": 5,\n  "position": "plan-review"\n}\n'
+    record = json.loads((project / ".ai-factory" / "plans" / "dana" / "01-1-1-door.json").read_text(encoding="utf-8"))
     assert record == {
         "runtime": RECORD_ON["runtime"],
         "planner": "plan-session",
@@ -253,21 +252,21 @@ def test_plan_review_leaves_the_plan_and_the_tree_and_rewrites_the_record(tmp_pa
         "step": "planned:1",
         "bases": RECORD_ON["bases"],
     }
-    assert (project / ".ai-factory" / "plans" / "01-1-1-door.md").exists()  # the plan stays
+    assert (project / ".ai-factory" / "plans" / "dana" / "01-1-1-door.md").exists()  # the plan stays
     assert _factory_files(project) == {
-        "ROADMAP.md", "orchestrator-surface", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
+        "roadmaps/dana.md", "orchestrator-surface", "plans/dana/01-1-1-door.md", "plans/dana/01-1-1-door.json",
     }
     assert (project / "tracked.txt").read_text(encoding="utf-8") == "changed further after the commit\n"
     assert git_in(project, "for-each-ref", "--format=%(refname)",
-                  "refs/orchestrator-iteration/").split() == ["refs/orchestrator-iteration/01-1-1-door"]
+                  "refs/orchestrator-iteration/").split() == ["refs/orchestrator-iteration/dana/01-1-1-door"]
 
 
 def test_verify_keeps_the_plan_reviews_and_the_implementer_s_session(tmp_path):
     project = _project(tmp_path)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "verify")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 4,\n  "position": "verify"\n}\n'
-    record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
+    assert result.stdout == b'{\n  "version": 5,\n  "position": "verify"\n}\n'
+    record = json.loads((project / ".ai-factory" / "plans" / "dana" / "01-1-1-door.json").read_text(encoding="utf-8"))
     # The full record: the implementer's session stays, the code reviewer's —
     # its reviews discarded — and the escalation go.
     assert record == {
@@ -280,9 +279,9 @@ def test_verify_keeps_the_plan_reviews_and_the_implementer_s_session(tmp_path):
         "bases": RECORD_ON["bases"],
     }
     assert _factory_files(project) == {
-        "ROADMAP.md", "orchestrator-surface", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
-        "plan-reviews/01-1-1-door-plan-review-1.md",
-        "plan-reviews/01-1-1-door-plan-review-2.md",
+        "roadmaps/dana.md", "orchestrator-surface", "plans/dana/01-1-1-door.md", "plans/dana/01-1-1-door.json",
+        "plan-reviews/dana/01-1-1-door-plan-review-1.md",
+        "plan-reviews/dana/01-1-1-door-plan-review-2.md",
     }
     assert (project / "tracked.txt").read_text(encoding="utf-8") == "changed further after the commit\n"
 
@@ -291,8 +290,8 @@ def test_implement_returns_the_planning_off_record_to_planning(tmp_path):
     project = _project(tmp_path, record=RECORD_OFF)
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "implement")
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 4,\n  "position": "implement"\n}\n'
-    record = json.loads((project / ".ai-factory" / "plans" / "01-1-1-door.json").read_text(encoding="utf-8"))
+    assert result.stdout == b'{\n  "version": 5,\n  "position": "implement"\n}\n'
+    record = json.loads((project / ".ai-factory" / "plans" / "dana" / "01-1-1-door.json").read_text(encoding="utf-8"))
     assert record == {
         "runtime": RECORD_OFF["runtime"],
         "elapsed": "7",
@@ -300,9 +299,9 @@ def test_implement_returns_the_planning_off_record_to_planning(tmp_path):
         "bases": RECORD_OFF["bases"],
     }
     assert _factory_files(project) == {
-        "ROADMAP.md", "orchestrator-surface", "plans/01-1-1-door.md", "plans/01-1-1-door.json",
-        "plan-reviews/01-1-1-door-plan-review-1.md",
-        "plan-reviews/01-1-1-door-plan-review-2.md",
+        "roadmaps/dana.md", "orchestrator-surface", "plans/dana/01-1-1-door.md", "plans/dana/01-1-1-door.json",
+        "plan-reviews/dana/01-1-1-door-plan-review-1.md",
+        "plan-reviews/dana/01-1-1-door-plan-review-2.md",
     }
     assert (project / "untracked.txt").exists()  # the working tree stays
 
@@ -322,7 +321,7 @@ def test_start_leaves_a_tracked_change_an_untracked_file_and_an_ignored_file_as_
     result = _rollback(tmp_path, "--project-dir", str(project), "1.1", "start")
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == b'{\n  "version": 4,\n  "position": "start"\n}\n'
+    assert result.stdout == b'{\n  "version": 5,\n  "position": "start"\n}\n'
     # A tracked change, an untracked file and an ignored file stand as they
     # were, byte for byte — the staged addition and the attempt's work in a
     # new directory no less.
@@ -332,7 +331,7 @@ def test_start_leaves_a_tracked_change_an_untracked_file_and_an_ignored_file_as_
     assert _status_outside_factory(project) == before_status  # the index untouched too
     assert git_in(project, "rev-parse", "HEAD").strip() == before_head  # HEAD never moves
     # The attempt's own state is gone: its artifacts, its record, its refs.
-    assert _factory_files(project) == {"ROADMAP.md", "orchestrator-surface"}
+    assert _factory_files(project) == {"roadmaps/dana.md", "orchestrator-surface"}
     assert git_in(project, "for-each-ref", "--format=%(refname)",
                   "refs/orchestrator-iteration/").split() == []
 
@@ -382,10 +381,10 @@ def _crash_after(monkeypatch: pytest.MonkeyPatch, steps: list[str], count: int) 
 ])
 def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, monkeypatch, position, crash_at):
     record = _RECORD_OF_POSITION[position]
-    call = "reviews/code_reviewer-01-1-1-door-review-1"
+    call = "reviews/dana/code_reviewer-01-1-1-door-review-1"
     clean = _project(tmp_path / "clean", record=record)
     _lay_pending_call(clean, call)
-    run_data.rollback(clean, roadmap="ROADMAP", task="1.1", position=position)
+    run_data.rollback(clean, roadmap="dana", task="1.1", position=position)
     end_state = _state_of(clean)
 
     crashed = _project(tmp_path / "crashed", record=record)
@@ -393,18 +392,18 @@ def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, m
     with pytest.raises(RuntimeError, match="injected crash"):
         with pytest.MonkeyPatch.context() as mp:
             _crash_after(mp, _STEPS[position], crash_at)
-            run_data.rollback(crashed, roadmap="ROADMAP", task="1.1", position=position)
+            run_data.rollback(crashed, roadmap="dana", task="1.1", position=position)
     if crash_at == 1:
         # The call goes first: it is gone while the record still stands whole.
         assert not pending.message.exists()
         assert not pending.sent.exists()
-        sidecar = crashed / ".ai-factory" / "plans" / "01-1-1-door.json"
+        sidecar = crashed / ".ai-factory" / "plans" / "dana" / "01-1-1-door.json"
         assert json.loads(sidecar.read_text(encoding="utf-8")) == record
     # The position is still listed for the crashed project, or the crash ate
     # the last step and the state already is the end state.
     assert position in _positions(crashed) or _state_of(crashed) == end_state
     try:
-        run_data.rollback(crashed, roadmap="ROADMAP", task="1.1", position=position)
+        run_data.rollback(crashed, roadmap="dana", task="1.1", position=position)
     except RunDataRefusal:
         pass  # nothing of the attempt remains to take a position
     assert _state_of(crashed) == end_state
@@ -418,10 +417,10 @@ def test_a_crash_after_each_step_is_finished_by_the_repeated_command(tmp_path, m
 @pytest.mark.parametrize("position", list(_RECORD_OF_POSITION))
 def test_a_rollback_removes_the_task_s_pending_call_and_leaves_another_task_s(tmp_path, position):
     project = _project(tmp_path, record=_RECORD_OF_POSITION[position])
-    own = _lay_pending_call(project, "reviews/code_reviewer-01-1-1-door-review-1")
-    other = _lay_pending_call(project, "reviews/code_reviewer-02-1-2-plain-review-1")
+    own = _lay_pending_call(project, "reviews/dana/code_reviewer-01-1-1-door-review-1")
+    other = _lay_pending_call(project, "reviews/dana/code_reviewer-02-1-2-plain-review-1")
 
-    run_data.rollback(project, roadmap="ROADMAP", task="1.1", position=position)
+    run_data.rollback(project, roadmap="dana", task="1.1", position=position)
 
     assert not own.message.exists()
     assert not own.sent.exists()

@@ -4,11 +4,9 @@
 
 The orchestrator works with any project, provided it has a handful of files under `.ai-factory/` and an initialized git repository.
 
-`ROADMAP.md` — the list of tasks as markdown checkboxes. The orchestrator reads them top to bottom and picks the first unchecked one. Completed ones are marked `[x]` automatically before the task's commit, which carries the mark and the task's time: ` [<m>m <s>s]`, or ` [<h>h <m>m <s>s]` from an hour up, appended to the line, the task's `elapsed` ([What the record holds](../resume.md#what-the-record-holds)).
+`roadmaps/<slug>.md` — a person's or a team's roadmap, the list of tasks as markdown checkboxes. The orchestrator reads them top to bottom and picks the first unchecked one. Completed ones are marked `[x]` automatically before the task's commit, which carries the mark and the task's time: ` [<m>m <s>s]`, or ` [<h>h <m>m <s>s]` from an hour up, appended to the line, the task's `elapsed` ([What the record holds](../resume.md#what-the-record-holds)).
 
-`ROADMAP_TESTS.md` — the equivalent file for test tasks, in the same format, phases included, read only when tests are run: `orchestrator test` derives it from the roadmap, and `orchestrator run test` walks the one its scenario's declared `roadmap` argument names. A separate file keeps test tasks apart from the main roadmap.
-
-A run's target can also be a named roadmap under `.ai-factory/roadmaps/` — a specific developer's personal queue instead of the shared `ROADMAP.md`. The script engine selects the roadmap by its `roadmap_path` setting, and the scenario engine by the `roadmap` argument its scenario declares ([Named roadmaps](../named-roadmaps.md#a-run-names-its-roadmap)).
+A project holds one for each person or team that works on it. The script engine selects the roadmap by its `roadmap_path` setting, and the scenario engine by the `roadmap` argument its scenario declares ([Named roadmaps](../named-roadmaps.md#a-run-names-its-roadmap)).
 
 `ARCHITECTURE.md` — an optional file describing module structure, layer boundaries, and dependency rules in detail. When present, both the planner and the implementer treat it as a hard requirement for file placement.
 
@@ -55,7 +53,7 @@ Phases are optional. A roadmap without headings works normally, and with a plann
 
 ## Breakpoint
 
-To stop the orchestrator after a specific task, insert a `---STOP---` marker into `ROADMAP.md`:
+To stop the orchestrator after a specific task, insert a `---STOP---` marker into the roadmap:
 
 ```markdown
 - [ ] **Task A** — ...

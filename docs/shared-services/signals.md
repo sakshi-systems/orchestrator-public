@@ -12,9 +12,7 @@ The script engine's signals are its own:
 
 In the scenario engine the words are those the role's step declares ([Role answers](../scenario-engine/reference.md#role-answers)). The shipped scenarios declare `PLAN_REVIEW_PASS` for a plan review that passes, and `REVIEW_PASS` for a code review that passes.
 
-Both engines share the rest:
-- `TEST_PASS` ends a test run's output when the test command exits 0;
-- `ESCALATION` ends the answer of any role that stops on a decision outside its authority ([Escalation](escalation.md)), and so does the answer of a head a scenario calls.
+Both engines share the last: `ESCALATION` ends the answer of any role that stops on a decision outside its authority ([Escalation](escalation.md)), and so does the answer of a head a scenario calls.
 
 A reader recognises a signal when it stands as an exact line among the answer's last five lines, so stray text after it does not hide it. A review without its pass is a review with findings. An empty answer is no answer at all: the run halts rather than count it ([Fault handling](../concepts/fault-handling.md)).
 

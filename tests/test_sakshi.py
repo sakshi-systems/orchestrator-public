@@ -2119,8 +2119,9 @@ def test_compaction_runs_without_a_daemon(tmp_path) -> None:
 def test_retrospective_runs_without_a_daemon(tmp_path) -> None:
     repository = tmp_path / "dépôt"
     memory = repository / ".ai-factory"
-    memory.mkdir(parents=True)
-    (memory / "ROADMAP.md").write_text("- [x] finished\n" * 60, encoding="utf-8")
+    roadmap = memory / "roadmaps" / "alice.md"
+    roadmap.parent.mkdir(parents=True)
+    roadmap.write_text("- [x] finished\n" * 60, encoding="utf-8")
     state = tmp_path / "state"
     state.mkdir()
     other = tmp_path / "other"

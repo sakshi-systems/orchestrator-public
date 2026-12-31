@@ -9,12 +9,11 @@ from orchestrator import pipeline as pipeline_module
 from orchestrator.errors import PipelineStopError
 from orchestrator.iteration_ref import (
     make_iteration_commit,
-    ref_name_of,
     remove_iteration_refs,
 )
-from orchestrator.pipeline import IMPLEMENT_MODE
 from orchestrator.ports import Repository
 from orchestrator.repositories import commit_task, find_run_tree
+from orchestrator.roles import AgentRole
 from tests.conftest import git_in
 from tests.fakes import FakeAgentBackend, common_settings, orchestrator_config
 
@@ -28,8 +27,8 @@ def _repo(tmp_path):
     (project / "ignored-tracked.txt").write_text("tracked though ignored\n")
     (project / ".gitignore").write_text("*.log\nignored-tracked.txt\n")
     factory = project / ".ai-factory"
-    (factory / "plans").mkdir(parents=True)
-    (factory / "plans" / "01-slug.md").write_text("# Plan\n")
+    (factory / "plans" / "dana").mkdir(parents=True)
+    (factory / "plans" / "dana" / "01-slug.md").write_text("# Plan\n")
     git_in(project, "init", "-q", "-b", "main", ".")
     git_in(project, "config", "user.email", "test@example.com")
     git_in(project, "config", "user.name", "Test")
@@ -69,20 +68,20 @@ def test_the_commit_s_parent_is_the_base_and_its_tree_holds_what_the_add_stages(
     git_in(project, "rm", "-q", "tracked.txt")  # a deletion the add stages
     (project / "new.txt").write_text("an untracked file until the add\n")
     (project / "scratch.log").write_text("untracked and ignored, never staged\n")
-    (project / ".ai-factory" / "plans" / "01-slug.json").write_text("{}")
+    (project / ".ai-factory" / "plans" / "dana" / "01-slug.json").write_text("{}")
     git_in(project, "add", "-A")
 
-    state = make_iteration_commit(_repository(project), "01-slug", 1, base)
+    state = make_iteration_commit(_repository(project), "dana/01-slug", 1, base)
 
     assert state.base == base
-    assert state.ref == "refs/orchestrator-iteration/01-slug"
+    assert state.ref == "refs/orchestrator-iteration/dana/01-slug"
     assert state.commit
     assert _parents_of(project, state.commit) == [state.commit, base]
     paths = _paths_of(project, state.commit)
     assert "new.txt" in paths  # the untracked file the add staged
     assert "ignored-tracked.txt" in paths  # tracked, though .gitignore matches it
-    assert ".ai-factory/plans/01-slug.md" in paths  # the run's artifacts are held beside the code
-    assert ".ai-factory/plans/01-slug.json" in paths
+    assert ".ai-factory/plans/dana/01-slug.md" in paths  # the run's artifacts are held beside the code
+    assert ".ai-factory/plans/dana/01-slug.json" in paths
     assert "tracked.txt" not in paths  # the deletion the add staged
     assert "scratch.log" not in paths  # untracked and ignored, never staged
     assert git_in(project, "rev-parse", "HEAD").strip() == base  # HEAD does not move
@@ -92,31 +91,17 @@ def test_a_second_iteration_moves_the_ref_to_a_commit_whose_parent_is_still_the_
     project, base, origin = _repo(tmp_path)
     (project / "first.txt").write_text("one\n")
     git_in(project, "add", "-A")
-    first = make_iteration_commit(_repository(project), "01-slug", 1, base)
+    first = make_iteration_commit(_repository(project), "dana/01-slug", 1, base)
 
     (project / "second.txt").write_text("two\n")
     git_in(project, "add", "-A")
-    second = make_iteration_commit(_repository(project), "01-slug", 2, base)
+    second = make_iteration_commit(_repository(project), "dana/01-slug", 2, base)
 
     assert second.commit != first.commit
     assert _parents_of(project, second.commit) == [second.commit, base]
-    assert git_in(project, "rev-parse", "refs/orchestrator-iteration/01-slug").strip() == second.commit
+    assert git_in(project, "rev-parse", "refs/orchestrator-iteration/dana/01-slug").strip() == second.commit
     paths = _paths_of(project, second.commit)
     assert "first.txt" in paths and "second.txt" in paths  # each holds the whole state since the base
-
-
-def test_a_named_roadmap_s_plan_carries_its_segment_in_the_ref(tmp_path):
-    project, base, origin = _repo(tmp_path)
-    (project / ".ai-factory" / "plans" / "john-doe").mkdir()
-    plan = project / ".ai-factory" / "plans" / "john-doe" / "01-slug.md"
-    plan.write_text("# Plan\n")
-    (project / "work.txt").write_text("work\n")
-    git_in(project, "add", "-A")
-
-    state = make_iteration_commit(_repository(project), ref_name_of(project, plan), 1, base)
-
-    assert state.ref == "refs/orchestrator-iteration/john-doe/01-slug"
-    assert git_in(project, "rev-parse", state.ref).strip() == state.commit
 
 
 class _TaskStub:
@@ -126,14 +111,15 @@ class _TaskStub:
     line_number = 0
 
 
-class _RecordingVerifier:
-    """Records verify calls and passes."""
+class _RecordingReviewer:
+    """Stands for the code reviewer: records review calls and passes."""
 
     def __init__(self):
+        self.session_id = None
         self.calls = []
 
-    def verify(self, plan_path, out_path, prev_out_path, implementer_answer_path, iteration_states):
-        self.calls.append(("verify", plan_path, out_path, prev_out_path, implementer_answer_path, iteration_states))
+    def review(self, plan_path, review_path, prev_review_path=None, implementer_answer_path=None, *, iteration_states):
+        self.calls.append(("review", plan_path, review_path, prev_review_path, implementer_answer_path, iteration_states))
         return True
 
 
@@ -143,32 +129,32 @@ def _flow_at_implemented(tmp_path, monkeypatch):
     monkeypatch.setattr(landing_module, "mark_done", lambda *a, **k: None)
     monkeypatch.setattr(landing_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
-    plan = project / ".ai-factory" / "plans" / "01-slug.md"
+    plan = project / ".ai-factory" / "plans" / "dana" / "01-slug.md"
     plan.with_suffix(".json").write_text(json.dumps({"runtime": "claude", "step": "implemented:1"}))
-    (project / ".ai-factory" / "plan-reviews").mkdir()
-    (project / ".ai-factory" / "plan-reviews" / "01-slug-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
-    (project / ".ai-factory" / "reviews").mkdir()
+    (project / ".ai-factory" / "plan-reviews" / "dana").mkdir(parents=True)
+    (project / ".ai-factory" / "plan-reviews" / "dana" / "01-slug-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
+    (project / ".ai-factory" / "reviews" / "dana").mkdir(parents=True)
     config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
     return project, plan, config, base
 
 
-def test_a_resume_at_implemented_makes_the_commit_and_passes_the_state_to_verify(tmp_path, monkeypatch):
+def test_a_resume_at_implemented_makes_the_commit_and_passes_the_state_to_the_review(tmp_path, monkeypatch):
     project, plan, config, base = _flow_at_implemented(tmp_path, monkeypatch)
-    verifier = _RecordingVerifier()
-    mode = IMPLEMENT_MODE._replace(verify=IMPLEMENT_MODE.verify._replace(make_verifier=lambda reviewer, project_dir: verifier))
+    reviewer = _RecordingReviewer()
+    monkeypatch.setattr(pipeline_module, "CodeReviewer", lambda project_dir, backend: reviewer)
 
     pipeline_module.process_task(
-        project, _TaskStub(), 1, config, mode,
+        project, _TaskStub(), 1, config,
         backend=FakeAgentBackend(), alerts=common_settings(), tree=_tree(project),
     )
 
-    (kind, *call) = verifier.calls[-1]
-    assert kind == "verify"
+    (kind, *call) = reviewer.calls[-1]
+    assert kind == "review"
     states = call[-1]
     assert isinstance(states, tuple)
     state, = states  # the tree is one repository: the tuple holds its state alone
     assert state.base == base
-    assert state.ref == "refs/orchestrator-iteration/01-slug"
+    assert state.ref == "refs/orchestrator-iteration/dana/01-slug"
     assert _parents_of(project, state.commit) == [state.commit, base]
     # The task ended, so the ref is gone from the clone.
     listed = git_in(project, "for-each-ref", "--format=%(refname)", "refs/orchestrator-iteration/")
@@ -184,11 +170,11 @@ def test_the_removal_takes_the_task_s_iteration_ref(tmp_path, capsys):
     project, base, origin = _repo(tmp_path)
     (project / "work.txt").write_text("work\n")
     git_in(project, "add", "-A")
-    state = make_iteration_commit(_repository(project), "01-slug", 1, base)
+    state = make_iteration_commit(_repository(project), "dana/01-slug", 1, base)
     listed = git_in(project, "for-each-ref", "--format=%(refname)", "refs/orchestrator-iteration/")
     assert listed.split() == [state.ref]
 
-    remove_iteration_refs(project, _tree(project), project / ".ai-factory" / "plans" / "01-slug.md")
+    remove_iteration_refs(_tree(project), project / ".ai-factory" / "plans" / "dana" / "01-slug.md")
 
     listed = git_in(project, "for-each-ref", "--format=%(refname)", "refs/orchestrator-iteration/")
     assert listed.split() == []
@@ -198,24 +184,20 @@ def test_the_removal_takes_the_task_s_iteration_ref(tmp_path, capsys):
 def test_a_task_that_stops_before_it_ends_leaves_its_refs(tmp_path, monkeypatch):
     project, plan, config, base = _flow_at_implemented(tmp_path, monkeypatch)
 
-    class _FailingVerifier:
-        def verify(self, plan_path, out_path, prev_out_path, implementer_answer_path, iteration_states):
-            out_path.write_text("The work failed the review.")
-            return False
+    def findings(call):
+        if call.role is AgentRole.CODE_REVIEWER:
+            return "The work failed the review."
 
-    mode = IMPLEMENT_MODE._replace(
-        verify=IMPLEMENT_MODE.verify._replace(make_verifier=lambda reviewer, project_dir: _FailingVerifier()),
-    )
     config = orchestrator_config(max_iterations=1, plan_review_iterations=1, enable_phase_sessions=False)
 
     with pytest.raises(PipelineStopError):
         pipeline_module.process_task(
-            project, _TaskStub(), 1, config, mode,
-            backend=FakeAgentBackend(), alerts=common_settings(), tree=_tree(project),
+            project, _TaskStub(), 1, config,
+            backend=FakeAgentBackend(on_call=findings), alerts=common_settings(), tree=_tree(project),
         )
 
     listed = git_in(project, "for-each-ref", "--format=%(refname)", "refs/orchestrator-iteration/")
-    assert listed.split() == ["refs/orchestrator-iteration/01-slug"]  # the local ref stays
+    assert listed.split() == ["refs/orchestrator-iteration/dana/01-slug"]  # the local ref stays
 
 
 # ---------------------------------------------------------------------------
@@ -232,8 +214,8 @@ def _linked_project(tmp_path):
     git_in(shared, "init", "-q", "-b", "main", ".")
     git_in(shared, "config", "user.email", "shared@example.com")
     git_in(shared, "config", "user.name", "Shared")
-    (shared / "ai" / "p1" / "plans").mkdir(parents=True)
-    (shared / "ai" / "p1" / "plans" / "01-slug.md").write_text("# Plan\n")
+    (shared / "ai" / "p1" / "plans" / "dana").mkdir(parents=True)
+    (shared / "ai" / "p1" / "plans" / "dana" / "01-slug.md").write_text("# Plan\n")
     (shared / "ai" / "p1" / "notes.md").write_text("a folder file an attempt deletes\n")
     (shared / "ai" / "p2").mkdir(parents=True)
     git_in(shared, "add", "-A")
@@ -270,7 +252,7 @@ def test_a_foreign_staged_change_outside_the_folder_stays_out_of_the_commit_and_
     (project / "work.txt").write_text("work\n")
     (shared / "ai" / "p2" / "y").write_text("another head's change\n")
     git_in(shared, "add", "ai/p2/y")  # staged by another head, outside the folder
-    (project / ".ai-factory" / "plans" / "01-slug.json").write_text("{}")  # the task's artifact, inside the folder
+    (project / ".ai-factory" / "plans" / "dana" / "01-slug.json").write_text("{}")  # the task's artifact, inside the folder
 
     commit_task(find_run_tree(project), "The task's title")
 
@@ -278,24 +260,24 @@ def test_a_foreign_staged_change_outside_the_folder_stays_out_of_the_commit_and_
     assert git_in(project, "log", "-1", "--format=%s").strip() == "The task's title"
     assert git_in(shared, "log", "-1", "--format=%s").strip() == "The task's title"
     paths = _paths_of(shared, git_in(shared, "rev-parse", "HEAD").strip())
-    assert "ai/p1/plans/01-slug.json" in paths  # the folder's change is the task's commit
+    assert "ai/p1/plans/dana/01-slug.json" in paths  # the folder's change is the task's commit
     assert "ai/p2/y" not in paths  # the foreign staged change is not
     assert "A  ai/p2/y" in git_in(shared, "status", "--porcelain").splitlines()  # it stays staged, untouched
     assert git_in(shared, "rev-parse", "HEAD").strip() in git_in(shared, "ls-remote", str(shared_origin), "refs/heads/main")
 
 
 def test_the_flow_makes_and_removes_the_iteration_s_state_in_each_repository(tmp_path, monkeypatch):
-    """A run whose tree is two repositories: the verify loop stages and commits
-    the iteration's state in each, the verifier reads the states of both — the
+    """A run whose tree is two repositories: the implement loop stages and commits
+    the iteration's state in each, the code reviewer reads the states of both — the
     project's first, the other's after — and the task's end removes the ref in
     each — the other repository's name carrying the folder, its commit holding
     the folder's state alone."""
     project, shared, _shared_base, _shared_origin = _linked_project(tmp_path)
     factory = project / ".ai-factory"
-    (factory / "plans" / "01-slug.json").write_text(json.dumps({"runtime": "claude", "step": "implemented:1"}))
-    (factory / "plan-reviews").mkdir()
-    (factory / "plan-reviews" / "01-slug-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
-    (factory / "reviews").mkdir()
+    (factory / "plans" / "dana" / "01-slug.json").write_text(json.dumps({"runtime": "claude", "step": "implemented:1"}))
+    (factory / "plan-reviews" / "dana").mkdir(parents=True)
+    (factory / "plan-reviews" / "dana" / "01-slug-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
+    (factory / "reviews" / "dana").mkdir(parents=True)
     (shared / "ai" / "p2" / "y").write_text("another head's change\n")
     git_in(shared, "add", "ai/p2/y")  # staged by another head, outside the folder
 
@@ -303,34 +285,33 @@ def test_the_flow_makes_and_removes_the_iteration_s_state_in_each_repository(tmp
     monkeypatch.setattr(landing_module, "commit_task", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_module, "report", lambda *a, **k: None)
 
-    class _CapturingVerifier:
+    class _CapturingReviewer:
         def __init__(self):
+            self.session_id = None
             self.states = []
             self.other_commit = ""
 
-        def verify(self, plan_path, out_path, prev_out_path, implementer_answer_path, iteration_states):
+        def review(self, plan_path, review_path, prev_review_path=None, implementer_answer_path=None, *, iteration_states):
             self.states.append(iteration_states)
-            self.other_commit = git_in(shared, "rev-parse", "refs/orchestrator-iteration/ai/p1/01-slug").strip()
+            self.other_commit = git_in(shared, "rev-parse", "refs/orchestrator-iteration/ai/p1/dana/01-slug").strip()
             return True
 
-    verifier = _CapturingVerifier()
-    mode = IMPLEMENT_MODE._replace(
-        verify=IMPLEMENT_MODE.verify._replace(make_verifier=lambda reviewer, project_dir: verifier),
-    )
+    reviewer = _CapturingReviewer()
+    monkeypatch.setattr(pipeline_module, "CodeReviewer", lambda project_dir, backend: reviewer)
     config = orchestrator_config(max_iterations=3, enable_phase_sessions=False)
 
     pipeline_module.process_task(
-        project, _TaskStub(), 1, config, mode,
+        project, _TaskStub(), 1, config,
         backend=FakeAgentBackend(), alerts=common_settings(), tree=find_run_tree(project),
     )
 
-    states = verifier.states[-1]
+    states = reviewer.states[-1]
     assert [s.repository.folder for s in states] == [None, "ai/p1/"]  # each repository's state, the project's first
-    assert states[0].ref == "refs/orchestrator-iteration/01-slug"
-    assert states[1].ref == "refs/orchestrator-iteration/ai/p1/01-slug"
-    assert _paths_of(shared, verifier.other_commit) == {
-        "README.md", "ai/p1/notes.md", "ai/p1/plans/01-slug.md", "ai/p1/plans/01-slug.json",
-        "ai/p1/plan-reviews/01-slug-plan-review-1.md",
+    assert states[0].ref == "refs/orchestrator-iteration/dana/01-slug"
+    assert states[1].ref == "refs/orchestrator-iteration/ai/p1/dana/01-slug"
+    assert _paths_of(shared, reviewer.other_commit) == {
+        "README.md", "ai/p1/notes.md", "ai/p1/plans/dana/01-slug.md", "ai/p1/plans/dana/01-slug.json",
+        "ai/p1/plan-reviews/dana/01-slug-plan-review-1.md",
     }  # the folder's staged state alone; ai/p2/y never enters
     assert "A  ai/p2/y" in git_in(shared, "status", "--porcelain").splitlines()  # it stays staged
     # The task ended: each repository's iteration ref is gone.

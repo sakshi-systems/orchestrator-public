@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from orchestrator.artifact_layout import next_number
+from orchestrator.artifact_layout import artifact_dir, next_number
 from orchestrator.errors import HaltError
 from orchestrator.protocol import _read_sessions, _write_artifact, _write_session
 from orchestrator import landing, pipeline
@@ -18,8 +18,7 @@ from orchestrator.agents import SpecLayer, _load_prompt
 from orchestrator.instructions import load_shared_prompt
 from orchestrator.config import role_runtimes
 from orchestrator.errors import EscalationError
-from orchestrator.layout import _artifact_subdir, _tests_sibling
-from orchestrator.pipeline import IMPLEMENT_MODE, TEST_MODE, _artifact_dir, process_task
+from orchestrator.pipeline import process_task
 from orchestrator.ports import Repository
 from orchestrator.roles import AgentRole
 from orchestrator.roadmap import parse_roadmap
@@ -101,32 +100,27 @@ def flow(tmp_path, monkeypatch):
     subprocess.run(["git", "add", ".gitkeep"], cwd=str(tmp_path), check=True)
     subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=str(tmp_path), check=True)
 
-    def prepare(*, runtime="claude", named=False, test_mode=False, prefix="1"):
-        base = TEST_MODE if test_mode else IMPLEMENT_MODE
-        roadmap_relpath = "roadmaps/developer.md" if named else "ROADMAP.md"
-        if test_mode:
-            roadmap_relpath = _tests_sibling(roadmap_relpath)
-        mode = base._replace(roadmap_relpath=roadmap_relpath, artifact_subdir=_artifact_subdir(roadmap_relpath))
-        roadmap = tmp_path / ".ai-factory" / roadmap_relpath
+    def prepare(*, runtime="claude", prefix="1"):
+        config = orchestrator_config(runtime=runtime)
+        roadmap = tmp_path / ".ai-factory" / config.roadmap_path
         roadmap.parent.mkdir(parents=True, exist_ok=True)
         roadmap.write_text("# Work\n\n- [ ] **Runtime task** — Complete task context\n")
         task = parse_roadmap(roadmap).tasks[0]
-        plans = _artifact_dir(tmp_path, mode, "plans")
-        prd = _artifact_dir(tmp_path, mode, "plan-reviews")
-        output = _artifact_dir(tmp_path, mode, mode.verify.output_dirname)
+        plans = artifact_dir(tmp_path, "plans", "dana")
+        prd = artifact_dir(tmp_path, "plan-reviews", "dana")
+        output = artifact_dir(tmp_path, "reviews", "dana")
         for directory in (plans, prd, output):
             directory.mkdir(parents=True, exist_ok=True)
-        config = orchestrator_config(runtime=runtime)
-        return SimpleNamespace(project=tmp_path, task=task, mode=mode, roadmap=roadmap,
+        return SimpleNamespace(project=tmp_path, task=task, roadmap=roadmap,
                                plan=plans / f"{prefix}-{task.slug}.md", prd=prd, output=output,
-                               config=config)
+                               config=config, choices={})
 
     return prepare
 
 
 def _seed(flow, record=None, *, markdown=True):
     if markdown:
-        flow.plan.write_text("# Plan\n\n## Test Command\n`true`\n")
+        flow.plan.write_text("# Plan\n")
     if record is not None:
         flow.plan.with_suffix(".json").write_text(json.dumps(record))
 
@@ -153,13 +147,13 @@ def _backend(flow):
             return "PLAN_REVIEW_PASS"
         if call.role is AgentRole.CODE_REVIEWER:
             return "REVIEW_PASS"
-        return "# Plan\n\n## Test Command\n`true`\n"
+        return "# Plan\n"
     return FakeAgentBackend(on_call=write)
 
 
 def _run(flow, backend, *, phase=None):
     return process_task(flow.project, flow.task, next_number(flow.plan.parent), flow.config,
-                        flow.mode, phase_session_id=phase, backend=backend, alerts=common_settings(),
+                        phase_session_id=phase, **flow.choices, backend=backend, alerts=common_settings(),
                         tree=(Repository(directory=flow.project, folder=None),))
 
 
@@ -177,7 +171,7 @@ def _assert_planner_assignment(call, flow):
     assert "Return the plan as your answer." in call.prompt
     assert str(flow.plan) not in call.prompt
     fragments = [
-        _load_prompt(flow.mode.planner_prompt_name),
+        _load_prompt("planner"),
         load_shared_prompt("escalation"),
     ]
     assert all(call.instructions.count(fragment) == 1 for fragment in fragments)
@@ -215,7 +209,7 @@ def replacements(monkeypatch):
     ("plan_review_failed:01", False, "planning:2"),
 ])
 def test_legacy_inference_and_stale_boundaries_normalize_atomically_before_calls(flow, replacements, raw, review, expected):
-    f = flow(named=True)
+    f = flow()
     record = {"planner": " saved planner ", "implementer": "unused impl", "elapsed": "007",
               "plan-reviewer-1": "audit", "optional": {"nested": [None, {"ok": True}]}}
     if raw is not None:
@@ -254,7 +248,7 @@ def test_resume_reads_a_non_ascii_plan_review_as_written(flow, monkeypatch, pass
     f = flow()
     _seed(f, {"runtime": "claude", "step": "plan_reviewed", "planner": "saved", "implementer": "impl-saved"},
           markdown=False)
-    _write_artifact(f.plan, "# План: работа ✓\n\n## Test Command\n`true`\n")
+    _write_artifact(f.plan, "# План: работа ✓\n")
     review_text = "Проблемы — не хватает шага."
     if passed:
         review_text += "\n\nPLAN_REVIEW_PASS\n"
@@ -421,16 +415,15 @@ def test_unfinished_numeric_collision_stops_flow_without_modifying_evidence(flow
 
 
 @pytest.mark.parametrize("runtime", ["claude"])
-@pytest.mark.parametrize("named,test_mode", [(False, False), (True, True)])
 @pytest.mark.parametrize("start,phase", [("fresh", " phase only on first invocation "),
                                         ("resumed", "competing phase")])
 
 
 @pytest.mark.parametrize("plausible", [False, True])
 def test_failed_planning_restarts_exact_group_round_and_known_incoming_identity(
-    flow, monkeypatch, replacements, runtime, named, test_mode, start, phase, plausible,
+    flow, monkeypatch, replacements, runtime, start, phase, plausible,
 ):
-    f = flow(runtime=runtime, named=named, test_mode=test_mode, prefix="1" if start == "resumed" else "01")
+    f = flow(runtime=runtime, prefix="1" if start == "resumed" else "01")
     data = {}
     round_number = 1
     incoming = phase
@@ -501,7 +494,7 @@ def test_failed_planning_restarts_exact_group_round_and_known_incoming_identity(
     final = _read_sessions(f.plan)
     assert final["step"] == "done"
     assert final["planner"] == "planner-sid-1"
-    assert ("code-reviewer" in final) is (not test_mode)
+    assert "code-reviewer" in final
     if data:
         assert final["optional"] == data["optional"]
         assert final["plan-reviewer-1"] == data["plan-reviewer-1"]
@@ -534,8 +527,9 @@ _PLANNING_OFF_ROLES = (AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER)
 
 
 def _planning_off_flow(flow, *, description=None, spec_text=_PLANNING_OFF_SPEC):
-    """A flow whose mode and configuration are wired as the implement loop wires
-    them under planning false, over a task whose description carries the tag."""
+    """A flow whose planner maker, roles and configuration are wired as the implement
+    loop wires them under planning false, over a task whose description carries
+    the tag."""
     f = flow(prefix="01")
     if spec_text is not None:
         spec = f.project / ".ai-factory" / "specs" / "01-thing.md"
@@ -545,13 +539,13 @@ def _planning_off_flow(flow, *, description=None, spec_text=_PLANNING_OFF_SPEC):
         description = "Do the work. Spec: `.ai-factory/specs/01-thing.md`."
     f.roadmap.write_text(f"# Work\n\n- [ ] **Runtime task** — {description}\n")
     task = parse_roadmap(f.roadmap).tasks[0]
-    mode = f.mode._replace(
-        make_planner=lambda project_dir, backend, prompt_name: SpecLayer(project_dir),
-        roles=_PLANNING_OFF_ROLES,
-    )
+    choices = {
+        "make_planner": lambda project_dir, backend: SpecLayer(project_dir),
+        "roles": _PLANNING_OFF_ROLES,
+    }
     config = dataclasses.replace(f.config, planning=False, plan_review_iterations=0)
-    return SimpleNamespace(project=f.project, task=task, mode=mode, roadmap=f.roadmap,
-                           plan=f.plan, prd=f.prd, output=f.output, config=config)
+    return SimpleNamespace(project=f.project, task=task, roadmap=f.roadmap,
+                           plan=f.plan, prd=f.prd, output=f.output, config=config, choices=choices)
 
 
 def test_a_fresh_task_under_planning_off_lays_the_spec_and_calls_two_roles(flow):
@@ -646,7 +640,7 @@ def test_a_resume_keeps_the_recorded_bases_whatever_the_head_now_is(flow, monkey
     def inspect(call):
         observed["bases"] = _read_sessions(f.plan).get("bases")
         observed["iteration_parent"] = subprocess.run(
-            ["git", "rev-list", "--parents", "-n", "1", "refs/orchestrator-iteration/1-runtime-task"],
+            ["git", "rev-list", "--parents", "-n", "1", "refs/orchestrator-iteration/dana/1-runtime-task"],
             cwd=str(f.project), capture_output=True, text=True,
         ).stdout.split()[1:]
         raise RuntimeError("observed verify")

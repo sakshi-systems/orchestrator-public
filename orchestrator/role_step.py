@@ -41,7 +41,7 @@ from .ports import (
     StepResult,
 )
 from .protocol import _has_escalation, _last_signal
-from .scenario_lookup import ResolvedText, fill_template, head_as_prose, text_name
+from .scenario_lookup import ResolvedText, fill_template, head_as_prose
 from .step_outcomes import declared_outcomes, outcome_of
 
 ROLE_PLACEHOLDERS = ("project", "team")
@@ -103,7 +103,7 @@ class RoleStep:
         *,
         project_dir: Path,
         templates: Mapping[str, Path],
-        texts: Mapping[str, ResolvedText],  # resolved name to its text
+        texts: Mapping[str, ResolvedText],  # text name to its text
         player: AgentBackendProtocol,
         team: Sequence[HeadIdentity],
         calls: Path,
@@ -137,10 +137,9 @@ class RoleStep:
             "project": str(self._project_dir),
             "team": "; ".join(head_as_prose(head) for head in self._team),
         })
-        names = (text_name(entry, self._arguments) for entry in call.options.get("texts", ()))
         prompt = compose_assignment(
             role_opening(call.value, str(self._project_dir)),
-            [(resolved, self._texts[resolved].text) for resolved in names],
+            [(entry, self._texts[entry].text) for entry in call.options.get("texts", ())],
             assignment,
         )
         key = self._session_keys.get(call.value)

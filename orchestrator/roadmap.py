@@ -1,4 +1,4 @@
-"""Parse and update .ai-factory/ROADMAP.md files, and take the closed phases
+"""Parse and update a roadmap file, and take the closed phases
 out of a roadmap's text."""
 
 from __future__ import annotations
@@ -29,41 +29,23 @@ NOTE_POINTER = re.compile(r"Phase note: \[.*?\]\(([^)]+)\)")
 _HIGHEST_PRUNED = re.compile(r"^> Highest pruned phase: (\d+)")
 
 
-def roadmap_path_refusal(source: Path, value: object) -> SystemExit:
-    """The refusal of a person's file whose ``roadmap_path`` is not a main
-    roadmap of the set, naming the file and the value as given. The one place
-    its line is spelled."""
-    return SystemExit(
-        f"Invalid 'roadmap_path' in {source}: {value!r} (must be ROADMAP.md or roadmaps/<name>.md)"
-    )
-
-
 def validate_roadmap_path(value: object, source: Path) -> str:
     """The guard a roadmap path passes, in the form the settings take.
 
-    A roadmap is named by its path relative to `.ai-factory`, one of
-    ``ROADMAP.md``, ``ROADMAP_TESTS.md`` and ``roadmaps/<name>.md`` with
-    `<name>` one non-empty path component. The value is normalized with
-    ``str(Path(value))`` — the one place a roadmap value is normalized — and
-    the normalized form is returned, so ``./ROADMAP.md`` comes back as
-    ``ROADMAP.md``. Any other value, a non-string included, raises the line
-    `roadmap_path_refusal` spells for `source`, naming the value as given.
+    A roadmap is named by its path relative to `.ai-factory`, in the one form
+    ``roadmaps/<name>.md`` with `<name>` one non-empty path component. The
+    value is normalized with ``str(Path(value))`` — the one place a roadmap
+    value is normalized — and the normalized form is returned, so
+    ``./roadmaps/alice.md`` comes back as ``roadmaps/alice.md``. Any other
+    value, a non-string included, is refused, naming `source` and the value as
+    given.
     """
     if isinstance(value, str):
         normalized = str(Path(value))
-        if normalized in ("ROADMAP.md", "ROADMAP_TESTS.md"):
-            return normalized
         parts = Path(normalized).parts
         if len(parts) == 2 and parts[0] == "roadmaps" and parts[1].endswith(".md") and len(parts[1]) > len(".md"):
             return normalized
-    raise roadmap_path_refusal(source, value)
-
-
-def is_tests_roadmap(relpath: str) -> bool:
-    """Whether a roadmap is a test roadmap: ``ROADMAP_TESTS.md`` or a path
-    whose stem ends in ``-tests``. It reads a roadmap's path relative to
-    `.ai-factory`, already in its final form, and normalizes nothing."""
-    return relpath == "ROADMAP_TESTS.md" or Path(relpath).stem.endswith("-tests")
+    raise SystemExit(f"Invalid 'roadmap_path' in {source}: {value!r} (must be roadmaps/<name>.md)")
 
 
 @dataclass
@@ -134,7 +116,7 @@ def _heading(stripped: str) -> str | None:
 
 
 def parse_roadmap(path: Path, *, keep_after_breakpoint: bool = False) -> ParseResult:
-    """Parse ROADMAP.md and return ParseResult.
+    """Parse a roadmap file and return ParseResult.
 
     When a ``---STOP---`` marker is present and at least one task follows it,
     only tasks before the marker are returned and ``breakpoint_hit`` is True,
@@ -436,7 +418,7 @@ def _find_task_line(lines: list[str], task: Task) -> int | None:
 
 
 def mark_done(path: Path, task: Task, elapsed_secs: int | None = None) -> None:
-    """Mark a task as completed in ROADMAP.md.
+    """Mark a task as completed in the roadmap.
 
     The unchecked line of the task's title is marked, else the task's own line.
     A task whose line is marked already is left as it is, neither stamped nor

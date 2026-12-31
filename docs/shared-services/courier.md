@@ -2,7 +2,7 @@
 
 ## What it is
 
-The courier is the orchestrator's one peer send. It takes a head's identity — repository, owner and folder — and a text, and attempts to deliver the text to that head's live session. Who the head is, is the caller's to resolve; the courier finds it. Its callers are the run, when a head plays a role of the run ([A head](agent-runtime.md#a-head)) or a step of a scenario calls a head to a closure or a rescue ([The implement scenario](../scenario-engine/implement-scenario.md#how-it-runs)), and the [completion waiter](../launcher/launcher.md#what-it-starts) of a launched `implement` or `test`, which reaches a Codex thread by the Codex send alone, a send the courier holds of its own. The waiter of a launched `run` makes no send.
+The courier is the orchestrator's one peer send. It takes a head's identity — repository, owner and folder — and a text, and attempts to deliver the text to that head's live session. Who the head is, is the caller's to resolve; the courier finds it. Its callers are the run, when a head plays a role of the run ([A head](agent-runtime.md#a-head)) or a step of a scenario calls a head to a closure or a rescue ([The implement scenario](../scenario-engine/implement-scenario.md#how-it-runs)), and the [completion waiter](../launcher/launcher.md#what-it-starts) of a launched `implement`, which reaches a Codex thread by the Codex send alone, a send the courier holds of its own. The waiter of a launched `run` makes no send.
 
 ## Finding the head
 

@@ -850,7 +850,7 @@ def test_each_role_passes_the_exchange_its_artifact_gives(tmp_path):
     review_2 = factory / "reviews" / "john-doe" / "01-slug-review-2.md"
     iteration = IterationState(repository=Repository(directory=Path("project"), folder=None), base="0" * 40, commit="1" * 40, ref="refs/orchestrator-iteration/01-slug")
     backend = FakeAgentBackend(on_call=lambda call: {
-        AgentRole.PLANNER: "# Plan\n\n## Test Command\n`true`\n",
+        AgentRole.PLANNER: "# Plan\n",
     }.get(call.role, "REVIEW_PASS\n" if call.role is not AgentRole.IMPLEMENTER else "Did the work.\n"))
 
     Planner(tmp_path, backend).plan("T", "D", plan_path)

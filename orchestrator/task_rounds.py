@@ -1,11 +1,10 @@
 """The task a scenario's call works on and the rounds kept for it: the lookup of
 a call's task and its group, used by the commands and by the keeping, the halt
 at a record the script engine holds, and the keeping of a round in the task's
-artifacts, which serves a role's answer and a command's test run alike:
-`keep_round`, and `RoundKeeper`, which keeps a role's answer by it. With a
-round the record takes the time its call or command ran, and in the same
-write it takes the account of an escalating role's answer as the task's
-`escalation`, which any other keep removes.
+artifacts, which serves a role's answer: `RoundKeeper` keeps it. With a round
+the record takes the time the role's call ran, and in the same write it takes
+the account of an escalating answer as the task's `escalation`, which any other
+keep removes.
 
 The behaviour is docs/scenario-engine/scenario-engine.md, in its section
 "A role", and docs/shared-services/resume.md, in its section
@@ -17,15 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .artifact_layout import (
-    IMPLEMENT_STEP,
-    PLAN_REVIEW_STEP,
-    PLAN_STEP,
-    REVIEW_STEP,
-    TASK_STEPS,
-    artifact_dir,
-    sidecar_path,
-)
+from .artifact_layout import TASK_STEPS, artifact_dir, sidecar_path
 from .errors import HaltError, RunDataRefusal
 from .layout import _artifact_subdir
 from .ports import TASK
@@ -39,8 +30,6 @@ from .protocol import (
 from .roadmap import Task, find_task, parse_roadmap
 from .run_data import TaskGroup, locate_task
 
-# The steps whose round a role step keeps.
-ROLE_KEPT_STEPS = (PLAN_STEP, PLAN_REVIEW_STEP, IMPLEMENT_STEP, REVIEW_STEP)
 # The way out for a run whose position stands inside a task with no record.
 _START_OVER = "Start the run with --from-start"
 
@@ -91,54 +80,9 @@ def task_group(project_dir: Path, roadmap: str, task: Task, subject: str) -> Tas
     return group
 
 
-def keep_round(
-    project_dir: Path, roadmap: str, group: TaskGroup, *, word: str, place: Sequence[str], text: str,
-    seconds: float, role: str | None,
-) -> None:
-    """Keep `text` as a round of the step `word` in `group`'s artifacts and
-    record, for the roadmap at `roadmap` under `.ai-factory`.
-
-    The record's `rounds` holds, by a step's word, the places that left its
-    rounds, and a round's number is its index there plus one, read from the
-    record and never from the disk. A text from the place of the word's last
-    round is that round again and replaces its file; any other place is a new
-    round. The plan's places are kept as any other word's, while its file is
-    one and each text replaces it.
-
-    `seconds` is the time the call or the command that gave the text took. It is
-    added, rounded to whole seconds, to the record's `elapsed` in the write that
-    records the round, a replaced round's too.
-
-    `role` is the role as the scenario names it where `text` is a role's answer,
-    and `None` where it is a command's test run. A role's answer that escalates
-    writes the record's `escalation` as `<role>: <excerpt> (<path>)`, the path
-    being the kept file's; any other keep removes it, a test run's whatever its
-    output holds. That is part of the same write as the round and the time."""
-    record = _read_sessions(group.plan_path)
-    rounds = record.get("rounds", {})
-    elapsed = int(record.get("elapsed", "0")) + round(seconds)
-    places = rounds.get(word, [])
-    place = list(place)
-    if not places or places[-1] != place:
-        places = [*places, place]
-    files = TASK_STEPS[word]
-    directory = artifact_dir(project_dir, files.dirname, _artifact_subdir(roadmap))
-    # The file comes first: a stop between the two leaves the record as it
-    # was, so the next run takes the same number and lays the same file.
-    path = directory / files.name(group.seq, group.slug, len(places))
-    _write_artifact(path, text)
-    record = {**record, "rounds": {**rounds, word: places}, "elapsed": str(elapsed)}
-    if role is not None and _has_escalation(text):
-        record["escalation"] = f"{role}: {_escalation_excerpt(text)} ({path})"
-    else:
-        record.pop("escalation", None)
-    # The record is written whole: a merge would keep an `escalation` left out.
-    _replace_sessions(group.plan_path, record)
-
-
 class RoundKeeper:
     """`RoundKeeperProtocol` over the task's artifacts and record, for the
-    roadmap at `roadmap` under `.ai-factory`, keeping by `keep_round`."""
+    roadmap at `roadmap` under `.ai-factory`."""
 
     def __init__(self, *, project_dir: Path, roadmap: str) -> None:
         self._project_dir = project_dir
@@ -151,11 +95,45 @@ class RoundKeeper:
         self, named: Mapping[str, str], *, word: str, place: Sequence[str], text: str, seconds: float,
         role: str,
     ) -> None:
+        """Keep `text` as a round of the step `word` in the artifacts and record
+        of the task's group.
+
+        The record's `rounds` holds, by a step's word, the places that left its
+        rounds, and a round's number is its index there plus one, read from the
+        record and never from the disk. A text from the place of the word's last
+        round is that round again and replaces its file; any other place is a new
+        round. The plan's places are kept as any other word's, while its file is
+        one and each text replaces it.
+
+        `seconds` is the time of the call that gave the text. It is added,
+        rounded to whole seconds, to the record's `elapsed` in the write that
+        records the round, a replaced round's too.
+
+        `role` is the role as the scenario names it. An answer that escalates
+        writes the record's `escalation` as `<role>: <excerpt> (<path>)`, the
+        path being the kept file's, and any other keep removes it. That is part
+        of the same write as the round and the time."""
         group = self._group(named, word)
-        keep_round(
-            self._project_dir, self._roadmap, group, word=word, place=place, text=text, seconds=seconds,
-            role=role,
-        )
+        record = _read_sessions(group.plan_path)
+        rounds = record.get("rounds", {})
+        elapsed = int(record.get("elapsed", "0")) + round(seconds)
+        places = rounds.get(word, [])
+        place = list(place)
+        if not places or places[-1] != place:
+            places = [*places, place]
+        files = TASK_STEPS[word]
+        directory = artifact_dir(self._project_dir, files.dirname, _artifact_subdir(self._roadmap))
+        # The file comes first: a stop between the two leaves the record as it
+        # was, so the next run takes the same number and lays the same file.
+        path = directory / files.name(group.seq, group.slug, len(places))
+        _write_artifact(path, text)
+        record = {**record, "rounds": {**rounds, word: places}, "elapsed": str(elapsed)}
+        if _has_escalation(text):
+            record["escalation"] = f"{role}: {_escalation_excerpt(text)} ({path})"
+        else:
+            record.pop("escalation", None)
+        # The record is written whole: a merge would keep an `escalation` left out.
+        _replace_sessions(group.plan_path, record)
 
     def _group(self, named: Mapping[str, str], word: str) -> TaskGroup:
         """The group a round of `word` is kept in. A task with no record halts

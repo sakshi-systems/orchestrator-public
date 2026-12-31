@@ -34,7 +34,7 @@ Who reads is `teams` under `atom` in the project's settings ([Teams](settings.md
 `step` is the name of the lens the step is thought through by, `roadmap-outline` or `roadmap-decompose` for example, so no table from a step of planning to its lens stands anywhere. The atom runs alone as
 
 ```bash
-orchestrator run atom /path/to/project --arg step=roadmap-decompose --arg roadmap=ROADMAP --arg target=phase-12
+orchestrator run atom /path/to/project --arg step=roadmap-decompose --arg roadmap=alice --arg target=phase-12
 ```
 
 and a scenario passes `step` as a value of its own to each call ([A scenario](scenario-engine.md#a-scenario)):

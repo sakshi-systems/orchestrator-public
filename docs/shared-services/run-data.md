@@ -16,14 +16,14 @@ The shape follows `orchestrator-answer`: a head answers a run through that comma
 
 `show` returns what the orchestrator holds for the addressed task or phase as content, each piece under the name of the step that produced it, never under a path.
 
-- **For a task:** where the task stands (not started, underway, escalated or done); under each step of its run, in order, the text of each round: the plan, each plan review, the implementer's answer of each iteration and each review or test run; the escalation when the task stopped on one, with the role that raised it and its text; its deferred observations with their dispositions; and the positions a rollback may take it back to, which are those of the engine that holds the task ([Who holds the task](resume.md#who-holds-the-task)).
+- **For a task:** where the task stands (not started, underway, escalated or done); under each step of its run, in order, the text of each round: the plan, each plan review, the implementer's answer of each iteration and each review; the escalation when the task stopped on one, with the role that raised it and its text; its deferred observations with their dispositions; and the positions a rollback may take it back to, which are those of the engine that holds the task ([Who holds the task](resume.md#who-holds-the-task)).
 - **For a phase:** each task's standing, its escalation where it stopped on one and its deferred observations with their dispositions.
 
 A deferred observation is reported once when reviews of the task carry it with identical text, with where each of them stood, and carries its disposition or none; a remark reworded in a later review is another entry. A task the orchestrator holds nothing for reports where it stands and no steps.
 
 ## What is closed
 
-`closed` tells a fact of the roadmaps and not of a run, and stands here because `show` and `sweep` take the phases it names. It lists the closed phases of every roadmap of the project ([What it is](named-roadmaps.md#what-it-is)), whoever owns it, the test roadmaps included, and gives for each roadmap the lines its closed phases take together. A phase is closed when it holds at least one task and every task of it is done, those past a `---STOP---` counted. A done task that stands under no phase is not listed. A phase's lines run from its heading to the next heading of the levels `##` and `###`, whatever that one names, or to the file's end, so the markers beneath it count as its own. The answer is whole or none: where a roadmap cannot be read, the command fails and prints no list. It names no roadmap, since its answer is about all of them, and it judges nothing: how many lines are too many is whoever's asks.
+`closed` tells a fact of the roadmaps and not of a run, and stands here because `show` and `sweep` take the phases it names. It lists the closed phases of every roadmap of the project ([What it is](named-roadmaps.md#what-it-is)), whoever owns it, and gives for each roadmap the lines its closed phases take together. A phase is closed when it holds at least one task and every task of it is done, those past a `---STOP---` counted. A done task that stands under no phase is not listed. A phase's lines run from its heading to the next heading of the levels `##` and `###`, whatever that one names, or to the file's end, so the markers beneath it count as its own. The answer is whole or none: where a roadmap cannot be read, the command fails and prints no list. It names no roadmap, since its answer is about all of them, and it judges nothing: how many lines are too many is whoever's asks.
 
 ## Rolling a task back
 
@@ -38,7 +38,7 @@ A rollback of a scenario-engine task is given between runs, or by the head whose
 
 ## Sweeping a phase
 
-`sweep` removes the run's artifacts of every task the roadmap lists under the addressed phase, and the refs of those tasks that remain in each repository of [the run's tree](reference/target-project.md#git-repository), and nothing a skill owns. Removing one task's run is a rollback to its first position, not a sweep. It takes a task's test runs whatever its roadmap is named, since `test` walks any roadmap it is given. It refuses a phase that still holds a task that is not done, naming those tasks, so the artifacts of a task in flight are never removed.
+`sweep` removes the run's artifacts of every task the roadmap lists under the addressed phase, and the refs of those tasks that remain in each repository of [the run's tree](reference/target-project.md#git-repository), and nothing a skill owns. Removing one task's run is a rollback to its first position, not a sweep. It refuses a phase that still holds a task that is not done, naming those tasks, so the artifacts of a task in flight are never removed.
 
 ## Disposing of deferred observations
 

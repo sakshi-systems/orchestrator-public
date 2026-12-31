@@ -14,7 +14,7 @@ from .artifact_layout import DISPOSITIONS_DIRNAME, artifact_dir, disposition_nam
 from .errors import HaltError
 
 
-def record_path(project_dir: Path, segment: str | None, seq: str, slug: str) -> Path:
+def record_path(project_dir: Path, segment: str, seq: str, slug: str) -> Path:
     """The task's disposition record's path: the dispositions directory under
     the roadmap's segment, the task's own stem with the record's suffix;
     creates nothing."""

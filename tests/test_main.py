@@ -3,6 +3,7 @@ printed choices, and the usage, layout and command-line helpers around them."""
 
 import dataclasses
 import fcntl
+import inspect
 import itertools
 import json
 import os
@@ -25,19 +26,16 @@ from orchestrator import runtime as runtime_module
 from orchestrator import state
 from orchestrator import surface as surface_module
 from orchestrator import usage as usage_module
-from orchestrator.agents import REVIEW_VERIFY, TEST_RUN_VERIFY, Planner, SpecLayer
+from orchestrator.agents import Planner, SpecLayer
 from orchestrator.errors import EscalationError, HaltError, PipelineStopError, RateLimitError, RunStoppedError, ScenarioRefusal
 from orchestrator.config import OrchestratorConfig, load_config, role_runtimes
 from orchestrator.layout import (
     _artifact_subdir,
     _roadmap_relpath,
-    _tests_sibling,
 )
 from orchestrator.notify import Outcome, compose
 from orchestrator.protocol import _read_sessions
 from orchestrator.pipeline import (
-    TEST_MODE,
-    _artifact_dir,
     _run_summary,
     process_task,
 )
@@ -51,6 +49,7 @@ from orchestrator.agents import _load_prompt
 from orchestrator.instructions import load_shared_prompt
 from orchestrator.ports import Repository, StepResult
 from orchestrator.roles import AgentRole
+from orchestrator.user_slug import USER_SLUG_MISSING
 from tests.conftest import git_in, held_tree_lock
 from orchestrator.roadmap import mark_done
 from orchestrator.exchange import exchange_paths
@@ -67,8 +66,6 @@ from tests.fakes import FakeAgentBackend, FakeUsageWatcher, common_settings, fak
 
 SEQ = "01"
 SLUG = "slug"
-FAIL_PREFIX = "review_failed:"
-FAIL_SUFFIX = "-review-{n}.md"
 
 
 def _dirs(tmp_path: Path) -> tuple[Path, Path]:
@@ -81,9 +78,7 @@ def _dirs(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _call(step_value: str, plan_reviews_dir: Path, artifact_dir: Path) -> str:
-    return _validate_sidecar_step(
-        step_value, SEQ, SLUG, plan_reviews_dir, artifact_dir, FAIL_PREFIX, FAIL_SUFFIX
-    )
+    return _validate_sidecar_step(step_value, SEQ, SLUG, plan_reviews_dir, artifact_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -179,23 +174,10 @@ def _detect_task_step(
     plan_path: Path, plan_reviews_dir: Path, reviews_dir: Path,
     max_iterations: int = DMS_MAX_ITERATIONS,
 ) -> tuple[str, int, Path]:
-    """Detect where a previous implement run stopped: `_detect_step` with `REVIEW_VERIFY`."""
+    """Detect where a previous run stopped: `_detect_step` with Claude's runtime for every role."""
     return _detect_step(
         seq, slug, plan_path, plan_reviews_dir, reviews_dir,
-        REVIEW_VERIFY, max_iterations=max_iterations, runtimes=role_runtimes("claude"),
-        plan_review_iterations=max_iterations,
-    )
-
-
-def _detect_test_task_step(
-    seq: str, slug: str,
-    plan_path: Path, plan_reviews_dir: Path, test_runs_dir: Path,
-    max_iterations: int = DMS_MAX_ITERATIONS,
-) -> tuple[str, int, Path]:
-    """Detect where a previous test run stopped: `_detect_step` with `TEST_RUN_VERIFY`."""
-    return _detect_step(
-        seq, slug, plan_path, plan_reviews_dir, test_runs_dir,
-        TEST_RUN_VERIFY, max_iterations=max_iterations, runtimes=role_runtimes("claude"),
+        max_iterations=max_iterations, runtimes=role_runtimes("claude"),
         plan_review_iterations=max_iterations,
     )
 
@@ -212,15 +194,15 @@ def _flow_repo(project):
 
 
 def _dms_dirs(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Build .ai-factory/{plans,plan-reviews,reviews} and return (plan_reviews_dir, reviews_dir, plan_path).
+    """Build .ai-factory/{plans,plan-reviews,reviews}/dana and return (plan_reviews_dir, reviews_dir, plan_path).
 
-    plan_path points to plans/01-slug.md (not created — caller decides whether to write it).
+    plan_path points to plans/dana/01-slug.md (not created — caller decides whether to write it).
     The project is a git repository with an identity set, so the iteration's
     commit can be made.
     """
-    plans_dir = tmp_path / ".ai-factory" / "plans"
-    plan_reviews_dir = tmp_path / ".ai-factory" / "plan-reviews"
-    reviews_dir = tmp_path / ".ai-factory" / "reviews"
+    plans_dir = tmp_path / ".ai-factory" / "plans" / "dana"
+    plan_reviews_dir = tmp_path / ".ai-factory" / "plan-reviews" / "dana"
+    reviews_dir = tmp_path / ".ai-factory" / "reviews" / "dana"
     plans_dir.mkdir(parents=True)
     plan_reviews_dir.mkdir(parents=True)
     reviews_dir.mkdir(parents=True)
@@ -273,21 +255,21 @@ def test_detect_task_step_sidecar_planned_1_returns_plan_review_1(tmp_path):
     assert returned_path == plan_path
 
 
-def test_detect_task_step_sidecar_implemented_1_returns_review_1(tmp_path):
-    """Should return ("review", 1, plan_path) when sidecar step is "implemented:1"."""
+def test_detect_task_step_sidecar_implemented_2_returns_review_2(tmp_path):
+    """Should return ("review", 2, plan_path) when sidecar step is "implemented:2"."""
     prd, rv, plan_path = _dms_dirs(tmp_path)
     plan_path.write_text("# Plan content")
-    plan_path.with_suffix(".json").write_text(json.dumps({"step": "implemented:1"}))
+    plan_path.with_suffix(".json").write_text(json.dumps({"step": "implemented:2"}))
     step, counter, returned_path = _detect_task_step(
         DMS_SEQ, DMS_SLUG, plan_path, prd, rv
     )
     assert step == "review"
-    assert counter == 1
+    assert counter == 2
     assert returned_path == plan_path
 
 
 def test_detect_task_step_sidecar_review_failed_returns_implement(tmp_path):
-    """Should return ("implement", 2, plan_path) when sidecar step is "review_failed:1" and reviews/01-slug-review-1.md is present."""
+    """Should return ("implement", 2, plan_path) when sidecar step is "review_failed:1" and reviews/dana/01-slug-review-1.md is present."""
     prd, rv, plan_path = _dms_dirs(tmp_path)
     plan_path.write_text("# Plan content")
     plan_path.with_suffix(".json").write_text(json.dumps({"step": "review_failed:1"}))
@@ -301,7 +283,7 @@ def test_detect_task_step_sidecar_review_failed_returns_implement(tmp_path):
 
 
 def test_detect_task_step_sidecar_plan_review_failed_returns_plan(tmp_path):
-    """Should return ("plan", 3, plan_path) when sidecar step is "plan_review_failed:2" and plan-reviews/01-slug-plan-review-2.md is present."""
+    """Should return ("plan", 3, plan_path) when sidecar step is "plan_review_failed:2" and plan-reviews/dana/01-slug-plan-review-2.md is present."""
     prd, rv, plan_path = _dms_dirs(tmp_path)
     plan_path.write_text("# Plan content")
     plan_path.with_suffix(".json").write_text(json.dumps({"step": "plan_review_failed:2"}))
@@ -406,61 +388,6 @@ def test_detect_planned_at_bound_resumes_plan_review(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# _detect_test_task_step tests
-# ---------------------------------------------------------------------------
-
-DTMS_SEQ = "01"
-DTMS_SLUG = "slug"
-
-
-def _dtms_dirs(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Build .ai-factory/{plans,plan-reviews,test-runs} and return (plan_reviews_dir, test_runs_dir, plan_path).
-
-    plan_path points to plans/01-slug.md (not created — caller decides whether to write it).
-    """
-    plans_dir = tmp_path / ".ai-factory" / "plans"
-    plan_reviews_dir = tmp_path / ".ai-factory" / "plan-reviews"
-    test_runs_dir = tmp_path / ".ai-factory" / "test-runs"
-    plans_dir.mkdir(parents=True)
-    plan_reviews_dir.mkdir(parents=True)
-    test_runs_dir.mkdir(parents=True)
-    plan_path = plans_dir / f"{DTMS_SEQ}-{DTMS_SLUG}.md"
-    return plan_reviews_dir, test_runs_dir, plan_path
-
-
-# ---------------------------------------------------------------------------
-# _detect_test_task_step — fresh start and sidecar-driven steps (no git repo needed)
-# ---------------------------------------------------------------------------
-
-
-def test_detect_test_task_step_sidecar_implemented_2_returns_test_run_2(tmp_path):
-    """Should return ("test_run", 2, plan_path) when sidecar step is "implemented:2"."""
-    prd, trd, plan_path = _dtms_dirs(tmp_path)
-    plan_path.write_text("# Plan content")
-    plan_path.with_suffix(".json").write_text(json.dumps({"step": "implemented:2"}))
-    step, counter, returned_path = _detect_test_task_step(
-        DTMS_SEQ, DTMS_SLUG, plan_path, prd, trd
-    )
-    assert step == "test_run"
-    assert counter == 2
-    assert returned_path == plan_path
-
-
-def test_detect_test_task_step_sidecar_test_run_failed_returns_implement(tmp_path):
-    """Should return ("implement", 2, plan_path) when sidecar step is "test_run_failed:1" and test-runs/01-slug-test-1.txt is present."""
-    prd, trd, plan_path = _dtms_dirs(tmp_path)
-    plan_path.write_text("# Plan content")
-    plan_path.with_suffix(".json").write_text(json.dumps({"step": "test_run_failed:1"}))
-    (trd / f"{DTMS_SEQ}-{DTMS_SLUG}-test-1.txt").write_text("test output")
-    step, counter, returned_path = _detect_test_task_step(
-        DTMS_SEQ, DTMS_SLUG, plan_path, prd, trd
-    )
-    assert step == "implement"
-    assert counter == 2
-    assert returned_path == plan_path
-
-
-# ---------------------------------------------------------------------------
 # _run_summary — what the script engine says of a run in an alert's last line
 # ---------------------------------------------------------------------------
 
@@ -491,9 +418,10 @@ def _cli_config() -> OrchestratorConfig:
 
 
 def _run_cli_with(monkeypatch, exc):
-    """Patch load_common_settings/load_config/run_implement/report/argv; return the list report() calls get recorded into."""
+    """Patch user_slug/load_common_settings/load_config/run_implement/report/argv; return the list report() calls get recorded into."""
     recorded = []
 
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "load_common_settings", lambda project_dir, user_slug: common_settings())
     monkeypatch.setattr(main_module, "load_config", lambda project_dir, user_slug, hermes_instances: _cli_config())
 
@@ -565,7 +493,6 @@ def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_p
     def _fail_if_constructed(*args, **kwargs):
         raise AssertionError("agent must not be constructed for an escalated task")
 
-    monkeypatch.setattr(pipeline_module, "Planner", _fail_if_constructed)
     monkeypatch.setattr(pipeline_module, "CodeReviewer", _fail_if_constructed)
     monkeypatch.setattr(pipeline_module, "Implementer", _fail_if_constructed)
     monkeypatch.setattr(pipeline_module, "PlanReviewer", _fail_if_constructed)
@@ -588,7 +515,7 @@ def test_process_task_escalated_sidecar_raises_without_constructing_agents(tmp_p
         line_number = 0
 
     with pytest.raises(EscalationError, match="pick A or B"):
-        process_task(tmp_path, _TaskStub(), 1, config, backend=FakeAgentBackend(), alerts=common_settings(), tree=(Repository(directory=tmp_path, folder=None),))
+        process_task(tmp_path, _TaskStub(), 1, config, make_planner=_fail_if_constructed, backend=FakeAgentBackend(), alerts=common_settings(), tree=(Repository(directory=tmp_path, folder=None),))
 
 
 def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkeypatch):
@@ -605,14 +532,13 @@ def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkey
         def __init__(self, *args, **kwargs):
             self.session_id = None
 
-        def verify(self, plan_path, out_path, prev_out_path, implementer_answer_path, iteration_states):
+        def review(self, plan_path, review_path, prev_review_path=None, implementer_answer_path=None, *, iteration_states):
             return True
 
     class _ImplementerStub:
         def __init__(self, *args, **kwargs):
             self.session_id = None
 
-    monkeypatch.setattr(pipeline_module, "Planner", _RoleStub)
     monkeypatch.setattr(pipeline_module, "CodeReviewer", _RoleStub)
     monkeypatch.setattr(pipeline_module, "Implementer", _ImplementerStub)
 
@@ -636,7 +562,7 @@ def test_process_task_records_done_after_mark_and_before_commit(tmp_path, monkey
         description = "Some description"
         line_number = 0
 
-    process_task(tmp_path, _TaskStub(), 1, config, backend=FakeAgentBackend(), alerts=common_settings(), tree=(Repository(directory=tmp_path, folder=None),))
+    process_task(tmp_path, _TaskStub(), 1, config, make_planner=_RoleStub, backend=FakeAgentBackend(), alerts=common_settings(), tree=(Repository(directory=tmp_path, folder=None),))
 
     assert recorded == ["implemented:1", "done"]
 
@@ -654,28 +580,14 @@ def _write_named_roadmap(project, slug, first_line="> Owner: alice@example.com")
 
 
 # ---------------------------------------------------------------------------
-# _tests_sibling: derive the test-roadmap sibling from the roadmap in play
+# _artifact_subdir: key artifact dirs by the roadmap file's stem
 # ---------------------------------------------------------------------------
-
-
-def test_tests_sibling_named_roadmap_uses_suffix():
-    """Should map a named roadmap to its '-tests' suffixed sibling in the same directory."""
-    assert _tests_sibling("roadmaps/john-doe.md") == "roadmaps/john-doe-tests.md"
-
-
-# ---------------------------------------------------------------------------
-# _artifact_subdir: key artifact dirs by the roadmap file's stem; default pair stays flat
-# ---------------------------------------------------------------------------
-
-
-def test_artifact_subdir_default_roadmap_is_flat():
-    """Should return None for the default 'ROADMAP.md' (byte-stable flat layout)."""
-    assert _artifact_subdir("ROADMAP.md") is None
 
 
 def test_artifact_subdir_named_roadmap_uses_stem():
-    """Should key a named roadmap's artifacts by its stem."""
+    """Should key a named roadmap's artifacts by its stem, kept whole."""
     assert _artifact_subdir("roadmaps/john-doe.md") == "john-doe"
+    assert _artifact_subdir("roadmaps/alice-tests.md") == "alice-tests"
 
 
 # ---------------------------------------------------------------------------
@@ -686,13 +598,12 @@ def test_artifact_subdir_named_roadmap_uses_stem():
 @pytest.mark.parametrize(
     "name, relpath",
     [
-        ("ROADMAP", "ROADMAP.md"),
+        ("ROADMAP", "roadmaps/ROADMAP.md"),
         ("alice", "roadmaps/alice.md"),
     ],
 )
 def test_roadmap_relpath_maps_a_declared_name_to_its_file(name, relpath):
-    """The default pair keeps its flat file; any other name is a roadmap under
-    roadmaps/, a named test roadmap's slug among them."""
+    """Every name, ROADMAP included, is a file under roadmaps/."""
     assert _roadmap_relpath(name) == relpath
 
 
@@ -806,29 +717,6 @@ def test_process_task_phase_session_never_reaches_the_code_reviewer(tmp_path, mo
     assert review_call.session_id is None
 
 
-def test_process_task_test_mode_verifies_by_shell_not_backend(tmp_path, monkeypatch):
-    """Test mode makes exactly the planning, plan-review and implement backend calls; the test run is shell."""
-    _neutralize_side_effects(monkeypatch)
-    _flow_repo(tmp_path)
-
-    def _write(call):
-        if call.role is AgentRole.PLANNER:
-            return "# Plan\n\n## Test Command\n`true`\n"
-        elif call.role is AgentRole.PLAN_REVIEWER:
-            return "Fine\n\nPLAN_REVIEW_PASS"
-
-    backend = FakeAgentBackend(on_call=_write)
-
-    process_task(tmp_path, _TaskStub(), 1, _flow_config(), TEST_MODE, backend=backend, alerts=common_settings(), tree=(Repository(directory=tmp_path, folder=None),))
-
-    assert [c.role for c in backend.calls] == [
-        AgentRole.PLANNER, AgentRole.PLAN_REVIEWER, AgentRole.IMPLEMENTER,
-    ]
-    assert _load_prompt("test-planner") in backend.calls[0].instructions
-    test_run = _artifact_dir(tmp_path, TEST_MODE, "test-runs") / f"{DMS_SEQ}-{DMS_SLUG}-test-1.txt"
-    assert test_run.read_text().rstrip().endswith("TEST_PASS")
-
-
 def test_process_task_runs_each_role_on_its_own_runtime_and_records_the_split(tmp_path, monkeypatch):
     """A run whose roles take two runtimes reaches each role through its own backend and
     the sidecar records each role's runtime, the code reviewer on the runtime roles names."""
@@ -867,10 +755,9 @@ def test_process_task_runs_each_role_on_its_own_runtime_and_records_the_split(tm
 
 
 def _write_loop_roadmaps(project_dir, content=""):
-    factory_dir = project_dir / ".ai-factory"
-    factory_dir.mkdir(exist_ok=True)
-    for name in ("ROADMAP.md", "ROADMAP_TESTS.md"):
-        (factory_dir / name).write_text(content)
+    roadmaps_dir = project_dir / ".ai-factory" / "roadmaps"
+    roadmaps_dir.mkdir(parents=True, exist_ok=True)
+    (roadmaps_dir / "dana.md").write_text(content)
 
 
 def _unexpected_runtime(*args, **kwargs):
@@ -885,51 +772,60 @@ def _hold_usage_watcher(monkeypatch, registered=None, prefix=""):
 
 
 # ---------------------------------------------------------------------------
-# The loops' verify kinds and the run's printed choices
+# The loop's assembly and the run's printed choices
 # ---------------------------------------------------------------------------
 
 
 def _capture_loop_assembly(monkeypatch, project_dir):
-    """Capture the loop's mode, the config it hands on and the runtimes the assembly registers."""
+    """Capture what the loop hands `process_task`, the config it hands on and the runtimes the assembly registers."""
     captured = {"registered": _hold_usage_watcher(monkeypatch)}
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", lambda agents, tell_limits: FakeAgentBackend())
     monkeypatch.setattr(main_module, "CodexAgentBackend", lambda agents=None: FakeAgentBackend())
-    monkeypatch.setattr(
-        main_module, "_run_dynamic_loop",
-        lambda project_dir, roadmap_path, config, process_fn, *, mode, **k:
-        captured.update(mode=mode, config=config),
-    )
+    monkeypatch.setattr(main_module, "process_task", lambda *args, **kwargs: captured.update(handed=kwargs))
+
+    def loop(project_dir, config, process_fn, *, alerts):
+        captured.update(config=config)
+        process_fn(_TaskStub(), 1, None)
+
+    monkeypatch.setattr(main_module, "_run_dynamic_loop", loop)
     _write_loop_roadmaps(project_dir)
     return captured
 
 
+def _assembled(captured, name):
+    """What `process_task` runs with under its keyword `name`: what the loop
+    handed it, or its own default where the loop handed none."""
+    return captured["handed"].get(name, inspect.signature(process_task).parameters[name].default)
+
+
 def test_implement_loop_assembles_the_spec_layer_and_two_roles_under_planning_off(tmp_path, monkeypatch):
-    """The mode's factory builds SpecLayer, its roles are the implementer and the code
+    """The planner's maker builds SpecLayer, the roles are the implementer and the code
     reviewer, and the loop runs on a copy of the configuration whose budget is 0."""
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), planning=False, plan_review_iterations=5)
 
     main_module._implement_loop(tmp_path, config, common_settings())
 
-    planner = captured["mode"].make_planner(tmp_path, FakeAgentBackend(), "planner")
+    planner = _assembled(captured, "make_planner")(tmp_path, FakeAgentBackend())
     assert isinstance(planner, SpecLayer)
-    assert captured["mode"].roles == (AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER)
+    assert _assembled(captured, "roles") == (AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER)
     assert captured["config"].planning is False
     assert captured["config"].plan_review_iterations == 0
     assert config.plan_review_iterations == 5  # the caller's configuration is untouched
 
 
 def test_implement_loop_keeps_the_planner_and_all_four_roles_with_planning_on(tmp_path, monkeypatch):
-    """With planning true nothing differs: the factory builds the Planner, all four
+    """With planning true nothing differs: the maker builds the Planner, all four
     roles stand, and the configuration passes through as it is."""
     captured = _capture_loop_assembly(monkeypatch, tmp_path)
     config = dataclasses.replace(_flow_config(), plan_review_iterations=5)
 
     main_module._implement_loop(tmp_path, config, common_settings())
 
-    planner = captured["mode"].make_planner(tmp_path, FakeAgentBackend(), "planner")
+    planner = _assembled(captured, "make_planner")(tmp_path, FakeAgentBackend())
     assert isinstance(planner, Planner)
-    assert captured["mode"].roles == tuple(AgentRole)
+    assert _assembled(captured, "roles") == tuple(AgentRole)
     assert captured["config"] is config
 
 
@@ -956,12 +852,16 @@ def test_settings_slug_derives_the_slug_where_either_settings_directory_exists(t
     assert main_module._settings_slug(project) == "alice"
 
 
-@pytest.mark.parametrize("directory", ["run-settings", "scenario-settings"])
-def test_cli_hands_load_config_the_derived_slug(monkeypatch, tmp_path, directory):
-    """cli derives the slug where either settings directory exists and hands it to load_config."""
+def test_settings_slug_is_none_where_neither_settings_directory_exists(tmp_path):
+    """A project with neither directory derives no slug for `orchestrator run`, whatever its git identity."""
+    assert main_module._settings_slug(_git_project(tmp_path)) is None
+
+
+def test_cli_hands_load_config_the_derived_slug(monkeypatch, tmp_path):
+    """implement derives its slug with neither settings directory there and hands it to load_config
+    and load_common_settings."""
     project = tmp_path / "project"
     project.mkdir()
-    (project / ".ai-factory" / directory).mkdir(parents=True)
     recorded = []
     recorded_common = []
 
@@ -986,6 +886,23 @@ def test_cli_hands_load_config_the_derived_slug(monkeypatch, tmp_path, directory
     assert recorded_common == ["alice"]
 
 
+def test_cli_ends_implement_with_no_slug_to_derive_and_no_settings_directory(monkeypatch, tmp_path):
+    """implement on a project with neither settings directory ends with the shared no-slug text
+    before any settings are loaded."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: None)
+    monkeypatch.setattr(main_module, "load_common_settings", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "load_config", _unexpected_runtime)
+    monkeypatch.setattr(main_module, "run_implement", _unexpected_runtime)
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "implement", str(project)])
+
+    with pytest.raises(SystemExit) as info:
+        main_module.cli()
+
+    assert str(info.value) == USER_SLUG_MISSING
+
+
 def test_cli_writes_a_run_s_line_out_when_it_is_printed(monkeypatch, tmp_path):
     """A line a run prints into a file is in that file before the run goes on."""
     project = tmp_path / "project"
@@ -997,6 +914,7 @@ def test_cli_writes_a_run_s_line_out_when_it_is_printed(monkeypatch, tmp_path):
         print("a line of the run")
         found.append(log.read_text(encoding="utf-8"))
 
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "load_common_settings", lambda project_dir, user_slug: common_settings())
     monkeypatch.setattr(main_module, "load_config", lambda project_dir, user_slug, hermes_instances: _cli_config())
     monkeypatch.setattr(main_module, "run_implement", _run_implement)
@@ -1030,6 +948,7 @@ def test_make_runtime_builds_each_taken_runtime_and_registers_each_once(tmp_path
         constructed.append(("codex", agents))
         return codex_backend
 
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", claude_factory)
     monkeypatch.setattr(main_module, "CodexAgentBackend", codex_factory)
     config = dataclasses.replace(
@@ -1073,6 +992,7 @@ def test_make_runtime_builds_one_hermes_backend_per_named_instance_and_prints_hi
         constructed.append(("hermes", server, port, key_file))
         return FakeAgentBackend(sid=f"{server}:{port}")
 
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", claude_factory)
     monkeypatch.setattr(main_module, "HermesAgentBackend", hermes_factory)
     monkeypatch.setattr(main_module, "CodexAgentBackend", _unexpected_runtime)
@@ -1133,7 +1053,7 @@ def _passing_backend(plan_review_passes: bool = True, code_review_passes: bool =
             return "Fine\n\nPLAN_REVIEW_PASS" if plan_review_passes else "Findings, no pass"
         if call.role is AgentRole.CODE_REVIEWER:
             return "All good\n\nREVIEW_PASS" if code_review_passes else "Findings, no pass"
-        return "# Plan\n\n## Test Command\n`false`\n"
+        return "# Plan\n"
 
     return FakeAgentBackend(on_call=_write)
 
@@ -1257,7 +1177,7 @@ def test_detect_tagged_pending_is_authoritative(tmp_path, pending, has_plan):
         plan.write_text("# Plausible plan")
     plan.with_suffix(".json").write_text(json.dumps({"runtime": "codex", "step": pending}))
     (prd / f"{DMS_SEQ}-{DMS_SLUG}-plan-review-1.md").write_text("PLAN_REVIEW_PASS")
-    result = _detect_step("02", DMS_SLUG, plan, prd, rv, REVIEW_VERIFY, max_iterations=3, runtimes=role_runtimes("codex"), plan_review_iterations=3)
+    result = _detect_step("02", DMS_SLUG, plan, prd, rv, max_iterations=3, runtimes=role_runtimes("codex"), plan_review_iterations=3)
     assert result == ("plan", int(pending.split(":")[1]), plan)
 
 
@@ -1347,7 +1267,7 @@ def completion_env(tmp_path, monkeypatch):
     events, reports = [], []
     env = SimpleNamespace(
         project=project, proof=tmp_path / "completion.json", events=events,
-        reports=reports, config=dataclasses.replace(_flow_config(), roadmap_path="ROADMAP.md"),
+        reports=reports, config=_flow_config(),
         process=None, scenario_settings=scenario_settings(),
     )
     for name, value in (
@@ -1366,15 +1286,16 @@ def completion_env(tmp_path, monkeypatch):
         events.append("constructor")
         return FakeAgentBackend()
 
-    def process(project_dir, task, index, config, mode, **kwargs):
+    def process(project_dir, task, index, config, **kwargs):
         events.append("process")
         assert config is env.config
         if env.process is not None:
-            return env.process(project_dir, task, mode)
+            return env.process(project_dir, task, config)
         print("FAIL: diagnostic text has no completion authority")
-        mark_done(project_dir / ".ai-factory" / mode.roadmap_relpath, task)
+        mark_done(project_dir / ".ai-factory" / config.roadmap_path, task)
 
     monkeypatch.setattr(main_module, "_with_caffeinate", without_sleep_prevention)
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "load_common_settings", lambda project_dir, user_slug: common_settings())
     monkeypatch.setattr(main_module, "load_config", lambda project_dir, user_slug, hermes_instances: env.config)
     monkeypatch.setattr(
@@ -1397,20 +1318,16 @@ def completion_env(tmp_path, monkeypatch):
         signal.signal(signal.SIGINT, old_handler)
 
 
-def _completion_roadmap(env, mode="implement", named=False, content=""):
-    relpath = "roadmaps/developer.md" if named else "ROADMAP.md"
-    env.config = dataclasses.replace(env.config, roadmap_path=relpath)
-    if mode == "test":
-        relpath = _tests_sibling(relpath)
-    path = env.project / ".ai-factory" / relpath
+def _completion_roadmap(env, content=""):
+    path = env.project / ".ai-factory" / env.config.roadmap_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
     return path
 
 
-def _completion_cli(env, monkeypatch, mode="implement", proof=None, lock_fds=()):
+def _completion_cli(env, monkeypatch, proof=None, lock_fds=()):
     argv = [
-        "orchestrator", mode, str(env.project),
+        "orchestrator", "implement", str(env.project),
         "--completion-file", str(proof or env.proof), "--invocation-id", COMPLETION_ID,
     ]
     for descriptor in lock_fds:
@@ -1427,21 +1344,20 @@ def _assert_completion(env, outcome, proof=None):
     assert not path.with_name(path.name + ".tmp").exists()
 
 
-@pytest.mark.parametrize("mode", ["implement", "test"])
-@pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("queue", ["completed", "pending", "breakpoint"])
-def test_cli_real_effective_queue_proves_exhaustion(completion_env, monkeypatch, capsys, mode, named, queue):
+def test_cli_real_effective_queue_proves_exhaustion(completion_env, monkeypatch, capsys, queue):
     env = completion_env
     content = "" if queue == "empty" else "- [x] **Finished** — already complete\n" if queue == "completed" else "- [ ] **First** — finish first\n"
     if queue == "pending":
         content += "- [ ] **Second** — finish second\n"
     if queue == "breakpoint":
         content += "---STOP---\n- [ ] **Later** — leave pending\n"
-    roadmap = _completion_roadmap(env, mode, named, content)
+    roadmap = _completion_roadmap(env, content=content)
     # A different queue remains pending; only the selected queue establishes proof.
-    other = env.project / ".ai-factory" / ("ROADMAP.md" if named or mode == "test" else "ROADMAP_TESTS.md")
+    other = env.project / ".ai-factory" / "roadmaps/other.md"
+    other.parent.mkdir(parents=True, exist_ok=True)
     other.write_text("- [ ] **Other queue** — leave pending\n")
-    assert _completion_cli(env, monkeypatch, mode) is None
+    assert _completion_cli(env, monkeypatch) is None
     assert main_module.state.queue_exhausted is True
     _assert_completion(env, "SUCCESS")
     count = 0 if queue in ("empty", "completed") else 2 if queue == "pending" else 1
@@ -1454,22 +1370,21 @@ def test_cli_real_effective_queue_proves_exhaustion(completion_env, monkeypatch,
         assert "FAIL: diagnostic text" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("mode", ["implement"])
 @pytest.mark.parametrize("finish_last", [False, True])
-def test_cli_real_manual_stop_never_proves_exhaustion(completion_env, monkeypatch, capsys, mode, finish_last):
+def test_cli_real_manual_stop_never_proves_exhaustion(completion_env, monkeypatch, capsys, finish_last):
     env = completion_env
     content = "- [ ] **First** — finish first\n"
     if not finish_last:
         content += "- [ ] **Remaining** — leave pending\n"
-    roadmap = _completion_roadmap(env, mode, content=content)
+    roadmap = _completion_roadmap(env, content=content)
 
-    def stop(project, task, effective_mode):
+    def stop(project, task, config):
         mark_done(roadmap, task)
         main_module.state.stop_requested = True
         print("SUCCESS: misleading task console output")
 
     env.process = stop
-    assert _completion_cli(env, monkeypatch, mode) is None
+    assert _completion_cli(env, monkeypatch) is None
     assert main_module.state.queue_exhausted is False
     assert env.events == ["constructor", "register:claude", "process"]
     assert env.reports == [Outcome.MANUAL_STOP]
@@ -1478,30 +1393,28 @@ def test_cli_real_manual_stop_never_proves_exhaustion(completion_env, monkeypatc
     assert ("[ ] **Remaining**" in roadmap.read_text()) is not finish_last
 
 
-@pytest.mark.parametrize("mode", ["implement"])
-def test_cli_clears_previous_exhaustion_on_next_run(completion_env, monkeypatch, mode):
+def test_cli_clears_previous_exhaustion_on_next_run(completion_env, monkeypatch):
     env = completion_env
-    roadmap = _completion_roadmap(env, mode)
-    _completion_cli(env, monkeypatch, mode)
+    roadmap = _completion_roadmap(env)
+    _completion_cli(env, monkeypatch)
     _assert_completion(env, "SUCCESS")
     roadmap.write_text("- [ ] **Pending** — leave pending\n")
     main_module.state.stop_requested = True
-    _completion_cli(env, monkeypatch, mode)
+    _completion_cli(env, monkeypatch)
     _assert_completion(env, "FAIL")
     assert main_module.state.queue_exhausted is False
 
 
-@pytest.mark.parametrize("mode", ["implement", "test"])
-def test_cli_escalation_of_the_script_engine_proves_failure(completion_env, monkeypatch, mode):
+def test_cli_escalation_of_the_script_engine_proves_failure(completion_env, monkeypatch):
     env = completion_env
-    _completion_roadmap(env, mode, content="- [ ] **Pending** — unfinished\n")
+    _completion_roadmap(env, content="- [ ] **Pending** — unfinished\n")
 
-    def escalate(project, task, effective_mode):
+    def escalate(project, task, config):
         raise EscalationError("planner: pick A or B")
 
     env.process = escalate
     with pytest.raises(SystemExit) as caught:
-        _completion_cli(env, monkeypatch, mode)
+        _completion_cli(env, monkeypatch)
 
     assert caught.value.code == 0
     assert env.reports == [Outcome.ESCALATED]
@@ -1528,18 +1441,17 @@ def _handed_lock(path, flags=os.O_RDONLY):
     return descriptor
 
 
-@pytest.mark.parametrize("mode", ["implement", "test"])
-def test_cli_of_the_script_engine_holds_the_handed_directory_past_the_proof(completion_env, monkeypatch, tmp_path, mode):
+def test_cli_of_the_script_engine_holds_the_handed_directory_past_the_proof(completion_env, monkeypatch, tmp_path):
     env = completion_env
-    _completion_roadmap(env, mode, content="- [ ] **Pending** — finish it\n")
+    _completion_roadmap(env, content="- [ ] **Pending** — finish it\n")
     directory = tmp_path / "invocation"
     directory.mkdir()
     descriptor = _handed_lock(directory)
     inheritable, held = [], []
 
-    def process(project_dir, task, effective_mode):
+    def process(project_dir, task, config):
         inheritable.append(os.get_inheritable(descriptor))
-        mark_done(project_dir / ".ai-factory" / effective_mode.roadmap_relpath, task)
+        mark_done(project_dir / ".ai-factory" / config.roadmap_path, task)
 
     env.process = process
     write_proof = main_module.write_proof
@@ -1553,7 +1465,7 @@ def test_cli_of_the_script_engine_holds_the_handed_directory_past_the_proof(comp
 
     # Finishing beside a held tree shows that no tree's lock is taken.
     with held_tree_lock(env.project):
-        _completion_cli(env, monkeypatch, mode, lock_fds=(descriptor,))
+        _completion_cli(env, monkeypatch, lock_fds=(descriptor,))
 
     assert inheritable == [False]
     assert held == [True]
@@ -1716,6 +1628,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
             return backend
         return _make
 
+    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     monkeypatch.setattr(main_module, "ClaudeAgentBackend", _builder("claude"))
     monkeypatch.setattr(main_module, "CodexAgentBackend", _builder("codex"))
     monkeypatch.setattr(main_module, "HermesAgentBackend", _builder("hermes"))
@@ -1785,7 +1698,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="ROADMAP", args=(), from_start=False, lock_fds=()):
+def _scenario_cli(env, monkeypatch, name, proof=None, roadmap="dana", args=(), from_start=False, lock_fds=()):
     """Run `name` through `cli()`; `roadmap` names the declared `roadmap`
     argument's value and is given as any declared argument is, before `args`."""
     argv = [
@@ -1964,7 +1877,7 @@ def test_run_scenario_keys_the_record_by_the_arguments_in_declared_order(complet
     _completion_roadmap(env)
     paths = _record_paths(monkeypatch)
     _scenario_cli(env, monkeypatch, "two-args", args=["second=b", "first=a"])
-    assert [path.parts[-5:] for path in paths] == [("two-args", "a", "b", "ROADMAP", "record.json")]
+    assert [path.parts[-5:] for path in paths] == [("two-args", "a", "b", "dana", "record.json")]
 
 
 def _start_points(monkeypatch):
@@ -1975,8 +1888,8 @@ def _start_points(monkeypatch):
 
 
 def _kept_record(env, scenario):
-    """The record `run` keys for `scenario` given the default roadmap's name."""
-    return RunRecord(env.project, scenario, ("ROADMAP",))
+    """The record `run` keys for `scenario` given the roadmap `_scenario_cli` runs on."""
+    return RunRecord(env.project, scenario, ("dana",))
 
 
 _TWO_STEPS = _DECLARE_ROADMAP + "steps:\n  - command: next-task\n  - command: next-task\n"
@@ -2399,7 +2312,7 @@ def test_show_answers_while_the_tree_lock_is_held(completion_env, monkeypatch, c
     env = completion_env
     _completion_roadmap(env, content="- [ ] **First** — finish first\n")
     monkeypatch.setattr(sys, "argv", [
-        "orchestrator", "show", "--project-dir", str(env.project), "--roadmap", "ROADMAP", "First",
+        "orchestrator", "show", "--project-dir", str(env.project), "--roadmap", "dana", "First",
     ])
 
     with held_tree_lock(env.project):
@@ -2628,7 +2541,7 @@ def test_run_builds_the_kinds_of_each_call_on_its_own_roadmap(completion_env, mo
 
     _scenario_cli(env, monkeypatch, "top")
 
-    assert handed == ["ROADMAP.md", "roadmaps/alice.md"]
+    assert handed == ["roadmaps/dana.md", "roadmaps/alice.md"]
 
 
 @pytest.mark.parametrize("from_start", [False, True])
@@ -2659,7 +2572,6 @@ def test_run_is_not_stopped_by_a_malformed_run_settings_file_that_stops_implemen
     env = completion_env
     # The fixture stubs the loader of the run settings; the file is read by the real one.
     monkeypatch.setattr(main_module, "load_config", load_config)
-    monkeypatch.setattr(main_module, "user_slug", lambda project_dir: "alice")
     settings = env.project / ".ai-factory" / "run-settings" / "alice.json"
     settings.parent.mkdir(parents=True)
     settings.write_text("{")
@@ -2671,7 +2583,7 @@ def test_run_is_not_stopped_by_a_malformed_run_settings_file_that_stops_implemen
 
     proof = tmp_path / "implement-completion.json"
     with pytest.raises(SystemExit, match=r"not valid JSON: .*alice\.json"):
-        _completion_cli(env, monkeypatch, "implement", proof=proof)
+        _completion_cli(env, monkeypatch, proof=proof)
     _assert_completion(env, "FAIL", proof=proof)
 
 
@@ -2684,15 +2596,16 @@ def _checked_texts(env, name):
     )
 
 
-def test_run_reads_the_texts_of_each_call_by_its_values_and_a_shared_one_once(tmp_path, monkeypatch):
+def test_run_reads_the_texts_of_every_scenario_in_the_order_first_named_and_a_shared_one_once(tmp_path, monkeypatch):
     env = SimpleNamespace(project=tmp_path)
     texts = tmp_path / ".ai-factory" / "scenarios" / "texts"
     texts.mkdir(parents=True)
     for name in ("one", "two", "shared"):
         (texts / f"{name}.md").write_text(f"The text {name}.\n")
     _write_template(env, "t.md", "Work in {project}.\n")
-    _write_scenario(env, "lensed", 'arguments: [lens]\nsteps:\n' + _role() + '    texts: ["{lens}", shared]\n')
-    _write_scenario(env, "top", "steps:\n" + _calls("lensed", "{lens: one}") + _calls("lensed", "{lens: two}"))
+    _write_scenario(env, "first", "steps:\n" + _role() + "    texts: [one, shared]\n")
+    _write_scenario(env, "second", "steps:\n" + _role() + "    texts: [two, shared]\n")
+    _write_scenario(env, "top", "steps:\n" + _calls("first") + _calls("second"))
     resolved = []
     real_resolve_text = main_module.resolve_text
 
@@ -3130,12 +3043,12 @@ def test_a_check_after_the_settings_names_the_called_file(tmp_path, inner):
 def test_run_announces_a_called_scenario_that_shadows_a_shipped_one_once(tmp_path, capsys):
     env = SimpleNamespace(project=tmp_path)
     _write_template(env, "t.md", "Work in {project}.\n")
-    path = _write_scenario(env, "test", "steps:\n" + _role())
-    _write_scenario(env, "top", "steps:\n" + _calls("test") + _calls("test"))
+    path = _write_scenario(env, "prune", "steps:\n" + _role())
+    _write_scenario(env, "top", "steps:\n" + _calls("prune") + _calls("prune"))
 
     main_module._load_run(tmp_path, "top", [])
 
-    line = f"Scenario 'test': the project's {path} runs in place of the shipped one"
+    line = f"Scenario 'prune': the project's {path} runs in place of the shipped one"
     assert capsys.readouterr().out.splitlines() == [line]
 
 
@@ -3195,7 +3108,7 @@ def test_a_halt_of_a_run_says_the_scenario_and_its_arguments_and_no_count(comple
         _scenario_cli(env, monkeypatch, "plain")
 
     assert caught.value.code == 0
-    assert texts == ["Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP\nRan for 41m 10s"]
+    assert texts == ["Halted: target\nThe roadmap does not exist\nplain, roadmap=dana\nRan for 41m 10s"]
 
 
 def test_the_shipped_implement_with_no_open_task_says_that_none_was_done(completion_env, monkeypatch):
@@ -3207,7 +3120,7 @@ def test_the_shipped_implement_with_no_open_task_says_that_none_was_done(complet
 
     _scenario_cli(env, monkeypatch, "implement")
 
-    assert texts == ["Finished: target\nimplement, roadmap=ROADMAP\nRan for 41m 10s · 0 tasks done"]
+    assert texts == ["Finished: target\nimplement, roadmap=dana\nRan for 41m 10s · 0 tasks done"]
 
 
 _COUNTING = _DECLARE_ROADMAP + 'summary: "{tasks} tasks done"\nsteps:\n  - command: next-task\n'
@@ -3224,7 +3137,7 @@ def test_a_halt_before_the_first_step_says_the_count_the_kept_record_holds(compl
 
     assert caught.value.code == 0
     assert texts == [
-        "Halted: target\nThe roadmap does not exist\nplain, roadmap=ROADMAP\nRan for 41m 10s · 3 tasks done",
+        "Halted: target\nThe roadmap does not exist\nplain, roadmap=dana\nRan for 41m 10s · 3 tasks done",
     ]
 
 
@@ -3241,7 +3154,7 @@ def test_a_record_that_cannot_be_read_halts_ahead_of_a_missing_roadmap_and_with_
 
     assert caught.value.code == 0
     assert texts == [
-        "Halted: target\nThe run's record could not be read\nplain, roadmap=ROADMAP\nRan for 41m 10s",
+        "Halted: target\nThe run's record could not be read\nplain, roadmap=dana\nRan for 41m 10s",
     ]
 
 
@@ -3264,7 +3177,7 @@ def test_a_force_quit_says_the_scenario_and_the_count_the_run_holds_then(complet
         _scenario_cli(env, monkeypatch, "plain")
 
     assert caught.value.code == 1
-    assert texts == ["Force-quit: target\nplain, roadmap=ROADMAP\nRan for 41m 10s · 2 tasks done"]
+    assert texts == ["Force-quit: target\nplain, roadmap=dana\nRan for 41m 10s · 2 tasks done"]
 
 
 def test_a_halt_of_the_script_engine_says_the_time_and_the_tasks_done(completion_env, monkeypatch):
@@ -3272,7 +3185,7 @@ def test_a_halt_of_the_script_engine_says_the_time_and_the_tasks_done(completion
     texts = _alert_texts(monkeypatch)
     _completion_roadmap(env, content="- [ ] **Pending** — unfinished\n")
 
-    def halt(project, task, effective_mode):
+    def halt(project, task, config):
         raise HaltError("original halt")
 
     env.process = halt

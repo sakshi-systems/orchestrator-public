@@ -70,8 +70,8 @@ Every fault the orchestrator can meet, and the handling it requires.
 
 | Fault | What the run does |
 |---|---|
-| No usable identity for a named roadmap | A halt |
-| A named roadmap that does not exist | A halt |
+| No usable identity for a person's own roadmap | A halt |
+| A roadmap that does not exist | A halt |
 | Recognized invalid, corrupt, unreadable or ambiguous persisted resume metadata, or a resumable runtime-owner mismatch | A halt — see [Resume](../shared-services/resume.md) |
 | A resume that would start past the attempt budget | A halt |
 | A task that the other engine holds | Refused at the start, naming the holding engine; a rollback to `start` frees the task — see [Who holds the task](../shared-services/resume.md#who-holds-the-task) |

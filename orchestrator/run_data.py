@@ -29,7 +29,6 @@ from .artifact_layout import (
     PLANS_DIRNAME,
     REVIEWS_DIRNAME,
     TASK_STEPS,
-    TEST_RUNS_DIRNAME,
     artifact_dir,
     disposition_name,
     implementer_answer_pattern,
@@ -39,7 +38,6 @@ from .artifact_layout import (
     review_pattern,
     sidecar_path,
     task_call_prefixes,
-    test_run_pattern,
 )
 from .dispositions import merge_items, read_record, record_path
 from .errors import RunDataRefusal
@@ -62,7 +60,7 @@ from .repositories import find_run_tree
 from .roadmap import Task, closed_phases, find_task, parse_roadmap
 from .run_record import RunRecord
 
-RUN_DATA_VERSION = 4
+RUN_DATA_VERSION = 5
 
 # The positions a task can be taken back to, in the order `show` lists them.
 _START = "start"
@@ -85,7 +83,7 @@ _DROPS_CODE_REVIEWER = (_PLAN_REVIEW, _VERIFY, _IMPLEMENT)
 
 # The record's steps that show an implementation: the implementer finished
 # an iteration, or the verify that read it failed and waits to run again.
-_IMPLEMENTED_STEP_PREFIXES = ("implemented:", "review_failed:", "test_run_failed:")
+_IMPLEMENTED_STEP_PREFIXES = ("implemented:", "review_failed:")
 
 # The role of each step of a script engine's record, in the spelling the
 # configuration gives it — the names the `roles` object keys take. A scenario
@@ -95,12 +93,10 @@ _ROLE_OF_STEP = {
     "plan-review": "plan_reviewer",
     "implement": "implementer",
     "review": "code_reviewer",
-    "test-run": "code_reviewer",
 }
 
 # The steps whose artifacts a reviewer writes and may leave deferred
-# observations in; the implementer's answer, a plan and a test run carry
-# none.
+# observations in; the implementer's answer and a plan carry none.
 _OBSERVATION_STEPS = ("plan-review", "review")
 
 # The dispositions a closure disposes an entry in, the three a deposit may
@@ -221,13 +217,13 @@ def refuse(exception: BaseException) -> NoReturn:
 def _command_roadmap(project_dir: Path, roadmap: str) -> tuple[str, Path]:
     """The roadmap a command over a run's data addresses, from its required
     ``--roadmap`` value alone — no settings are read: the value is the
-    roadmap's name, ``ROADMAP``, ``ROADMAP_TESTS`` or a named roadmap's slug.
+    roadmap's name, the slug of ``roadmaps/<slug>.md``.
     A value outside the form and a file that does not exist are each refused.
     Returns the roadmap's path under `.ai-factory` and its file."""
     if not is_single_component(roadmap):
         raise RunDataRefusal(
             f"Invalid '--roadmap' value: {roadmap!r} "
-            f"(must be ROADMAP, ROADMAP_TESTS or a named roadmap's slug)"
+            f"(must be a roadmap's slug)"
         )
     relpath = _roadmap_relpath(roadmap)
     roadmap_path = project_dir / ".ai-factory" / relpath
@@ -494,7 +490,7 @@ def dispose(project_dir: Path) -> None:
     for entry, _kind, _target in items:
         if not isinstance(entry, str) or entry not in known:
             raise RunDataRefusal(f"The deposit names an entry no task holds: {entry!r}")
-    records: dict[tuple[str | None, str], dict] = {}
+    records: dict[tuple[str, str], dict] = {}
     for entry, _kind, _target in items:
         group = known[entry]
         if group not in records:
@@ -508,7 +504,7 @@ def dispose(project_dir: Path) -> None:
             raise RunDataRefusal(
                 f"Entry {entry!r} already holds the disposition {json.dumps(held[entry], ensure_ascii=False)}"
             )
-    additions: dict[tuple[str | None, str], dict[str, dict]] = {}
+    additions: dict[tuple[str, str], dict[str, dict]] = {}
     for entry, kind, target in items:
         group = known[entry]
         if records[group].get(entry) is None:
@@ -622,17 +618,18 @@ def _target_form(target: object) -> bool:
     return False
 
 
-def _entry_groups(project_dir: Path) -> dict[str, tuple[str | None, str]]:
+def _entry_groups(project_dir: Path) -> dict[str, tuple[str, str]]:
     """Every entry id the project holds, mapped to its task's group —
     (segment, stem) — over the plan reviews and reviews of every group of
     the project: the command takes no roadmap."""
-    plans = artifact_dir(project_dir, PLANS_DIRNAME, None)
+    plans = project_dir / ".ai-factory" / PLANS_DIRNAME
     if not plans.is_dir():
         return {}
-    directories: list[tuple[str | None, Path]] = [(None, plans)]
-    directories.extend((child.name, child) for child in sorted(plans.iterdir()) if child.is_dir())
-    known: dict[str, tuple[str | None, str]] = {}
-    for segment, directory in directories:
+    known: dict[str, tuple[str, str]] = {}
+    for directory in sorted(plans.iterdir()):
+        if not directory.is_dir():
+            continue
+        segment = directory.name
         for plan in directory.glob("*.md"):
             if plan.is_dir():
                 continue
@@ -667,7 +664,7 @@ def _remove_attempt(project_dir: Path, relpath: str, group: TaskGroup) -> None:
     # The removal's own warning line goes to standard error for this command,
     # so standard output holds the one JSON object and nothing else.
     with contextlib.redirect_stdout(sys.stderr):
-        remove_iteration_refs(project_dir, find_run_tree(project_dir), group.plan_path)
+        remove_iteration_refs(find_run_tree(project_dir), group.plan_path)
     _delete_sidecar(group.plan_path)
 
 
@@ -696,19 +693,17 @@ def _rolled_back_record(sessions: dict, position: str) -> dict:
 
 
 def _remove_artifacts(project_dir: Path, relpath: str, group: TaskGroup, position: str) -> None:
-    """Remove the run's artifacts the position discards: every review, the
-    implementer's answer and every test run under every position; every plan
-    review besides for `plan-review` and `start`; the plan file and the
-    task's disposition record for `start` alone, the reviews the record
-    describes going with the position. The record is not an artifact: each
-    position writes or deletes it in its own step, and a file that does not
-    exist is not an error."""
+    """Remove the run's artifacts the position discards: every review and the
+    implementer's answer under every position; every plan review besides for
+    `plan-review` and `start`; the plan file and the task's disposition record
+    for `start` alone, the reviews the record describes going with the
+    position. The record is not an artifact: each position writes or deletes
+    it in its own step, and a file that does not exist is not an error."""
     segment = _artifact_subdir(relpath)
     seq, slug = group.seq, group.slug
     listings: list[tuple[str, str]] = [
         (REVIEWS_DIRNAME, implementer_answer_pattern(seq, slug)),
         (REVIEWS_DIRNAME, review_pattern(seq, slug)),
-        (TEST_RUNS_DIRNAME, test_run_pattern(seq, slug)),
     ]
     if position in (_PLAN_REVIEW, _START):
         listings.append((PLAN_REVIEWS_DIRNAME, plan_review_pattern(seq, slug)))
@@ -738,9 +733,8 @@ def trim_rounds(
 
     The plan's file is laid again from the deposit of the last plan place left,
     where that place is one of this run's steps of the task, and goes with its
-    word otherwise. A test run of the task runs the command of the plan's file,
-    so a later plan left there would be run with no sign, and a closure finds a
-    task's observations only where its plan stands.
+    word otherwise, because a closure finds a task's observations only where its
+    plan stands.
 
     The plan's file is written first, then the record, then the files past the
     count are removed: a repeat finishes what a stop left, since the record
@@ -780,14 +774,13 @@ def trim_rounds(
 
 def remove_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[Repository, ...]) -> None:
     """Remove one finished group's run, for `sweep` and for the prune of the
-    memory: the rounds of every step of the table of a task's steps, reviews
-    and test runs alike whatever the roadmap's name, and the disposition
-    record, then the task's exchange files and its iteration refs — in each
-    repository of `tree`, the run's own tree — whose failures only warn, as
-    they do where a task lands — and the sidecar last, so the group stops
-    existing only once every other step has stated its end state and a removal
-    repeated after a crash finishes what the crash left. A file that does not
-    exist is not an error."""
+    memory: the rounds of every step of the table of a task's steps and the
+    disposition record, then the task's exchange files and its iteration
+    refs — in each repository of `tree`, the run's own tree — whose failures
+    only warn, as they do where a task lands — and the sidecar last, so the
+    group stops existing only once every other step has stated its end state
+    and a removal repeated after a crash finishes what the crash left. A file
+    that does not exist is not an error."""
     segment = _artifact_subdir(relpath)
     seq, slug = plan_path.stem.split("-", 1)
     listings: list[tuple[str, str]] = [
@@ -801,18 +794,17 @@ def remove_group(project_dir: Path, relpath: str, plan_path: Path, tree: tuple[R
     # The removal's own warning line goes to standard error for this command,
     # so standard output holds the one JSON object and nothing else.
     with contextlib.redirect_stdout(sys.stderr):
-        remove_iteration_refs(project_dir, tree, plan_path)
+        remove_iteration_refs(tree, plan_path)
     sidecar_path(plan_path).unlink(missing_ok=True)
 
 
 def _attempt_implemented(project_dir: Path, relpath: str, group: TaskGroup, sessions: dict) -> bool:
     """True where the attempt has implemented, read from the records alone:
     the record's step shows an implementation — `implemented:N`, or a verify
-    that failed and waits to run again (`review_failed:N`,
-    `test_run_failed:N`) — or an implementer's answer stands among the
-    group's artifacts, in the roadmap's own artifact segment. The working
-    tree is never read: `rollback` touches it at no position, so it holds
-    no word of where the attempt stands."""
+    that failed and waits to run again (`review_failed:N`) — or an
+    implementer's answer stands among the group's artifacts, in the roadmap's
+    own artifact segment. The working tree is never read: `rollback` touches
+    it at no position, so it holds no word of where the attempt stands."""
     step = sessions.get("step")
     if isinstance(step, str) and step.startswith(_IMPLEMENTED_STEP_PREFIXES):
         return True
@@ -889,7 +881,7 @@ def phase_tasks(project_dir: Path, relpath: str) -> dict[int, list[Task]]:
     return grouped
 
 
-def _observations(project_dir: Path, segment: str | None, group: TaskGroup | None, rounds: list[tuple[str, int, Path, str]]) -> list[dict]:
+def _observations(project_dir: Path, segment: str, group: TaskGroup | None, rounds: list[tuple[str, int, Path, str]]) -> list[dict]:
     """The group's deferred observations over the rounds a reviewer wrote,
     joined across the files that carry one entry, empty where the task has
     no group; the segment and the group's stem name the entries. An entry's

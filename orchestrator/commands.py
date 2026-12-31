@@ -9,7 +9,6 @@ The behaviour is docs/scenario-engine/scenario-engine.md, in its section
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -19,7 +18,6 @@ from foundation.whole_file import write_whole
 
 from .artifact_layout import (
     PLANS_DIRNAME,
-    TEST_RUN_STEP,
     artifact_dir,
     next_number,
     plan_name,
@@ -30,11 +28,9 @@ from .exchange import answer_copy
 from .iteration_ref import share_iteration_state
 from .landing import land_task
 from .layout import _artifact_subdir
-from .plan_test_command import kept_text, run_plan_test_command
 from .ports import NO_TASK, TASK, StepCall, StepResult
 from .protocol import (
     SCENARIO_ENGINE,
-    TEST_PASS,
     _read_bases,
     _read_sessions,
     _write_sessions,
@@ -52,7 +48,7 @@ from .repositories import (
 from .retrospective import measure_retrospective, start_retrospective
 from .roadmap import parse_roadmap, phases_before_breakpoint
 from .run_data import phase_tasks
-from .task_rounds import call_task, keep_round, require_scenario_engine, task_group
+from .task_rounds import call_task, require_scenario_engine, task_group
 
 COMMITTED = "committed"
 STARTED = "started"
@@ -66,9 +62,6 @@ LANDED = "landed"
 PHASE_DONE = "phase-done"
 PHASE = "phase"
 NO_PHASE = "no-phase"
-RUN_TEST_COMMAND = "run-test-command"
-# The outcomes of `run-test-command` are `TEST_PASS` and `TEST_FAIL`.
-TEST_FAIL = "TEST_FAIL"
 MEMORY_MESSAGE = "The project's memory"
 PRUNED = "pruned"
 # The name `start-retrospective` prints its path under, and `measure`'s outcome.
@@ -81,13 +74,12 @@ TASKS = "tasks"
 
 class CommandCall(NamedTuple):
     """What a command's function is called with: the project's directory, the
-    step call's `named`, the roadmap's path relative to `.ai-factory`, `None`
-    where the scenario declares no roadmap, and the step's place."""
+    step call's `named` and the roadmap's path relative to `.ai-factory`, `None`
+    where the scenario declares no roadmap."""
 
     project_dir: Path
     named: Mapping[str, str]
     roadmap: str | None
-    place: tuple[str, ...]
 
 
 class CommandResult(NamedTuple):
@@ -210,7 +202,7 @@ def _share_state(call: CommandCall) -> CommandResult:
         raise HaltError(f"The task's record holds no bases\n{sidecar_path(group.plan_path)}")
     tree = find_run_tree(call.project_dir)
     require_matching_bases(bases, tree, sidecar_path(group.plan_path))
-    states = share_iteration_state(call.project_dir, tree, group.plan_path, None, bases)
+    states = share_iteration_state(tree, group.plan_path, None, bases)
     account = "\n".join(
         f"{state.repository.label}: the base is `{state.base}`, "
         f"the iteration's commit is `{state.commit}` on the ref `{state.ref}`."
@@ -233,7 +225,6 @@ def _land(call: CommandCall) -> CommandResult:
     group = task_group(call.project_dir, call.roadmap, task, LAND)
     elapsed = _read_sessions(group.plan_path).get("elapsed")
     land_task(
-        call.project_dir,
         find_run_tree(call.project_dir),
         call.project_dir / ".ai-factory" / call.roadmap,
         task,
@@ -252,31 +243,6 @@ def _land(call: CommandCall) -> CommandResult:
                 {PHASE: str(task.phase), TASKS: count},
             )
     return CommandResult(LANDED, account, {TASKS: count})
-
-
-def _run_test_command(call: CommandCall) -> CommandResult:
-    """Run the test command of the plan that lies beside the record of the
-    call's task. The account is the run's output; a plan that names no command
-    ends in `TEST_FAIL` with the error text as its account. A plan that is not
-    there halts the run. The run's kept text becomes a round of the task's
-    `test-run`, a failing run's and the error text too; a repeat from the same
-    place replaces that round. The run's seconds are added to the task's time.
-    The kept run clears the task's escalation."""
-    # A command that reads the roadmap stands only in a scenario that declares it.
-    assert call.roadmap is not None
-    task = call_task(call.project_dir, call.roadmap, call.named, RUN_TEST_COMMAND)
-    group = task_group(call.project_dir, call.roadmap, task, RUN_TEST_COMMAND)
-    # A group may stand by its record alone, as a task's first start leaves it.
-    if not group.plan_path.is_file():
-        raise HaltError(f"The task's plan is not there\n{group.plan_path}")
-    started = time.monotonic()
-    run = run_plan_test_command(call.project_dir, group.plan_path)
-    seconds = time.monotonic() - started
-    keep_round(
-        call.project_dir, call.roadmap, group, word=TEST_RUN_STEP, place=call.place, text=kept_text(run),
-        seconds=seconds, role=None,
-    )
-    return CommandResult(TEST_PASS if run.passed else TEST_FAIL, run.output)
 
 
 def _prune(call: CommandCall) -> CommandResult:
@@ -325,7 +291,6 @@ COMMANDS: Mapping[str, Command] = {
     LAND: Command(
         run=_land, outcomes=frozenset({LANDED, PHASE_DONE}), prints=(PHASE, TASKS), reads_roadmap=True,
     ),
-    RUN_TEST_COMMAND: Command(run=_run_test_command, outcomes=frozenset({TEST_PASS, TEST_FAIL}), reads_roadmap=True),
     "prune": Command(run=_prune, outcomes=frozenset({PRUNED})),
     "start-retrospective": Command(run=_start_retrospective, outcomes=frozenset({STARTED}), prints=(RETRO,)),
     MEASURE: Command(run=_measure, outcomes=frozenset({MEASURED})),
@@ -350,7 +315,7 @@ class CommandStep:
 
     def __call__(self, call: StepCall) -> StepResult:
         result = COMMANDS[call.value].run(
-            CommandCall(self._project_dir, call.named, self._roadmap, call.place),
+            CommandCall(self._project_dir, call.named, self._roadmap),
         )
         write_whole(
             answer_copy(self._calls, "/".join(call.place)),

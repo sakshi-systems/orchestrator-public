@@ -33,7 +33,6 @@ arguments: [roadmap]
 steps:
   - command: start-task                 # a first start commits what the heads left in the memory, then needs a clean tree, or halts; records its base
   - scenario: planning
-    arguments: {planner: planner}
     on: &stopped
       exhausted:
         - alert: task-fail
@@ -55,7 +54,7 @@ steps:
 
 ```yaml
 # planning: the planner writes the plan, and the plan reviewer reads it until it passes
-arguments: [roadmap, planner]
+arguments: [roadmap]
 steps:
   - cycle:
       until: PLAN_REVIEW_PASS
@@ -63,7 +62,7 @@ steps:
       steps:
         - role: planner                 # writes the plan, then revises it in its own session
           template: planner.md
-          texts: ["{planner}"]
+          texts: [planner]
           name: plan
           keeps: plan
         - role: plan-reviewer
@@ -170,13 +169,3 @@ Everything here varies by team, and the files above do not change. This is an ex
 - **A role can move.** It can go from a session to Hermes, a head or the person without the scenario changing.
 - **A call's team is chosen per call.** Asking a closure not to call the razor, or a rescue to call the navigator alone, is one line.
 - **A project that wants another flow writes its own file.** For example, a builder who checks the remaining tasks after every task writes its own `task` or `implement` under its `.ai-factory/scenarios/`, and the engine is the same.
-
-## The test scenario
-
-The `test` scenario is the same shape over the test roadmap its declared `roadmap` argument names, in files of its own where the shape differs: `test`, `test-task` and `test-build`, beside the `planning` and the `close-phase` it shares with `implement`:
-- `test-task` calls `planning` with `arguments: {planner: test-planner}`, so the test planner's prompt is the planner's text;
-- `test-build` runs the plan's test command as the command `run-test-command` with `name: verdict`, until it prints `TEST_PASS`, in place of `share-state` and the code reviewer, and its implementer keeps the same keys as `build`'s, so one `implementer.md` serves both;
-- a test roadmap has phases like any roadmap, and `test-task` lands as `task` does, so `test` closes a phase as `implement` does, with `close-phase`.
-- a stop there ends the run: `test-task` answers neither `exhausted` nor `ESCALATION`, so a spent bound ends it with the alert `task-fail` and a role's escalation with the alert `escalation` ([Outcomes and ends](scenario-engine.md#outcomes-and-ends)).
-
-The script engine's `orchestrator test` is described in [Test mode](../script-engine/test-mode.md).

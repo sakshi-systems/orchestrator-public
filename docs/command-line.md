@@ -6,7 +6,7 @@
 
 | Command | Belongs to | Its arguments and behaviour |
 |---|---|---|
-| `implement`, `test` | The script engine | [The script engine](script-engine/flow.md), [Test mode](script-engine/test-mode.md); beside the proof options the project is their only argument |
+| `implement` | The script engine | [The script engine](script-engine/flow.md); beside the proof options the project is their only argument |
 | `run` | The scenario engine | [The command](scenario-engine/reference.md#the-command) |
 | `show`, `rollback`, `sweep`, `dispose`, `closed` | A run's data | [The commands](shared-services/reference/run-data.md#the-commands) |
 | `measure-code`, `measure-prose` | The measures | [Measures reference](shared-services/reference/measures.md#the-commands) |
@@ -51,7 +51,7 @@ The head commits the change as it commits any other of the project's memory.
 
 A call that lacks what the line requires, or that a command's own parser refuses, is refused in one line on standard error with exit status 1. Nothing goes to standard output, and the refusal comes before any configuration loads, any step runs or any completion proof is written, so nothing is started and nothing is changed. A call with no command begins its line `A command is required: ` and names each command; any other refusal names what its parser refused.
 
-The parser's own usage message and exit status 2 answer a command the line does not know, the leftover arguments of `implement`, `test` and `run`, and `--completion-file` and `--invocation-id` given one without the other or with a value outside their form ([Ordinary CLI proof options](launcher/reference.md#ordinary-cli-proof-options)).
+The parser's own usage message and exit status 2 answer a command the line does not know, the leftover arguments of `implement` and `run`, and `--completion-file` and `--invocation-id` given one without the other or with a value outside their form ([Ordinary CLI proof options](launcher/reference.md#ordinary-cli-proof-options)).
 
 A call whose arguments are well formed is refused by the line itself where its project is not at the install's surface ([A project at the install's surface](#a-project-at-the-installs-surface)); it ends in the same one line and status 1, and nothing is started.
 

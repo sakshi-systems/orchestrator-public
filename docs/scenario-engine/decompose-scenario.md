@@ -24,7 +24,7 @@ steps:
 It is run as
 
 ```bash
-orchestrator-launch run decompose /path/to/project --arg roadmap=ROADMAP --arg target=phase-12
+orchestrator-launch run decompose /path/to/project --arg roadmap=alice --arg target=phase-12
 ```
 
 **`target`** is `phase-<N>` or `issue-<N>`, a phase of the roadmap or a ticket whose phases stand in it, read as [the atom reads it](atom-scenario.md#the-step-and-its-lens). The engine and the file read nothing in it; it goes to each call of the atom, and the builder reads it there.

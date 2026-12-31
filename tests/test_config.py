@@ -54,7 +54,7 @@ def _point_home_at(monkeypatch, home):
 def test_absent_keys_take_their_defaults(tmp_path, monkeypatch):
     """An empty base supplies nothing, so each of the four keys takes its default."""
     _write_config(tmp_path, monkeypatch, {})
-    config = load_config(None, None, {})
+    config = load_config(tmp_path, "alice", {})
     common = load_common_settings()
     assert config.max_iterations == shipped_config("script")["max_iterations"]
     assert common.usage_threshold_5h == 90.0
@@ -64,9 +64,9 @@ def test_absent_keys_take_their_defaults(tmp_path, monkeypatch):
     assert config.enable_phase_sessions is shipped_config("script")["enable_phase_sessions"]
 
 
-def test_a_config_built_from_the_shipped_file_is_the_load_with_no_file():
-    """The tests' own config, built from the shipped file, equals what a load with no file returns."""
-    config = load_config(None, None, {})
+def test_a_config_built_from_the_shipped_file_is_the_load_with_no_file(tmp_path):
+    """The tests' config equals, in full, what a load with no file returns for the slug `dana`."""
+    config = load_config(tmp_path, "dana", {})
     assert orchestrator_config() == config
     assert config.max_iterations == 3
     assert config.enable_phase_sessions is False
@@ -137,10 +137,10 @@ def test_a_file_at_the_state_root_path_is_read(tmp_path, monkeypatch):
 
 
 def test_load_config_absent_roadmap_path_is_the_shipped_roadmap(tmp_path, monkeypatch):
-    """Should read the shipped ROADMAP.md when the key is absent."""
+    """Should fill the shipped roadmap path with the slug handed in when the key is absent."""
     _write_config(tmp_path, monkeypatch)
-    config = load_config(None, None, {})
-    assert config.roadmap_path == "ROADMAP.md"
+    config = load_config(tmp_path, "alice", {})
+    assert config.roadmap_path == "roadmaps/alice.md"
 
 
 def _write_run_settings(project_dir, slug, data):
@@ -150,6 +150,29 @@ def _write_run_settings(project_dir, slug, data):
     settings_path = settings_dir / f"{slug}.json"
     settings_path.write_text(json.dumps(data))
     return settings_path
+
+
+def test_load_config_fills_the_slug_in_the_roadmap_path_of_the_person_s_file(tmp_path, monkeypatch):
+    """Should replace `{slug}` in the person's own `roadmap_path` with the slug handed in."""
+    _write_config(tmp_path, monkeypatch)
+    project_dir = tmp_path / "project"
+    _write_run_settings(project_dir, "alice", {"roadmap_path": "roadmaps/{slug}.md"})
+
+    assert load_config(project_dir, "alice", {}).roadmap_path == "roadmaps/alice.md"
+
+
+def test_a_roadmap_path_of_roadmap_md_in_the_person_s_file_is_refused(tmp_path, monkeypatch):
+    """The refusal names the key, the value, the file and the one form taken."""
+    _write_config(tmp_path, monkeypatch)
+    project_dir = tmp_path / "project"
+    person_path = _write_run_settings(project_dir, "alice", {"roadmap_path": "ROADMAP.md"})
+
+    with pytest.raises(SystemExit) as info:
+        load_config(project_dir, "alice", {})
+
+    message = str(info.value)
+    for part in ("'roadmap_path'", "'ROADMAP.md'", str(person_path), "(must be roadmaps/<name>.md)"):
+        assert part in message, part
 
 
 def test_the_person_s_file_wins_over_the_base_and_the_defaults(tmp_path, monkeypatch):
@@ -300,7 +323,7 @@ def test_the_script_config_resolves_beside_its_module_with_the_documented_values
     claude = {"model": "opus", "effort": "high"}
     codex = {"model": "gpt-6.1-sol", "effort": "high"}
     assert shipped_config("script") == {
-        "roadmap_path": "ROADMAP.md",
+        "roadmap_path": "roadmaps/{slug}.md",
         "runtime": "claude",
         "roles": {},
         "max_iterations": 3,

@@ -6,12 +6,11 @@
 
 ```text
 orchestrator-launch implement TARGET --thread THREAD [--evidence-root PATH]
-orchestrator-launch test TARGET --thread THREAD [--evidence-root PATH]
 orchestrator-launch run SCENARIO TARGET [--arg NAME=VALUE ...] [--from-start] [--invocation-id UUID] [--evidence-root PATH]
 orchestrator-launch status UUID [--evidence-root PATH]
 ```
 
-`--thread` is required of the script engine's commands: the Codex thread of the head to tell, a canonical lowercase hyphenated UUID, to which the waiter sends the [token](#queued-message) through the courier's Codex send. The script engine's commands take no tree's lock. `TARGET` and mode retain their original argument values. Commands use separate argv elements without a shell.
+`--thread` is required of `implement`, the script engine's command: the Codex thread of the head to tell, a canonical lowercase hyphenated UUID, to which the waiter sends the [token](#queued-message) through the courier's Codex send. It takes no tree's lock. `TARGET` retains its original argument value. Commands use separate argv elements without a shell.
 
 A launched `run` takes the scenario and the target as `orchestrator run` does ([The command](../scenario-engine/reference.md#the-command)), each `--arg NAME=VALUE` the scenario declares, the roadmap among them, and `--from-start`, which the launcher passes to `run` as given, and the evidence root. It takes no `--thread` and names no head: it is a detached start, and what a scenario wants a head or the person to hear it says by its own steps.
 
@@ -20,10 +19,10 @@ The default evidence root is `~/.local/state/orchestrator/invocations`. An expli
 The waiter uses the installed launcher's Python executable and its own process session. Its stdin is the null device; stdout/stderr go to `waiter.log`. The ordinary child inherits that detached session, caller cwd and normal environment. Its stdin is null and combined stdout/stderr go to `run.log`. The child of a script engine command has this argv:
 
 ```text
-PYTHON -P -m orchestrator.main MODE TARGET --completion-file ABSOLUTE_PROOF_PATH --invocation-id INVOCATION_UUID --lock-fd FD
+PYTHON -P -m orchestrator.main implement TARGET --completion-file ABSOLUTE_PROOF_PATH --invocation-id INVOCATION_UUID --lock-fd FD
 ```
 
-and the child of a launched `run` the same with `run SCENARIO` in place of `MODE`, each `--arg` and `--from-start` the launch was given, and a `--lock-fd FD` for each tree before that of the directory ([The locks' descriptors](#the-locks-descriptors)). `PYTHON` is `sys.executable`, `MODE` is `implement` or `test`, and the proof path is `completion.json` in the fresh directory. `-P`, with which the waiter is started too, keeps the caller's directory off Python's import path, so a launched run is the code of the install whose launcher started it, wherever it is launched from, a checkout of the orchestrator included. The ordinary child has no run timeout.
+and the child of a launched `run` the same with `run SCENARIO` in place of `implement`, each `--arg` and `--from-start` the launch was given, and a `--lock-fd FD` for each tree before that of the directory ([The locks' descriptors](#the-locks-descriptors)). `PYTHON` is `sys.executable`, and the proof path is `completion.json` in the fresh directory. `-P`, with which the waiter is started too, keeps the caller's directory off Python's import path, so a launched run is the code of the install whose launcher started it, wherever it is launched from, a checkout of the orchestrator included. The ordinary child has no run timeout.
 
 ## The status command
 
@@ -51,13 +50,13 @@ After spawning the waiter, caller stdout contains only the absolute resolved inv
 
 ## Ordinary CLI proof options
 
-`--completion-file PATH` and `--invocation-id UUID` are optional paired arguments on the ordinary implement, test and run commands. Supplying only one is an argument error. The invocation identity is canonical lowercase hyphenated UUID text, exactly equal to `str(uuid.UUID(value))`. The completion destination lies outside what the run commits, as the evidence root does. The detached waiter supplies its fresh invocation's proof path; ordinary invocations without these options publish no completion file.
+`--completion-file PATH` and `--invocation-id UUID` are optional paired arguments on the ordinary implement and run commands. Supplying only one is an argument error. The invocation identity is canonical lowercase hyphenated UUID text, exactly equal to `str(uuid.UUID(value))`. The completion destination lies outside what the run commits, as the evidence root does. The detached waiter supplies its fresh invocation's proof path; ordinary invocations without these options publish no completion file.
 
 These options do not change direct CLI exit taxonomy: handled unconverged, halted and escalated runs retain their existing zero exit; ordinary argument errors and unhandled failures retain their normal nonzero behavior. Neither option is an environment variable or a role-port parameter.
 
 ## Project lock
 
-The lock is `run`'s alone: an operating-system file lock (`flock`) on each tree the run commits into, one for the project's repository and one for the repository the folder `.ai-factory` resolves to, where that is another. A tree's lock lies on the file `orchestrator-run` in the git directory `git rev-parse --git-dir` names for that tree, so a worktree or a submodule has its own. The file is created where it is absent, with ordinary permissions, and opened for reading alone, so any user who can commit to the tree can take the lock, whatever that user's home. It stays empty and is never removed: a file left behind holds nothing, the lock being the process's, while one removed under a living run would let a second run in. `orchestrator implement` and `orchestrator test` take none, launched or direct, and `show`, `rollback`, `sweep`, `dispose` and `closed` take none.
+The lock is `run`'s alone: an operating-system file lock (`flock`) on each tree the run commits into, one for the project's repository and one for the repository the folder `.ai-factory` resolves to, where that is another. A tree's lock lies on the file `orchestrator-run` in the git directory `git rev-parse --git-dir` names for that tree, so a worktree or a submodule has its own. The file is created where it is absent, with ordinary permissions, and opened for reading alone, so any user who can commit to the tree can take the lock, whatever that user's home. It stays empty and is never removed: a file left behind holds nothing, the lock being the process's, while one removed under a living run would let a second run in. `orchestrator implement` takes none, launched or direct, and `show`, `rollback`, `sweep`, `dispose` and `closed` take none.
 
 A `run` takes its locks without blocking at its startup, after the surface check and before it loads the scenario. A lock held by another run and a tree that cannot be locked, one in no repository or whose git does not answer among them, are two startup errors, each one line on standard error naming the tree and status `1`. The launcher takes the locks for a launched `run` after it has checked the evidence paths and before it creates the invocation directory. When one is held it names the tree on standard error and exits with status `3`, which means nothing else; a tree that cannot be locked ends the launch with status `2`, as its other errors do. Neither prints a pointer nor leaves a directory. The locks pass to the child as [The locks' descriptors](#the-locks-descriptors) says. A `run` given `--lock-fd` does not take the locks again, and refuses a number that is not open; a `run` without it takes its own. Neither `--completion-file` nor `--invocation-id` implies the lock, and the lock implies neither.
 

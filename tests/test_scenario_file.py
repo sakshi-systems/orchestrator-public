@@ -88,8 +88,8 @@ def test_a_role_step_that_keeps_nothing_reads_no_argument():
 
 @pytest.mark.parametrize(("text", "refused"), [
     (
-        "arguments: [roadmap]\nsteps:\n  - {role: builder, template: t.md, keeps: test-run}\n",
-        ("steps[0].keeps", "'test-run'"),
+        "arguments: [roadmap]\nsteps:\n  - {role: builder, template: t.md, keeps: summary}\n",
+        ("steps[0].keeps", "'summary'"),
     ),
     (
         "steps:\n  - {role: builder, template: t.md, keeps: review}\n",

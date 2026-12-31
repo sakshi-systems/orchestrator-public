@@ -166,8 +166,8 @@ def test_every_file_the_prune_leaves_is_the_one_expected(tmp_path):
         "specs/0005-delta.md": "Read [the note](0002-note.md).\n",
         "specs/0006-eps.md": "Eps.\n",
         # The unfinished group of a closed phase.
-        "plans/02-3-1-beta.md": "Beta's plan.\n",
-        "plans/02-3-1-beta.json": '{"step": "planned:1"}\n',
+        "plans/dana/02-3-1-beta.md": "Beta's plan.\n",
+        "plans/dana/02-3-1-beta.json": '{"step": "planned:1"}\n',
         # The report of an open phase, and one whose name gives no phase.
         "rescue-reports/amy/0001-4-1-delta.md": "Delta's rescue.\n",
         "rescue-reports/amy/0003-no-second-number.md": "A rescue of no phase.\n",
@@ -179,12 +179,12 @@ def test_every_file_the_prune_leaves_is_the_one_expected(tmp_path):
         "specs/0003-alpha.md": "Alpha.\n",
         "specs/0004-beta.md": "Beta.\n",
         "specs/0007-team.md": "Team.\n",
-        "plans/01-2-1-alpha.md": "Alpha's plan.\n",
-        "plans/01-2-1-alpha.json": '{"step": "done"}\n',
-        "plan-reviews/01-2-1-alpha-plan-review-1.md": "A plan review.\n",
-        "reviews/01-2-1-alpha-implementer-1.md": "An answer.\n",
-        "reviews/01-2-1-alpha-review-1.md": "A review.\n",
-        "dispositions/01-2-1-alpha.json": "{}\n",
+        "plans/dana/01-2-1-alpha.md": "Alpha's plan.\n",
+        "plans/dana/01-2-1-alpha.json": '{"step": "done"}\n',
+        "plan-reviews/dana/01-2-1-alpha-plan-review-1.md": "A plan review.\n",
+        "reviews/dana/01-2-1-alpha-implementer-1.md": "An answer.\n",
+        "reviews/dana/01-2-1-alpha-review-1.md": "A review.\n",
+        "dispositions/dana/01-2-1-alpha.json": "{}\n",
         # A phase that goes in this prune, and one gone long ago.
         "rescue-reports/amy/0002-2-1-alpha.md": "Alpha's rescue.\n",
         "rescue-reports/amy/0005-131-3-2-split.md": "An old rescue.\n",
@@ -194,18 +194,18 @@ def test_every_file_the_prune_leaves_is_the_one_expected(tmp_path):
     }
     chronicle = "What amy did.\n\n- The first.\n- The second.\n"
     _write_files(factory, {
-        **kept, **goes, "ROADMAP.md": _ROADMAP, "roadmaps/7-team.md": _TEAM_ROADMAP,
+        **kept, **goes, "roadmaps/dana.md": _ROADMAP, "roadmaps/7-team.md": _TEAM_ROADMAP,
         "chronicle/amy.md": chronicle,
     })
     _write_files(repository, {
         "project/code.txt": "base\n",
         "outside.md": "Outside every memory.\n",
-        "other/.ai-factory/ROADMAP.md": _TEAM_ROADMAP,
+        "other/.ai-factory/roadmaps/dana.md": _TEAM_ROADMAP,
         "other/.ai-factory/specs/0007-team.md": "The other team's.\n",
     })
     _repository(repository)
     closing = _short_head(repository)
-    _write_files(factory, {"FEATURES.md": _features("ROADMAP/2 ROADMAP/3", "1111111")})
+    _write_files(factory, {"FEATURES.md": _features("dana/2 dana/3", "1111111")})
     head = _commit_all(repository, "the table")
     uncommitted = {
         "specs/0009-new.md": "Not committed yet.\n",
@@ -224,13 +224,13 @@ def test_every_file_the_prune_leaves_is_the_one_expected(tmp_path):
 
     expected = {
         **kept, **uncommitted,
-        "ROADMAP.md": _PRUNED_ROADMAP,
+        "roadmaps/dana.md": _PRUNED_ROADMAP,
         "roadmaps/7-team.md": "> Highest pruned phase: 1\n",
         "FEATURES.md": _features(f"{closing} {closing}", f"1111111, {head}"),
         "chronicle/amy.md": "What amy did.\n\n",
     }
     assert _files(factory) == {name: text.encode("utf-8") for name, text in expected.items()}
-    assert removed == ("7-team/1", "ROADMAP/2", "ROADMAP/3")
+    assert removed == ("7-team/1", "dana/2", "dana/3")
     assert (repository / "outside.md").read_text() == "Outside every memory.\n"
     assert _files(repository / "other") == other
     assert git_in(repository, "log", "-1", "--format=%s") == "Roadmap prune\n"
@@ -251,13 +251,13 @@ def test_each_row_takes_the_commit_that_marked_its_phase_s_last_task_done(tmp_pa
         return f"### Phase 4 — First\n\n{lines[0]}\n{lines[1]}\n\n### Phase 6 — Second\n\n{lines[2]}\n"
 
     project = _project(tmp_path, {
-        "ROADMAP.md": roadmap(),
-        "FEATURES.md": f"## Features\n\n{_HEAD_OF_TABLE}| One | ROADMAP/4 |\n| Two | ROADMAP/6 |\n",
+        "roadmaps/dana.md": roadmap(),
+        "FEATURES.md": f"## Features\n\n{_HEAD_OF_TABLE}| One | dana/4 |\n| Two | dana/6 |\n",
     })
     marked = []
     for index, line in enumerate(list(lines)):
         lines[index] = line.replace("- [ ]", "- [x]")
-        _write_files(project / ".ai-factory", {"ROADMAP.md": roadmap()})
+        _write_files(project / ".ai-factory", {"roadmaps/dana.md": roadmap()})
         marked.append(_commit_all(project, f"mark {index}"))
 
     prune_memory(project)
@@ -265,6 +265,38 @@ def test_each_row_takes_the_commit_that_marked_its_phase_s_last_task_done(tmp_pa
     assert (project / ".ai-factory" / "FEATURES.md").read_text() == (
         f"## Features\n\n{_HEAD_OF_TABLE}| One | {marked[1]} |\n| Two | {marked[2]} |\n"
         f"| **Internal** | |\n| Roadmap drop history | {marked[2]} |\n"
+    )
+
+
+def test_a_row_takes_the_closing_commit_from_before_its_roadmap_was_moved(tmp_path):
+    lines = [
+        "- [ ] **4.1 — Alpha** — open",
+        "- [ ] **4.2 — Beta** — open",
+    ]
+
+    def roadmap():
+        return f"### Phase 4 — First\n\n{lines[0]}\n{lines[1]}\n"
+
+    project = _project(tmp_path, {
+        "ROADMAP.md": roadmap(),
+        "FEATURES.md": f"## Features\n\n{_HEAD_OF_TABLE}| One | dana/4 |\n",
+    })
+    factory = project / ".ai-factory"
+    marked = []
+    for index, line in enumerate(list(lines)):
+        lines[index] = line.replace("- [ ]", "- [x]")
+        _write_files(factory, {"ROADMAP.md": roadmap()})
+        marked.append(_commit_all(project, f"mark {index}"))
+    closing = marked[-1]
+    _write_files(factory, {"roadmaps/dana.md": f"> Owner: dana@example.com\n\n{roadmap()}"})
+    (factory / "ROADMAP.md").unlink()
+    moved = _commit_all(project, "the move")
+
+    prune_memory(project)
+
+    assert (factory / "FEATURES.md").read_text() == (
+        f"## Features\n\n{_HEAD_OF_TABLE}| One | {closing} |\n"
+        f"| **Internal** | |\n| Roadmap drop history | {moved} |\n"
     )
 
 
@@ -284,18 +316,18 @@ _TWO_CLOSED_ONE_OPEN = """\
 
 
 @pytest.mark.parametrize(("cell", "record", "row_named"), [
-    ("ROADMAP/15", '{"step": "done"}', True),
-    ("ROADMAP/12, ROADMAP/14", '{"step": "done"}', True),
-    ("ROADMAP/12", "not a record", False),
+    ("dana/15", '{"step": "done"}', True),
+    ("dana/12, dana/14", '{"step": "done"}', True),
+    ("dana/12", "not a record", False),
 ], ids=["an-open-phase", "two-phases-parted-by-a-comma", "an-unreadable-record"])
 def test_a_halt_leaves_the_memory_byte_for_byte_as_it_was(tmp_path, cell, record, row_named):
     row = f"| A thing | {cell} |"
     project = _project(tmp_path, {
-        "ROADMAP.md": _TWO_CLOSED_ONE_OPEN,
+        "roadmaps/dana.md": _TWO_CLOSED_ONE_OPEN,
         "FEATURES.md": f"## Features\n\n{_HEAD_OF_TABLE}{row}\n",
-        "plans/01-12-1-alpha.md": "Alpha's plan.\n",
-        "plans/01-12-1-alpha.json": '{"step": "done"}\n',
-        "plans/02-14-1-beta.json": record,
+        "plans/dana/01-12-1-alpha.md": "Alpha's plan.\n",
+        "plans/dana/01-12-1-alpha.json": '{"step": "done"}\n',
+        "plans/dana/02-14-1-beta.json": record,
     })
     before = _files(project / ".ai-factory")
     head = _short_head(project)
@@ -323,8 +355,8 @@ def test_the_table_of_the_architecture_moves_whole_into_the_features_file(tmp_pa
         )
 
     project = _project(tmp_path, {
-        "ROADMAP.md": _ONE_CLOSED,
-        "ARCHITECTURE.md": f"{above}{table('ROADMAP/1', ' ')}\n{beneath}",
+        "roadmaps/dana.md": _ONE_CLOSED,
+        "ARCHITECTURE.md": f"{above}{table('dana/1', ' ')}\n{beneath}",
     })
     head = _short_head(project)
 
@@ -347,7 +379,7 @@ def test_the_table_of_the_architecture_moves_whole_into_the_features_file(tmp_pa
     ),
 ], ids=["the-row-is-missing", "the-table-is-missing"])
 def test_the_drop_history_is_made_where_it_is_missing(tmp_path, standing, expected):
-    project = _project(tmp_path, {"ROADMAP.md": _ONE_CLOSED, **standing})
+    project = _project(tmp_path, {"roadmaps/dana.md": _ONE_CLOSED, **standing})
     head = _short_head(project)
 
     prune_memory(project)
@@ -357,7 +389,7 @@ def test_the_drop_history_is_made_where_it_is_missing(tmp_path, standing, expect
 
 def test_a_prune_in_which_nothing_goes_adds_no_entry(tmp_path):
     project = _project(tmp_path, {
-        "ROADMAP.md": "### Phase 1 — First\n\n- [ ] **1.1 — Alpha** — open\n",
+        "roadmaps/dana.md": "### Phase 1 — First\n\n- [ ] **1.1 — Alpha** — open\n",
         "handoffs/01-spent.md": "Spent.\n",
     })
     features = project / ".ai-factory" / "FEATURES.md"
@@ -368,7 +400,7 @@ def test_a_prune_in_which_nothing_goes_adds_no_entry(tmp_path):
 
 def test_a_prune_that_takes_only_old_snapshots_gets_its_entry(tmp_path):
     project = _project(tmp_path, {
-        "ROADMAP.md": "### Phase 1 — First\n\n- [ ] **1.1 — Alpha** — open\n",
+        "roadmaps/dana.md": "### Phase 1 — First\n\n- [ ] **1.1 — Alpha** — open\n",
         "architects/amy/01/01-first.md": "The first.\n",
         "architects/amy/01/02-second.md": "The second.\n",
     })
@@ -386,7 +418,7 @@ def test_a_prune_that_takes_only_old_snapshots_gets_its_entry(tmp_path):
 
 def test_the_command_commits_the_memory_before_it_removes(tmp_path):
     project = _project(tmp_path, {
-        "ROADMAP.md": "### Phase 1 — First\n\n- [x] **1.1 — Alpha** — done. Spec: `.ai-factory/specs/01-one.md`.\n",
+        "roadmaps/dana.md": "### Phase 1 — First\n\n- [x] **1.1 — Alpha** — done. Spec: `.ai-factory/specs/01-one.md`.\n",
         "specs/01-one.md": "One.\n",
         "handoffs/01-spent.md": "Spent.\n",
         "chronicle/amy.md": "What amy did.\n",
@@ -396,7 +428,7 @@ def test_the_command_commits_the_memory_before_it_removes(tmp_path):
     (factory / "chronicle" / "amy.md").write_text("What amy did.\n- The first.\n")
     (factory / "handoffs" / "01-spent.md").unlink()
 
-    COMMANDS["prune"].run(CommandCall(project, {}, None, ()))
+    COMMANDS["prune"].run(CommandCall(project, {}, None))
 
     assert git_in(project, "log", "-2", "--format=%s") == "Roadmap prune\nThe project's memory\n"
     named = git_in(project, "rev-parse", "--short", "HEAD~1").strip()
@@ -413,14 +445,14 @@ class _Cut(Exception):
 
 def test_a_prune_cut_before_the_roadmaps_completes_with_no_second_entry(tmp_path, monkeypatch):
     project = _project(tmp_path, {
-        "ROADMAP.md": _ONE_CLOSED,
-        "FEATURES.md": f"## Features\n\n{_HEAD_OF_TABLE}| A thing | ROADMAP/1 |\n",
+        "roadmaps/dana.md": _ONE_CLOSED,
+        "FEATURES.md": f"## Features\n\n{_HEAD_OF_TABLE}| A thing | dana/1 |\n",
     })
     head = _short_head(project)
     real_write = prune_module._write
 
     def cut_at_a_roadmap(path, text):
-        if path.name == "ROADMAP.md":
+        if path.name == "dana.md":
             raise _Cut
         real_write(path, text)
 
@@ -429,10 +461,10 @@ def test_a_prune_cut_before_the_roadmaps_completes_with_no_second_entry(tmp_path
         prune_memory(project)
     monkeypatch.setattr(prune_module, "_write", real_write)
 
-    assert prune_memory(project) == ("ROADMAP/1",)
+    assert prune_memory(project) == ("dana/1",)
 
     factory = project / ".ai-factory"
-    assert (factory / "ROADMAP.md").read_text() == "> Highest pruned phase: 1\n"
+    assert (factory / "roadmaps" / "dana.md").read_text() == "> Highest pruned phase: 1\n"
     assert (factory / "FEATURES.md").read_text() == (
         f"## Features\n\n{_HEAD_OF_TABLE}| A thing | {head} |\n"
         f"| **Internal** | |\n| Roadmap drop history | {head} |\n"

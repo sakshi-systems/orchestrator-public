@@ -30,7 +30,7 @@ steps:
 It is run as
 
 ```bash
-orchestrator-launch run ticket /path/to/project --arg roadmap=ROADMAP --arg target=issue-45
+orchestrator-launch run ticket /path/to/project --arg roadmap=alice --arg target=issue-45
 ```
 
 A person or a head starts it by that line, and so does Sakshi, for a ticket that mentions him.

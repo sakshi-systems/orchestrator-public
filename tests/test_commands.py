@@ -2,9 +2,8 @@
 leaves, against real git, the task `next-task` takes from a roadmap, the
 phase `next-phase` finds in it, the record `start-task` opens or leaves as it
 stands, the state of a task `share-state` puts on the task's ref, the commit and
-outcome `land` ends a task with, the count of landed tasks that `next-task` and
-`land` print, and the outcome and deposit `run-test-command` leaves, with the
-round it keeps."""
+outcome `land` ends a task with, and the count of landed tasks that `next-task`
+and `land` print."""
 
 import json
 
@@ -14,7 +13,6 @@ from orchestrator.commands import CommandStep
 from orchestrator.errors import HaltError
 from orchestrator.iteration_ref import share_iteration_state
 from orchestrator.ports import StepCall
-from orchestrator.protocol import TEST_PASS
 from orchestrator.repositories import find_run_tree, project_memory
 from orchestrator.roadmap import parse_roadmap
 from orchestrator.run_record import RunRecord
@@ -121,9 +119,9 @@ def _next_task(tmp_path, roadmap, held=""):
     """What `next-task` gives over `roadmap` in a run that holds the count
     `held`, the empty text where it holds none."""
     project = tmp_path / "project"
-    (project / ".ai-factory").mkdir(parents=True)
-    (project / ".ai-factory" / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
-    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="ROADMAP.md")
+    (project / ".ai-factory" / "roadmaps").mkdir(parents=True)
+    (project / ".ai-factory" / "roadmaps" / "dana.md").write_text(roadmap, encoding="utf-8")
+    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="roadmaps/dana.md")
     return step(StepCall("next-task", {}, ("0-next-task",), {"tasks": held}))
 
 
@@ -159,9 +157,9 @@ def test_next_task_prints_the_count_the_run_holds_as_it_stands(tmp_path, roadmap
 
 def _next_phase(tmp_path, roadmap):
     project = tmp_path / "project"
-    (project / ".ai-factory").mkdir(parents=True)
-    (project / ".ai-factory" / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
-    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="ROADMAP.md")
+    (project / ".ai-factory" / "roadmaps").mkdir(parents=True)
+    (project / ".ai-factory" / "roadmaps" / "dana.md").write_text(roadmap, encoding="utf-8")
+    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="roadmaps/dana.md")
     return step(StepCall("next-phase", {}, ("0-next-phase",), {}))
 
 
@@ -219,20 +217,20 @@ STARTABLE = "- [ ] **1.2 — Beta** — open\n\n---STOP---\n\n- [ ] **1.3 — Ga
 def _startable_project(tmp_path):
     """A project holding a roadmap, all of it committed, so its tree is clean."""
     project = tmp_path / "project"
-    (project / ".ai-factory").mkdir(parents=True)
+    (project / ".ai-factory" / "roadmaps").mkdir(parents=True)
     (project / "code.txt").write_text("base\n")
-    (project / ".ai-factory" / "ROADMAP.md").write_text(STARTABLE, encoding="utf-8")
+    (project / ".ai-factory" / "roadmaps" / "dana.md").write_text(STARTABLE, encoding="utf-8")
     _repository(project)
     return project
 
 
 def _start(project, calls, named):
-    step = CommandStep(project_dir=project, calls=calls, roadmap="ROADMAP.md")
+    step = CommandStep(project_dir=project, calls=calls, roadmap="roadmaps/dana.md")
     return step(StepCall("start-task", {}, ("0-start-task",), named))
 
 
 def _records(project):
-    return sorted((project / ".ai-factory" / "plans").glob("*"))
+    return sorted((project / ".ai-factory" / "plans" / "dana").glob("*"))
 
 
 def test_a_first_start_on_a_clean_tree_opens_a_record_of_the_bases_and_the_engine(tmp_path):
@@ -345,10 +343,12 @@ def _linked_task(tmp_path):
     repository, the bases and the record's path."""
     project, shared, shared_base, _shared_origin = _linked_project(tmp_path)
     factory = project / ".ai-factory"
-    (factory / "ROADMAP.md").write_text("- [ ] **1.2 — Beta** — open\n", encoding="utf-8")
-    [task] = parse_roadmap(factory / "ROADMAP.md").tasks
+    (factory / "plans" / "dana").mkdir(parents=True, exist_ok=True)
+    (factory / "roadmaps").mkdir(parents=True, exist_ok=True)
+    (factory / "roadmaps" / "dana.md").write_text("- [ ] **1.2 — Beta** — open\n", encoding="utf-8")
+    [task] = parse_roadmap(factory / "roadmaps" / "dana.md").tasks
     bases = [_head(project), shared_base]
-    record = factory / "plans" / f"02-{task.slug}.json"
+    record = factory / "plans" / "dana" / f"02-{task.slug}.json"
     record.write_text(json.dumps({"bases": bases, "engine": "scenario"}), encoding="utf-8")
     (project / "code.txt").write_text("the task's work\n")
     return project, shared, bases, record
@@ -359,24 +359,24 @@ def test_share_state_puts_the_task_s_state_on_its_ref_in_each_repository(tmp_pat
     (shared / "ai" / "p2" / "staged").write_text("another project's staged change\n")
     git_in(shared, "add", "ai/p2/staged")
     (shared / "ai" / "p2" / "unstaged").write_text("another project's untracked file\n")
-    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="ROADMAP.md")
+    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="roadmaps/dana.md")
 
     result = step(StepCall("share-state", {}, ("0-share-state",), {"task": "1.2"}))
 
     assert (result.outcome, result.printed) == ("shared", {})
     refs = [
-        f"refs/orchestrator-iteration/{record.stem}",
-        f"refs/orchestrator-iteration/ai/p1/{record.stem}",
+        f"refs/orchestrator-iteration/dana/{record.stem}",
+        f"refs/orchestrator-iteration/ai/p1/dana/{record.stem}",
     ]
     commits = []
     for directory, ref, base in zip((project, shared), refs, bases):
         commit = git_in(directory, "rev-parse", ref).strip()
         commits.append(commit)
         assert git_in(directory, "rev-list", "--parents", "-n", "1", commit).split() == [commit, base]
-        assert git_in(directory, "log", "-1", "--format=%s", commit) == f"{record.stem}\n"
+        assert git_in(directory, "log", "-1", "--format=%s", commit) == f"dana/{record.stem}\n"
     assert git_in(project, "show", f"{commits[0]}:code.txt") == "the task's work\n"
     shared_paths = git_in(shared, "ls-tree", "-r", "--name-only", commits[1]).splitlines()
-    assert f"ai/p1/plans/{record.name}" in shared_paths
+    assert f"ai/p1/plans/dana/{record.name}" in shared_paths
     assert not any(path.startswith("ai/p2/") for path in shared_paths)
     status = git_in(shared, "status", "--porcelain").splitlines()
     assert "A  ai/p2/staged" in status
@@ -396,7 +396,7 @@ def test_share_state_puts_the_task_s_state_on_its_ref_in_each_repository(tmp_pat
 def test_share_state_halts_at_a_record_that_names_no_engine_and_stages_nothing(tmp_path):
     project, shared, bases, record = _linked_task(tmp_path)
     record.write_text(json.dumps({"bases": bases}), encoding="utf-8")
-    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="ROADMAP.md")
+    step = CommandStep(project_dir=project, calls=tmp_path / "calls", roadmap="roadmaps/dana.md")
 
     with pytest.raises(HaltError) as halt:
         step(StepCall("share-state", {}, ("0-share-state",), {"task": "1.2"}))
@@ -411,13 +411,13 @@ def test_the_shared_state_of_a_numbered_iteration_carries_its_number(tmp_path):
     project, _shared, bases, record = _linked_task(tmp_path)
 
     states = share_iteration_state(
-        project, find_run_tree(project), record.with_suffix(".md"), 2, tuple(bases),
+        find_run_tree(project), record.with_suffix(".md"), 2, tuple(bases),
     )
 
     subjects = [
         git_in(state.repository.directory, "log", "-1", "--format=%s", state.commit) for state in states
     ]
-    assert subjects == [f"{record.stem}: iteration 2\n"] * 2
+    assert subjects == [f"dana/{record.stem}: iteration 2\n"] * 2
 
 
 def _landable_project(tmp_path, roadmap, elapsed=None):
@@ -425,12 +425,13 @@ def _landable_project(tmp_path, roadmap, elapsed=None):
     a product change standing in its tree. The record holds `elapsed` where it
     is given."""
     project = tmp_path / "project"
-    (project / ".ai-factory" / "plans").mkdir(parents=True)
+    (project / ".ai-factory" / "plans" / "dana").mkdir(parents=True)
+    (project / ".ai-factory" / "roadmaps").mkdir()
     (project / "code.txt").write_text("base\n")
-    (project / ".ai-factory" / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
-    [task] = [task for task in parse_roadmap(project / ".ai-factory" / "ROADMAP.md", keep_after_breakpoint=True).tasks
+    (project / ".ai-factory" / "roadmaps" / "dana.md").write_text(roadmap, encoding="utf-8")
+    [task] = [task for task in parse_roadmap(project / ".ai-factory" / "roadmaps" / "dana.md", keep_after_breakpoint=True).tasks
               if task.number == "1.2"]
-    record = project / ".ai-factory" / "plans" / f"01-{task.slug}.json"
+    record = project / ".ai-factory" / "plans" / "dana" / f"01-{task.slug}.json"
     held = {"bases": ["0" * 40], "engine": "scenario"}
     if elapsed is not None:
         held["elapsed"] = elapsed
@@ -443,7 +444,7 @@ def _landable_project(tmp_path, roadmap, elapsed=None):
 def _land(project, calls, held=""):
     """What `land` gives for task 1.2 in a run that holds the count `held`, the
     empty text where it holds none."""
-    step = CommandStep(project_dir=project, calls=calls, roadmap="ROADMAP.md")
+    step = CommandStep(project_dir=project, calls=calls, roadmap="roadmaps/dana.md")
     return step(StepCall("land", {}, ("0-land",), {"task": "1.2", "tasks": held}))
 
 
@@ -455,7 +456,7 @@ def test_land_commits_the_mark_and_the_closed_record_with_the_task_s_work(tmp_pa
 
     _land(project, tmp_path / "calls")
 
-    roadmap = git_in(project, "show", "HEAD:.ai-factory/ROADMAP.md")
+    roadmap = git_in(project, "show", "HEAD:.ai-factory/roadmaps/dana.md")
     assert "- [x] **1.2 — Beta** — open" in roadmap.splitlines()
     committed = git_in(project, "show", f"HEAD:{record.relative_to(project).as_posix()}")
     assert json.loads(committed)["step"] == "done"
@@ -472,7 +473,7 @@ def test_land_stamps_the_line_with_the_record_s_time(tmp_path, elapsed, line):
 
     _land(project, tmp_path / "calls")
 
-    roadmap = git_in(project, "show", "HEAD:.ai-factory/ROADMAP.md")
+    roadmap = git_in(project, "show", "HEAD:.ai-factory/roadmaps/dana.md")
     assert line in roadmap.splitlines()
 
 
@@ -481,11 +482,12 @@ def test_a_repeated_land_changes_nothing_and_still_says_the_phase_is_done(tmp_pa
 
     first = _land(project, tmp_path / "calls", held="2")
     head = _head(project)
-    roadmap = (project / ".ai-factory" / "ROADMAP.md").read_bytes()
+    roadmap = (project / ".ai-factory" / "roadmaps" / "dana.md").read_bytes()
     second = _land(project, tmp_path / "calls", held="2")
 
+    assert _deposit(tmp_path / "calls").splitlines().count("phase-done") == 1
     assert _head(project) == head
-    assert (project / ".ai-factory" / "ROADMAP.md").read_bytes() == roadmap
+    assert (project / ".ai-factory" / "roadmaps" / "dana.md").read_bytes() == roadmap
     assert (first.outcome, first.printed) == ("phase-done", {"phase": "7", "tasks": "3"})
     assert (second.outcome, second.printed) == ("phase-done", {"phase": "7", "tasks": "3"})
 
@@ -506,113 +508,6 @@ def test_land_says_whether_the_task_was_the_last_of_its_phase(
     assert (result.outcome, result.printed) == (outcome, {**printed, "tasks": tasks})
 
 
-def _project_with_plan(tmp_path, plan_text=None):
-    """A project whose roadmap holds task 1.2, with the task's record and, where
-    a text is given, the plan beside it. Returns the project and the plan's
-    path."""
-    project = tmp_path / "project"
-    factory = project / ".ai-factory"
-    (factory / "plans").mkdir(parents=True)
-    (factory / "ROADMAP.md").write_text("- [ ] **1.2 — Beta** — open\n", encoding="utf-8")
-    [task] = parse_roadmap(factory / "ROADMAP.md").tasks
-    plan = factory / "plans" / f"01-{task.slug}.md"
-    plan.with_suffix(".json").write_text(
-        json.dumps({"bases": ["0" * 40], "engine": "scenario"}), encoding="utf-8",
-    )
-    if plan_text is not None:
-        plan.write_text(plan_text, encoding="utf-8")
-    return project, plan
-
-
-def _run_tests(project, calls, place=("0-run-test-command",)):
-    step = CommandStep(project_dir=project, calls=calls, roadmap="ROADMAP.md")
-    return step(StepCall("run-test-command", {}, place, {"task": "1.2"}))
-
-
-def _test_runs(project):
-    """The files of the project's `test-runs`, a name to its text."""
-    directory = project / ".ai-factory" / "test-runs"
-    return {path.name: path.read_text(encoding="utf-8") for path in directory.glob("*")}
-
-
 def _deposit(calls):
     [text] = [path.read_text(encoding="utf-8") for path in calls.rglob("*") if path.is_file()]
     return text
-
-
-@pytest.mark.parametrize(("plan_text", "outcome", "shown"), [
-    ("## Test Command\n`echo ran-$((40+2))`\n", "TEST_PASS", "ran-42"),
-    ("## Test Command\n`echo ran-$((40+2)); exit 3`\n", "TEST_FAIL", "ran-42"),
-    ("# Some Plan\n", "TEST_FAIL", "ERROR: No '## Test Command' section found in plan."),
-], ids=["passing", "failing", "no-command"])
-def test_run_test_command_ends_in_one_token_after_the_output(tmp_path, plan_text, outcome, shown):
-    project, _ = _project_with_plan(tmp_path, plan_text)
-
-    result = _run_tests(project, tmp_path / "calls")
-
-    assert (result.outcome, result.printed) == (outcome, {})
-    lines = _deposit(tmp_path / "calls").splitlines()
-    assert lines[-1] == outcome
-    assert [line for line in lines if line in ("TEST_PASS", "TEST_FAIL")] == [outcome]
-    assert shown in lines
-
-
-def test_a_repeated_run_test_command_runs_again_and_replaces_the_deposit(tmp_path):
-    project, _ = _project_with_plan(
-        tmp_path, "## Test Command\n`echo run >> runs.txt; echo marker-$((40+2))`\n",
-    )
-
-    _run_tests(project, tmp_path / "calls")
-    _run_tests(project, tmp_path / "calls")
-
-    assert (project / "runs.txt").read_text().splitlines() == ["run", "run"]
-    assert _deposit(tmp_path / "calls").splitlines().count("marker-42") == 1
-    assert len(_test_runs(project)) == 1
-
-
-@pytest.mark.parametrize(("command", "passed"), [
-    ("echo ran-$((40+2))", True),
-    ("echo ran-$((40+2)); exit 3", False),
-], ids=["passing", "failing"])
-def test_run_test_command_keeps_its_output_as_a_round(tmp_path, command, passed):
-    project, plan = _project_with_plan(tmp_path, f"## Test Command\n`{command}`\n")
-
-    _run_tests(project, tmp_path / "calls")
-
-    [(name, text)] = _test_runs(project).items()
-    assert name == f"{plan.stem}-test-1.txt"
-    assert "ran-42" in text.splitlines()
-    assert text.endswith(TEST_PASS) is passed
-    record = json.loads(plan.with_suffix(".json").read_text(encoding="utf-8"))
-    assert record["rounds"] == {"test-run": [["0-run-test-command"]]}
-
-
-def test_the_same_place_replaces_the_test_run_s_round_and_another_adds_one(tmp_path):
-    project, plan = _project_with_plan(tmp_path, "## Test Command\n`echo run >> runs.txt; cat runs.txt`\n")
-    first, second = f"{plan.stem}-test-1.txt", f"{plan.stem}-test-2.txt"
-
-    _run_tests(project, tmp_path / "calls")
-    _run_tests(project, tmp_path / "calls")
-
-    [(name, text)] = _test_runs(project).items()
-    assert name == first
-    assert text.splitlines().count("run") == 2
-    record = json.loads(plan.with_suffix(".json").read_text(encoding="utf-8"))
-    assert record["rounds"] == {"test-run": [["0-run-test-command"]]}
-
-    _run_tests(project, tmp_path / "calls", ("0-cycle", "2", "0-run-test-command"))
-
-    assert sorted(_test_runs(project)) == [first, second]
-    record = json.loads(plan.with_suffix(".json").read_text(encoding="utf-8"))
-    assert record["rounds"] == {
-        "test-run": [["0-run-test-command"], ["0-cycle", "2", "0-run-test-command"]],
-    }
-
-
-def test_run_test_command_with_no_plan_halts_naming_its_path(tmp_path):
-    project, plan = _project_with_plan(tmp_path)
-
-    with pytest.raises(HaltError) as halt:
-        _run_tests(project, tmp_path / "calls")
-
-    assert str(halt.value).splitlines() == ["The task's plan is not there", str(plan)]

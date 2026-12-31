@@ -75,8 +75,8 @@ class ResolvedScenario:
 
 @dataclass(frozen=True)
 class ResolvedText:
-    """A text a step names: the name it resolved to, the file it came from and
-    what that file holds without a leading frontmatter block."""
+    """A text a step names: its name, the file it came from and what that file
+    holds without a leading frontmatter block."""
 
     name: str
     path: Path
@@ -164,16 +164,6 @@ def resolve_template(project_dir: Path, name: str) -> Path:
         f"The template {name!r} resolves to no file: "
         f"looked in {project_file} and {shipped_file}"
     )
-
-
-def text_name(entry: str, arguments: Mapping[str, str]) -> str:
-    """The name an entry of a step's `texts` stands for: the value of a declared
-    argument where the whole entry is that argument in braces, else the entry
-    as written."""
-    match = _PLACEHOLDER_RE.fullmatch(entry)
-    if match is not None and match.group(1) in arguments:
-        return arguments[match.group(1)]
-    return entry
 
 
 def _without_frontmatter(text: str) -> str:
