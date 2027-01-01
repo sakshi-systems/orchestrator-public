@@ -12,6 +12,7 @@ import pytest
 
 from sakshi.agent_session import (
     PAGE_BOUNDS,
+    AgentFailure,
     HoldReason,
     TurnEnd,
     TurnFailed,
@@ -301,6 +302,22 @@ def test_an_agent_given_up_leaves_the_waiting_turns_not_held(tmp_path):
         assert await reports(stand, head) == [HoldReason.AGENT_ENDED]
         assert len(stand.opener.openings) == 2
         assert stand.opener.violations == []
+
+    asyncio.run(main())
+
+
+def test_a_turn_that_sees_the_end_of_an_agent_given_up_hears_why(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        second = await reloaded(stand, await stand.loaded(head))
+        second.end()
+        # Asked before any look at the idle agent.
+        with pytest.raises(AgentFailure) as refused:
+            await soon(head.turn("hello"))
+        assert refused.value.reason is HoldReason.AGENT_ENDED
+        assert len(stand.opener.openings) == 2
+        assert await reports(stand, head) == [HoldReason.AGENT_ENDED]
 
     asyncio.run(main())
 

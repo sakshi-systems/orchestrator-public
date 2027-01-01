@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from foundation.locator import HeadAddress
-
-from .held_runtime import StartScriptsProtocol
+from .head_address import HeadAddress
+from .held_runtime import LetterQueueProtocol, StartScriptsProtocol
 from .hermes_profile import PROFILE
 from .hermes_reader import HermesReader
 
@@ -18,6 +17,9 @@ class HermesRuntime:
     name = "hermes"
     # Hermes refuses a name that another session has, so a session gets none.
     name_command = None
+    letters: LetterQueueProtocol | None = None
+    # Its turns run in the gateway whether Sakshi looks or not.
+    loaded_at_start = True
 
     def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
         self.start_scripts = start_scripts

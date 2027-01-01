@@ -41,7 +41,7 @@ A kind declares, for each step, the argument the step reads, and a scenario hold
 A role is a name in the scenario, such as `planner`, `implementer`, `code-reviewer` or `builder`. The settings say who plays it:
 - a session of Claude or Codex, with its model and effort, lasting as [Sessions](settings.md#sessions) says;
 - Hermes;
-- a head reached by its address;
+- a head reached through Sakshi;
 - the person.
 
 The scenario does not change when the settings move a role from one of these to another. The engine picks the transport for each, as [A role and who plays it](../shared-services/agent-runtime.md) describes, [A head](../shared-services/agent-runtime.md#a-head) included.

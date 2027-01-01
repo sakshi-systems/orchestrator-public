@@ -13,6 +13,28 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v5.0.0 — 2027-01-01
+
+A run reaches a head through Sakshi alone. Where your settings say `"runtime": "head"`, that is now always the head that [Sakshi](packages/sakshi/README.md) holds by that folder: the run asks him about it before its first step and gives him every letter to it. Until now a run read the head's `address.json` and wrote to its session itself. A run whose settings name no head needs no Sakshi, and nothing changes for it but the surface.
+
+**How far this was tried.** On one Mac, on a toy project, beside a second Sakshi with one head on Claude and one on Codex: a run called both while neither was loaded and had their answers, and it refused to start with a head he did not hold. On a scratch project each refusal below was seen as it is written here. Not tried: a head on Hermes, Linux, and the update of an install in use. No test suite was run.
+
+**What to do on upgrade**
+
+- **machine** — Let every run end first. If any settings file of yours names a head, update Sakshi to `sakshi-v0.11.0` and restart him, as [his entry](CHANGELOG-sakshi.md) has it, and only then install this tag. An older Sakshi cannot answer what a run asks him now: the run stops before its first step with `invalid choice: 'held'`, or with `invalid-request` where he was updated and not restarted. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs.
+- **project** — Search `.ai-factory/scenario-settings/` and `.ai-factory/run-settings/` for `"runtime": "head"`. For each one call `sakshi held <repository>/.ai-factory/architects/<owner>/<folder>`, with the three values from the settings. It prints the head's runtime where Sakshi holds it. Where it prints `head-not-listed`, either have him hold it, by `sakshi hold`, or give the role to another player. A head that `teams` names and that is not held is taken out of the team, or held. One that is left stops every run that may call it.
+- **project** — Last, and in every project, one with no head included: run `orchestrator adopt PROJECT` and commit the file it writes. The surface is `5.0.0`, and until then every command that works on the project is refused.
+
+**What changed**
+
+- **Both engines ask before anything runs.** `orchestrator run` asks about the heads of every role and every team it may call, `orchestrator implement` about those of its roles. A head he does not hold, a Sakshi that is not running and a `sakshi` that is not on the `PATH` each stop the run there. The message ends with a `sakshi hold` line in each of these cases, also where the reason above it is another one, so read the reason first.
+- **A head need not be awake.** Sakshi loads it for the letter.
+- **A letter waits until the head's turn has ended.** It does not reach a head in the middle of its work, as it could before on Claude. So a head that starts a run which will call it starts it with `orchestrator-launch` and ends its turn. If it waits in that turn for the run, each waits for the other.
+- **The run waits for that with no limit of time,** where a send had 30 seconds. The first Ctrl+C leaves the letter on its way, as it leaves a role at work, and the second ends it.
+- **The small Claude call that carried a letter is gone,** and with it the letters it lost or reworded.
+- **What `address.json` says no longer matters to a run,** its `permission-mode` included. A new head that nobody has typed to yet is no longer refused for having none.
+- **A head on Hermes can play a role.** It was refused before. It counts toward no usage threshold.
+
 ## v4.0.0 — 2027-01-01
 
 There is one kind of roadmap now: `.ai-factory/roadmaps/<slug>.md`, one file for each person or team. `.ai-factory/ROADMAP.md` is no longer read by any command, and the test mode is gone with its roadmap. Every project has to be moved once, and until then every command that works on it is refused.

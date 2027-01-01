@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from foundation.locator import HeadAddress, LocatorFault
+from sakshi.head_address import HeadAddress, LocatorFault
 from sakshi.team_heads import RepositoryHeads, heads_of
 from sakshi.team_record import RECORD_NAME, TeamRecordFault
 

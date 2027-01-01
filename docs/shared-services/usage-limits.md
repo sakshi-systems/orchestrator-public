@@ -6,7 +6,7 @@ A run spends the subscriptions its roles' players are logged into. The usage wat
 
 The watcher starts with the engine, whichever one runs, and ends with it. It watches the usage of each local runtime, Claude and Codex, that any role of the run is played by:
 - a Hermes instance carries no usage of its own;
-- a head counts as the runtime its address names, because the head's turn spends that login, and for Claude the courier's one-shot spends it too.
+- a head counts as the runtime Sakshi names for it, because the head's turn spends that login.
 
 The run comes to know its runtimes as it is assembled. The watcher reads each runtime when the run first names it, before the engine's first task or step, and then at an interval of its own, apart from the engine's tasks: the common setting `usage_interval_seconds` ([The keys](settings.md#the-keys)). Between the readings it is told what the run's own Claude turns say of the limits ([How usage is read](#how-usage-is-read)).
 
@@ -34,7 +34,7 @@ Window availability depends on the runtime and the account: Codex does not guara
 ## How usage is read
 
 - **Claude** is known from two sources. Each figure of either is compared by itself, and a window that a source does not name is absent data there, never zero usage.
-  - **The run's own turns,** under every login. The stream of a Claude turn carries events that name windows of the login's limit with the share spent of each. When the turn's process ends by itself, whether the turn succeeded or failed, the watcher is told the last share the stream gave for the five-hour window and for the week. The turns of the run's own are a role's on Claude and the [courier](courier.md)'s one-shot, which carries a message to a Claude head. A head's own turn is none of the run's: what it spends is seen in the next turn of the run's own, the message to the next head included, and in the next reading.
+  - **The run's own turns,** under every login. The stream of a Claude turn carries events that name windows of the login's limit with the share spent of each. When the turn's process ends by itself, whether the turn succeeded or failed, the watcher is told the last share the stream gave for the five-hour window and for the week. The turns of the run's own are a role's on Claude. A head's own turn is none of the run's: what it spends is seen in the next turn of the run's own and in the next reading.
   - **The readings,** through the `claude /usage` probe, which answers before the run has made a turn and while a long one works. A login by a long-lived token answers it with no share. A probe that fails, or whose output holds no recognisable figure, prints its could-not-parse line, once in a run, and the watcher goes on and asks again at the next interval.
 - **Codex** reads an account rate-limit snapshot through the native adapter's [account quota query](reference/codex-runtime.md#account-quota-query), with no model turn. Which bucket and windows the snapshot yields is the [native response contract](reference/codex-runtime.md#quota-response-fields). Every valid window with a configured threshold is compared; a window of unknown duration gets no invented threshold, and a missing window is absent data, never zero usage. A query that fails, or a snapshot with no applicable window, logs the unavailable warning and the watcher goes on without protection for that data.
 

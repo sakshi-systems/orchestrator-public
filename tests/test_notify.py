@@ -14,6 +14,7 @@ from sakshi.agent_session import HoldReason
 from sakshi.alerts import (
     report_head_not_compacted,
     report_head_not_held,
+    report_letters_not_read,
     report_review_failure,
     report_start_refused,
     report_ticket_not_started,
@@ -224,6 +225,17 @@ def test_a_token_not_renewed_is_reported_once_with_fixed_lines(sent):
     assert sent == ["\U0001f7e1 GitHub token not renewed: 4242\n"
                     "Reason: the App gave no new token, and the log says why: "
                     "/state/sakshi.log"]
+
+
+# ---------------------------------------------------------------------------
+# A queue of letters not read: two fixed lines, one send, gated like any stop
+# ---------------------------------------------------------------------------
+
+
+def test_a_queue_not_read_is_reported_once_with_fixed_lines(sent):
+    report_letters_not_read(_config(["stop"]), "Codex's queue", "codex queue")
+    assert sent == ["\U0001f7e1 Codex's queue cannot be read\n"
+                    "Reason: letters sent by codex queue wake no head"]
 
 
 # ---------------------------------------------------------------------------

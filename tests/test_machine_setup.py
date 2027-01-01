@@ -1,9 +1,9 @@
-"""The adapters, the head's line and the service that starts Sakshi are laid,
-corrected and taken away, and the service is loaded and started anew, on a
-stand-in for the machine: its home with Claude's settings, its state directory
-and its folder of commands lie under the test's own directory, and `npm`, the
-adapters, `hermes` and `launchctl` are played by a function. No test reaches the
-real ones."""
+"""The adapters, the head's line, the letters' hook and the service that starts
+Sakshi are laid, corrected and taken away, and the service is loaded and started
+anew, on a stand-in for the machine: its home with Claude's settings, its state
+directory and its folder of commands lie under the test's own directory, and
+`npm`, the adapters, `hermes` and `launchctl` are played by a function. No test
+reaches the real ones."""
 
 import json
 import os
@@ -52,14 +52,22 @@ GROUP = {"hooks": [{
     "type": "command",
     "command": '[ -n "$SAKSHI_HEAD" ] && sakshi hook session-start || true'}]}
 
-# settings in which the line stands, with no space and no newline at the end
+LETTERS_GROUP = {"matcher": "SendMessage", "hooks": [{
+    "type": "command",
+    "command": "command -v sakshi >/dev/null || exit 0; sakshi hook letter",
+    "timeout": 150}]}
+
+# settings in which both entries stand, with no space and no newline at the end
 STANDING = (r'{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":'
             r'"[ -n \"$SAKSHI_HEAD\" ] && sakshi hook session-start || true"}'
-            r']}]},"model":"opus"}')
+            r']}],"PreToolUse":[{"matcher":"SendMessage","hooks":[{"type":'
+            r'"command","command":"command -v sakshi >/dev/null || exit 0; '
+            r'sakshi hook letter","timeout":150}]}]},"model":"opus"}')
 
 # settings that cannot be read as such
 BAD_BYTES = pytest.mark.parametrize(
-    "bad", [b"{", b'{"model": "\xff"}'], ids=["no JSON", "no UTF-8"])
+    "bad", [b"{", b'{"model": "\xff"}', b'{"hooks": {"PreToolUse": {}}}'],
+    ids=["no JSON", "no UTF-8", "PreToolUse no list"])
 
 
 class StandIn:
@@ -300,11 +308,12 @@ def test_a_second_call_leaves_the_file_and_loads_the_service_anew(
     set_up(stand.machine())
 
     out = capsys.readouterr().out
-    assert out.splitlines()[:5] == [
+    assert out.splitlines()[:6] == [
         f"Adapter: stood, {stand.adapter}",
         LEFT_ALONE,
         HERMES_LEFT_ALONE,
         f"Head's line: stood, {stand.settings}",
+        f"Letters' hook: stood, {stand.settings}",
         f"Service: stood, {stand.file}"]
     assert "Installing" not in out
     assert stand.file.read_bytes() == standing
@@ -631,6 +640,7 @@ def test_the_way_back_unloads_the_service_and_removes_its_file(
     assert capsys.readouterr().out.splitlines() == [
         ENDING, f"Service: taken away, {stand.file}",
         f"Head's line: taken away, {stand.settings}",
+        f"Letters' hook: taken away, {stand.settings}",
         f"Adapter: taken away, {stand.adapter}",
         f"Codex's adapter: not there, {stand.codex_adapter}"]
     assert not stand.file.exists()
@@ -642,6 +652,7 @@ def test_the_way_back_unloads_the_service_and_removes_its_file(
     assert capsys.readouterr().out.splitlines() == [
         f"Service: not there, {stand.file}",
         f"Head's line: not there, {stand.settings}",
+        f"Letters' hook: not there, {stand.settings}",
         f"Adapter: not there, {stand.adapter}",
         f"Codex's adapter: not there, {stand.codex_adapter}"]
 
@@ -661,6 +672,7 @@ def test_the_way_back_finishes_without_a_login_domain(stand, capsys, login_file)
     assert capsys.readouterr().out.splitlines() == [
         f"Service: {done}, {stand.file}",
         f"Head's line: taken away, {stand.settings}",
+        f"Letters' hook: taken away, {stand.settings}",
         f"Adapter: taken away, {stand.adapter}",
         f"Codex's adapter: not there, {stand.codex_adapter}",
     ]
@@ -704,19 +716,20 @@ def test_the_way_back_is_refused_in_a_held_head(stand) -> None:
     assert (stand.adapter / "package.json").exists()
 
 
-def test_the_three_are_laid_in_their_order_where_no_settings_are(
+def test_all_is_laid_in_its_order_where_no_settings_are(
         stand, capsys) -> None:
     set_up(stand.machine())
 
     assert json.loads(stand.settings.read_bytes()) == {
-        "hooks": {"SessionStart": [GROUP]}}
+        "hooks": {"SessionStart": [GROUP], "PreToolUse": [LETTERS_GROUP]}}
     assert stat.S_IMODE(stand.settings.stat().st_mode) == 0o600
-    assert capsys.readouterr().out.splitlines()[:6] == [
+    assert capsys.readouterr().out.splitlines()[:7] == [
         INSTALLING,
         f"Adapter: laid, {stand.adapter}",
         LEFT_ALONE,
         HERMES_LEFT_ALONE,
         f"Head's line: laid, {stand.settings}",
+        f"Letters' hook: laid, {stand.settings}",
         f"Service: laid, {stand.file}"]
 
 
@@ -735,7 +748,8 @@ def test_settings_behind_a_link_are_changed_where_they_lie(
     assert stand.settings.readlink() == target
     assert not target.is_symlink()
     assert json.loads(target.read_bytes()) == {
-        "model": "opus", "hooks": {"SessionStart": [GROUP]}}
+        "model": "opus",
+        "hooks": {"SessionStart": [GROUP], "PreToolUse": [LETTERS_GROUP]}}
     assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
@@ -747,23 +761,45 @@ def test_settings_whose_line_stands_are_not_written(stand, capsys) -> None:
 
     set_up(stand.machine())
 
-    assert f"Head's line: stood, {stand.settings}" in (
-        capsys.readouterr().out.splitlines())
+    lines = capsys.readouterr().out.splitlines()
+    assert f"Head's line: stood, {stand.settings}" in lines
+    assert f"Letters' hook: stood, {stand.settings}" in lines
     assert stand.settings.read_bytes() == standing
     assert stand.settings.stat().st_mtime_ns == long_past
 
 
-def test_a_line_by_another_path_is_corrected(stand, capsys) -> None:
-    stand.lay_settings(
-        b'{"hooks": {"SessionStart": [{"hooks": [{"type": "command", '
-        b'"command": "/tools/sakshi hook session-start"}]}]}}')
+def test_the_letters_hook_is_laid_beside_a_line_that_stands(
+        stand, capsys) -> None:
+    stand.lay_settings(json.dumps(
+        {"hooks": {"SessionStart": [GROUP]}, "model": "opus"}).encode())
 
     set_up(stand.machine())
 
-    assert f"Head's line: corrected, {stand.settings}" in (
-        capsys.readouterr().out.splitlines())
+    lines = capsys.readouterr().out.splitlines()
+    assert f"Head's line: stood, {stand.settings}" in lines
+    assert f"Letters' hook: laid, {stand.settings}" in lines
     assert json.loads(stand.settings.read_bytes()) == {
-        "hooks": {"SessionStart": [GROUP]}}
+        "hooks": {"SessionStart": [GROUP], "PreToolUse": [LETTERS_GROUP]},
+        "model": "opus"}
+
+
+@pytest.mark.parametrize("event, moment, head_line, letters_hook", [
+    ("SessionStart", "session-start", "corrected", "laid"),
+    ("PreToolUse", "letter", "laid", "corrected"),
+], ids=["head's line", "letters' hook"])
+def test_a_line_by_another_path_is_corrected(
+        stand, capsys, event, moment, head_line, letters_hook) -> None:
+    hook = {"type": "command", "command": f"/tools/sakshi hook {moment}"}
+    stand.lay_settings(json.dumps(
+        {"hooks": {event: [{"hooks": [hook]}]}}).encode())
+
+    set_up(stand.machine())
+
+    lines = capsys.readouterr().out.splitlines()
+    assert f"Head's line: {head_line}, {stand.settings}" in lines
+    assert f"Letters' hook: {letters_hook}, {stand.settings}" in lines
+    assert json.loads(stand.settings.read_bytes()) == {
+        "hooks": {"SessionStart": [GROUP], "PreToolUse": [LETTERS_GROUP]}}
 
 
 @BAD_BYTES
@@ -809,6 +845,7 @@ def test_the_way_back_leaves_the_persons_settings_as_they_were(stand) -> None:
 
     laid = json.loads(stand.settings.read_bytes())
     assert laid["hooks"]["SessionStart"][-1] == GROUP
+    assert laid["hooks"]["PreToolUse"] == [LETTERS_GROUP]
 
     take_away(stand.machine())
 
@@ -825,11 +862,14 @@ def test_the_line_stays_under_a_sakshi_started_by_hand(stand, capsys) -> None:
         take_away(stand.machine())
 
     assert "still running" in str(stopped.value)
+    assert ("so the head's line, the letters' hook and the adapters stay"
+            in str(stopped.value))
     assert not stand.file.exists()
     assert not stand.loaded
     out = capsys.readouterr().out
     assert f"Service: taken away, {stand.file}" in out.splitlines()
     assert "Head's line" not in out
+    assert "Letters' hook" not in out
     assert "Adapter" not in out
     assert "Codex's adapter" not in out
     assert stand.settings.read_bytes() == settings
@@ -841,9 +881,11 @@ def test_the_line_stays_under_a_sakshi_started_by_hand(stand, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == [
         f"Service: not there, {stand.file}",
         f"Head's line: taken away, {stand.settings}",
+        f"Letters' hook: taken away, {stand.settings}",
         f"Adapter: taken away, {stand.adapter}",
         f"Codex's adapter: not there, {stand.codex_adapter}"]
     assert b"sakshi hook session-start" not in stand.settings.read_bytes()
+    assert b"sakshi hook letter" not in stand.settings.read_bytes()
     assert not stand.adapter.exists()
 
 
@@ -912,13 +954,14 @@ def test_codexs_adapter_is_laid_where_codex_is_on_the_path(
         install(CODEX, stand.codex_adapter),
         check(CODEX, stand.codex_adapter),
         bootout(USER), bootstrap(USER, stand.file)]
-    assert capsys.readouterr().out.splitlines()[:7] == [
+    assert capsys.readouterr().out.splitlines()[:8] == [
         INSTALLING,
         f"Adapter: laid, {stand.adapter}",
         INSTALLING,
         f"Codex's adapter: laid, {stand.codex_adapter}",
         HERMES_LEFT_ALONE,
         f"Head's line: laid, {stand.settings}",
+        f"Letters' hook: laid, {stand.settings}",
         f"Service: laid, {stand.file}"]
     assert plistlib.loads(stand.file.read_bytes())["EnvironmentVariables"] == {
         "PATH": f"{stand.state}/adapter/node_modules/.bin:{stand.commands}"}
@@ -946,7 +989,7 @@ def test_codexs_adapter_is_left_alone_where_there_is_no_codex(
         bootout(USER), bootstrap(USER, stand.file)]
     assert not stand.codex_adapter.exists()
     assert json.loads(stand.settings.read_bytes()) == {
-        "hooks": {"SessionStart": [GROUP]}}
+        "hooks": {"SessionStart": [GROUP], "PreToolUse": [LETTERS_GROUP]}}
     assert stand.file.read_text(encoding="utf-8") == stand.text()
     assert stand.loaded
 
@@ -1011,6 +1054,7 @@ def test_the_way_back_takes_both_adapters_away(stand, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == [
         f"Service: taken away, {stand.file}",
         f"Head's line: taken away, {stand.settings}",
+        f"Letters' hook: taken away, {stand.settings}",
         f"Adapter: taken away, {stand.adapter}",
         f"Codex's adapter: taken away, {stand.codex_adapter}"]
     assert not stand.adapter.exists()
@@ -1021,6 +1065,7 @@ def test_the_way_back_takes_both_adapters_away(stand, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == [
         f"Service: not there, {stand.file}",
         f"Head's line: not there, {stand.settings}",
+        f"Letters' hook: not there, {stand.settings}",
         f"Adapter: not there, {stand.adapter}",
         f"Codex's adapter: not there, {stand.codex_adapter}"]
 
@@ -1058,12 +1103,13 @@ def test_a_profile_is_made_where_there_is_none(stand, capsys) -> None:
         ask(third), switch_off(third),
         bootout(USER), bootstrap(USER, stand.file)]
     assert "--no-alias" in stand.events[3]
-    assert capsys.readouterr().out.splitlines()[:6] == [
+    assert capsys.readouterr().out.splitlines()[:7] == [
         INSTALLING,
         f"Adapter: laid, {stand.adapter}",
         LEFT_ALONE,
         "Hermes's profile: laid, sakshi-heads",
         f"Head's line: laid, {stand.settings}",
+        f"Letters' hook: laid, {stand.settings}",
         f"Service: laid, {stand.file}"]
     assert stand.profile == dict.fromkeys(KEYS, "false")
 
@@ -1145,6 +1191,7 @@ def test_a_hermes_that_fails_is_told_and_nothing_more_is_laid(
     out = capsys.readouterr().out
     assert "Hermes's profile:" not in out
     assert "Head's line" not in out
+    assert "Letters' hook" not in out
     assert not stand.settings.exists()
     assert not stand.file.exists()
     assert not stand.loaded

@@ -1,5 +1,6 @@
-"""The heads' door: the boundary a request to hold or to release a head
-crosses.
+"""The heads' door: the boundary a request to hold or to release a head, to
+have the heads of one name stand, to take a letter for a head, or to say
+whether a head is held crosses.
 
 The socket's mechanics are the line door's; this module holds the request's
 form, its refusals, the answers on the wire, the port of what answers the door
@@ -29,17 +30,29 @@ from .reviews import is_slug
 
 HEADS_SOCKET_NAME = "heads.sock"
 
-_FIELDS = (
-    "command", "folder", "runtime", "model", "effort", "session", "new",
-    "roles")
-_REQUIRED = ("command", "folder")
-_COMMANDS = ("hold", "release")
+
+class _Fields(NamedTuple):
+    """The fields of one command beside ``command``."""
+
+    required: tuple[str, ...]
+    optional: tuple[str, ...] = ()
+
+
+#: Which fields each command requires and which it may take.
+_FIELDS_OF = {
+    "hold": _Fields(
+        ("folder",),
+        ("runtime", "model", "effort", "session", "new", "roles")),
+    "release": _Fields(("folder",)),
+    "stand": _Fields(("name",)),
+    "tell": _Fields(("folder", "text"), ("from",)),
+    "held": _Fields(("folder",)),
+}
 _TEXT_FIELDS = ("model", "effort", "session")
-_HOLD_ONLY = ("runtime", "model", "effort", "session", "new", "roles")
 
 
 class HeadsRefusal(StrEnum):
-    """The typed refusals of a request to hold or release a head.
+    """The typed refusals of a request at the heads' door.
 
     The values are the contract a sender branches on, so they are part of the
     boundary and never respelled. A failure's reason is the refusal of the same
@@ -50,12 +63,15 @@ class HeadsRefusal(StrEnum):
     INVALID_REQUEST = "invalid-request"
     #: A stop is in progress.
     STOPPING = "stopping"
-    #: The folder is outside the form of a head's folder and of its hand's,
-    #: or, for a ``hold``, its repository is no directory.
+    #: The folder, or a ``tell``'s writer, is outside the form of a head's
+    #: folder and of its hand's, or, for a ``hold``, its repository is no
+    #: directory.
     INVALID_FOLDER = "invalid-folder"
     #: A ``hold`` of a hand's folder gives roles: a hand has its head's.
     HAND_HAS_ITS_HEADS_ROLES = "hand-has-its-heads-roles"
-    #: The head is not on the list, or was released while the request waited.
+    #: The head is not on the list, or was released while the request waited,
+    #: or a ``stand`` gave a name no head of the list has in its address, or a
+    #: ``tell`` or a ``held`` a folder no listed head has.
     HEAD_NOT_LISTED = "head-not-listed"
     #: A head not on the list was given without a runtime, a model or an
     #: effort, or a listed head was given another runtime without a model or an
@@ -117,16 +133,42 @@ class HeadsRequest(NamedTuple):
     roles: tuple[str, ...] | None = None
 
 
+class StandRequest(NamedTuple):
+    """One request to have an agent stand for every listed head whose address
+    carries a session's name."""
+
+    name: str
+
+
+class TellRequest(NamedTuple):
+    """One request to take a letter for the head of ``folder``, ``writer``
+    being the folder of the head that wrote it, or ``None`` for a letter of an
+    orchestrator run."""
+
+    folder: str
+    writer: str | None
+    text: str
+
+
+class HeldRequest(NamedTuple):
+    """One request to say whether the head of ``folder`` is listed and on what
+    runtime."""
+
+    folder: str
+
+
 class HeadsAnswer(NamedTuple):
-    """The answer to a request: a refusal, or none when it is accepted, and the
-    session's id of an accepted ``hold``."""
+    """The answer to a request: a refusal, or none when it is accepted, the
+    session's id of an accepted ``hold`` and the runtime of an accepted
+    ``held``."""
 
     refusal: HeadsRefusal | None
     session: str | None
+    runtime: str | None = None
 
 
 class HeadsHandlerProtocol(Protocol):
-    """What answers the heads' door.  Either method may raise
+    """What answers the heads' door.  Any of the methods may raise
     ``HeadsUnanswered``, and the connection is then closed with no answer."""
 
     async def hold(self, request: HeadsRequest) -> HeadsAnswer:
@@ -137,33 +179,70 @@ class HeadsHandlerProtocol(Protocol):
         """Take the head off the list and end its agent."""
         ...
 
+    async def stand(self, request: StandRequest) -> HeadsAnswer:
+        """Have an agent stand for every listed head of that name."""
+        ...
+
+    async def tell(self, request: TellRequest) -> HeadsAnswer:
+        """Put a letter into the queue of the head it is for.  A head's letter
+        is answered once it has its place in the queue, a run's once its prompt
+        has been handed to the head's agent."""
+        ...
+
+    async def held(self, request: HeldRequest) -> HeadsAnswer:
+        """Answer with the listed head's runtime, loading nobody."""
+        ...
+
 
 def _invalid(detail: str) -> HeadsRefused:
     return HeadsRefused(HeadsRefusal.INVALID_REQUEST, detail)
 
 
-def parse_heads_request(fields: object,
-                        runtimes: Collection[str]) -> HeadsRequest:
+def parse_heads_request(
+        fields: object, runtimes: Collection[str],
+) -> HeadsRequest | StandRequest | TellRequest | HeldRequest:
     """Read one request, refusing an invalid one by meaning with the key in the
     detail.  ``runtimes`` are the names a given runtime may have.
 
-    No value is converted. A folder is only asked to be a string here: whether
-    it is a head's folder is for what answers the door.
+    No value is converted. A folder is only asked to be a string here, and a
+    ``tell``'s folder, and its writer where one is given, to be nonempty ones:
+    whether it is a head's folder is for what answers the door.
     """
     if not isinstance(fields, Mapping):
         raise _invalid("not an object")
+    if "command" not in fields:
+        raise _invalid("missing field: command")
+    command = fields["command"]
+    # The type first: a list or an object cannot be looked up in a table.
+    if not isinstance(command, str) or command not in _FIELDS_OF:
+        raise _invalid("invalid field: command")
+    of_command = _FIELDS_OF[command]
     for key in fields:
-        if key not in _FIELDS:
-            raise _invalid(f"unknown field: {key}")
-    for key in _REQUIRED:
+        if (key != "command" and key not in of_command.required
+                and key not in of_command.optional):
+            raise _invalid(f"field not of a {command}: {key}")
+    for key in of_command.required:
         if key not in fields:
             raise _invalid(f"missing field: {key}")
-    command = fields["command"]
-    if not isinstance(command, str) or command not in _COMMANDS:
-        raise _invalid("invalid field: command")
+    # From here on every field there is one of the command's.
+    if command == "stand":
+        name = fields["name"]
+        if not isinstance(name, str) or not name:
+            raise _invalid("invalid field: name")
+        return StandRequest(name)
+    if command == "tell":
+        for key in (*of_command.required, *of_command.optional):
+            if key in fields and (not isinstance(fields[key], str)
+                                  or not fields[key]):
+                raise _invalid(f"invalid field: {key}")
+        return TellRequest(
+            folder=fields["folder"], writer=fields.get("from"),
+            text=fields["text"])
     folder = fields["folder"]
     if not isinstance(folder, str):
         raise _invalid("invalid field: folder")
+    if command == "held":
+        return HeldRequest(folder)
     # The type first: a list or an object cannot be looked up in every
     # collection.
     if "runtime" in fields and (not isinstance(fields["runtime"], str)
@@ -184,10 +263,6 @@ def parse_heads_request(fields: object,
                 or not all(is_slug(role) for role in roles)
                 or len(set(roles)) != len(roles)):
             raise _invalid("invalid field: roles")
-    if command == "release":
-        for key in _HOLD_ONLY:
-            if key in fields:
-                raise _invalid(f"field of a hold on a release: {key}")
     return HeadsRequest(
         command=command,
         folder=folder,
@@ -206,6 +281,8 @@ def _reply_line(command: str | None, answer: HeadsAnswer) -> bytes:
             "accepted": False, "refusal": answer.refusal.value}
     elif command == "hold":
         payload = {"accepted": True, "session": answer.session}
+    elif command == "held":
+        payload = {"accepted": True, "runtime": answer.runtime}
     else:
         payload = {"accepted": True}
     return json.dumps(payload).encode("utf-8")
@@ -216,19 +293,23 @@ def _decision(handler: HeadsHandlerProtocol, runtimes: Collection[str],
     """The heads' decision: one request line to its answer's line, or to none
     where the act was left unanswered."""
 
+    acts = {"hold": handler.hold, "release": handler.release,
+            "stand": handler.stand, "tell": handler.tell,
+            "held": handler.held}
+
     async def decide(line: bytes) -> bytes | None:
         try:
-            request = parse_heads_request(
-                json.loads(line.decode("utf-8")), runtimes)
+            fields = json.loads(line.decode("utf-8"))
+            request = parse_heads_request(fields, runtimes)
         except (UnicodeDecodeError, ValueError, RecursionError, HeadsRefused):
             return _reply_line(
                 None, HeadsAnswer(HeadsRefusal.INVALID_REQUEST, None))
-        act = handler.hold if request.command == "hold" else handler.release
+        command = fields["command"]
         try:
-            answer = await act(request)
+            answer = await acts[command](request)
         except HeadsUnanswered:
             return None
-        return _reply_line(request.command, answer)
+        return _reply_line(command, answer)
 
     return decide
 
@@ -252,7 +333,11 @@ def ask_heads(directory: Path,
     socket path.
     """
     path = directory / HEADS_SOCKET_NAME
-    payload = json.dumps(fields).encode("utf-8")
+    # Not as escapes, which would make a long letter outside ASCII pass the
+    # line's bound. Half of a surrogate pair, which a path may hold, cannot be
+    # written as UTF-8: it is the escape again.
+    payload = json.dumps(fields, ensure_ascii=False).encode(
+        "utf-8", "backslashreplace")
     try:
         line = exchange_line(path, payload, None, "heads")
     except LineDoorUnavailable as e:
@@ -269,7 +354,11 @@ def ask_heads(directory: Path,
             and reply["accepted"] is True
             and isinstance(reply["session"], str) and reply["session"]):
         return HeadsAnswer(None, reply["session"])
-    if (command == "release" and set(reply) == {"accepted"}
+    if (command == "held" and set(reply) == {"accepted", "runtime"}
+            and reply["accepted"] is True
+            and isinstance(reply["runtime"], str) and reply["runtime"]):
+        return HeadsAnswer(None, None, reply["runtime"])
+    if (command not in ("hold", "held") and set(reply) == {"accepted"}
             and reply["accepted"] is True):
         return HeadsAnswer(None, None)
     if (set(reply) == {"accepted", "refusal"} and reply["accepted"] is False

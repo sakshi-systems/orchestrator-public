@@ -1,8 +1,8 @@
 """The set-up of a person's machine: the acts that lay the adapters in Sakshi's
 state directory, the held heads' Hermes profile where the person has Hermes, the
-head's line in the person's Claude settings and the service that starts Sakshi,
-the act that starts him anew by that service, and the act that takes away what
-was laid, the profile excepted, and their order.
+head's line and the letters' hook in the person's Claude settings and the service
+that starts Sakshi, the act that starts him anew by that service, and the act
+that takes away what was laid, the profile excepted, and their order.
 
 What these acts know of the machine is a field of `Machine`, handed in: nothing
 here reads the process's own environment, home, user or platform, and every
@@ -41,7 +41,14 @@ from .adapter import (
     named,
     service_path,
 )
-from .head_line import SettingsRefused, with_line, without_line
+from .head_line import (
+    HEAD_LINE,
+    LETTERS_HOOK,
+    SettingsEntry,
+    SettingsRefused,
+    with_line,
+    without_line,
+)
 from .held_list import LIST_NAME, HeldList
 from .hermes_profile import (
     KEYS,
@@ -63,6 +70,11 @@ from .service import (
 
 RESTART_WAIT = 120
 RESTART_POLL_INTERVAL = 1
+
+# Each entry of Claude's settings under the name it is printed by, in the order
+# in which the entries are laid and taken away.
+_SETTINGS_ENTRIES = (("Head's line", HEAD_LINE),
+                     ("Letters' hook", LETTERS_HOOK))
 
 
 @dataclass(frozen=True)
@@ -156,16 +168,19 @@ def _settings_file(home: Path) -> Path:
     return home / ".claude/settings.json"
 
 
-def _changed(file: Path, change: Callable[[str], str]) -> tuple[str, str]:
+def _changed(
+    file: Path, change: Callable[[str, SettingsEntry], str],
+    entry: SettingsEntry,
+) -> tuple[str, str]:
     """The text that stands in Claude's settings, `{}` where there is no file,
-    and what `change` makes of it. Nothing is written, and a file that cannot
-    be read as settings is refused."""
+    and what `change` makes of it for the entry. Nothing is written, and a file
+    that cannot be read as settings is refused."""
     try:
         try:
             standing = file.read_bytes().decode("utf-8")
         except FileNotFoundError:
             standing = "{}"
-        return standing, change(standing)
+        return standing, change(standing, entry)
     except (OSError, UnicodeDecodeError, SettingsRefused) as error:
         raise SystemExit(f"Cannot read Claude's settings {file}, which were "
                          f"left as they are: {error}") from None
@@ -187,14 +202,15 @@ def _write_settings(file: Path, text: str) -> None:
             target.chmod(mode)
 
 
-def _lay_line(file: Path) -> str:
-    """Lay the head's line where it does not stand as it should, and say what
-    was done."""
-    standing, text = _changed(file, with_line)
+def _lay_line(file: Path, entry: SettingsEntry) -> str:
+    """Lay an entry of Claude's settings, the head's line or the letters' hook,
+    where it does not stand as it should, and say what was done."""
+    standing, text = _changed(file, with_line, entry)
     if text == standing:
         return "stood"
     _write_settings(file, text)
-    return "laid" if without_line(standing) == standing else "corrected"
+    return ("laid" if without_line(standing, entry) == standing
+            else "corrected")
 
 
 def _lay_adapter(machine: Machine, adapter: Adapter, folder: Path) -> str:
@@ -257,9 +273,10 @@ def _lay_profile(machine: Machine) -> str:
 
 def set_up(machine: Machine) -> None:
     """Lay the adapters, then the held heads' Hermes profile, then the head's
-    line and then the service, which starts the heads that need what is laid
-    before it, and load the service where no Sakshi lives. A living one is never
-    stopped by it: `start_anew` does that, where the person asks for it.
+    line and the letters' hook and then the service, which starts the heads that
+    need what is laid before it, and load the service where no Sakshi lives. A
+    living one is never stopped by it: `start_anew` does that, where the person
+    asks for it.
 
     Claude's adapter is laid always, Codex's where `codex` is on the caller's
     `PATH` or its folder is there already, and the profile where `hermes` is on
@@ -284,7 +301,8 @@ def set_up(machine: Machine) -> None:
                          "PATH; Node 22 or newer brings node and npm")
     _ask_state(machine)
     settings = _settings_file(machine.home)
-    _changed(settings, with_line)
+    # The reading judges the events of both entries.
+    _changed(settings, with_line, HEAD_LINE)
     claude = adapter_folder(CLAUDE, machine.state)
     # Made before the first act: a PATH that the file cannot carry ends the call
     # here, with nothing laid. Claude's commands alone go in front: a head's
@@ -307,8 +325,9 @@ def set_up(machine: Machine) -> None:
     else:
         print("Hermes's profile: left alone, hermes is not on the PATH")
 
-    done = _lay_line(settings)
-    print(f"Head's line: {done}, {settings}")
+    for name, entry in _SETTINGS_ENTRIES:
+        done = _lay_line(settings, entry)
+        print(f"{name}: {done}, {settings}")
 
     done = machine.service.lay(definition)
     if isinstance(done, KeeperAct):
@@ -403,18 +422,20 @@ def start_anew(machine: Machine) -> None:
 
 def take_away(machine: Machine) -> None:
     """Unload the service, which ends the Sakshi it started, and remove its
-    file, then take out the head's line and remove the adapters' folders. The
-    file stays where the service may still be loaded.
+    file, then take out the head's line and the letters' hook and remove the
+    adapters' folders. The service's file stays where the service may still be
+    loaded.
 
-    The line and the adapters go after his end, so that none of them goes from
-    under a living head: where a Sakshi lives that the service did not start,
-    they all stay.
+    The line, the hook and the adapters go after his end, so that none of them
+    goes from under a living head: where a Sakshi lives that the service did not
+    start, they all stay.
 
     The held heads' Hermes profile stays, since their sessions lie in it."""
     _refuse_in_a_head(machine)
     settings = _settings_file(machine.home)
-    # Read for its refusals, before the service is touched.
-    _changed(settings, without_line)
+    # Read for its refusals, before the service is touched; the reading judges
+    # the events of both entries.
+    _changed(settings, without_line, HEAD_LINE)
 
     if machine.living():
         print("Ending the service, which can take a minute")
@@ -425,17 +446,18 @@ def take_away(machine: Machine) -> None:
 
     if machine.living():
         raise SystemExit("A Sakshi is still running which the service did not "
-                         "start, so the head's line and the adapters stay. End "
-                         "him where he was started, then call sakshi setup "
-                         "--remove again: it takes away the rest")
-    # Read again: the wait for his end can take a minute, in which Claude may
-    # have written the file.
-    standing, text = _changed(settings, without_line)
-    done = "not there"
-    if text != standing:
-        _write_settings(settings, text)
-        done = "taken away"
-    print(f"Head's line: {done}, {settings}")
+                         "start, so the head's line, the letters' hook and the "
+                         "adapters stay. End him where he was started, then call "
+                         "sakshi setup --remove again: it takes away the rest")
+    for name, entry in _SETTINGS_ENTRIES:
+        # Read again: the wait for his end can take a minute, in which Claude
+        # may have written the file.
+        standing, text = _changed(settings, without_line, entry)
+        done = "not there"
+        if text != standing:
+            _write_settings(settings, text)
+            done = "taken away"
+        print(f"{name}: {done}, {settings}")
 
     for adapter in (CLAUDE, CODEX):
         folder = adapter_folder(adapter, machine.state)

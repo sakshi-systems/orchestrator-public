@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 import pytest
 
-from foundation.locator import HeadAddress, HeadIdentity
+from foundation.locator import HeadIdentity
 from sakshi.agent_session import (
     PAGE_BOUNDS,
     AgentFailure,
@@ -25,6 +25,7 @@ from sakshi.agent_session import (
     TurnLost,
 )
 from sakshi.claude_runtime import ClaudeRuntime
+from sakshi.head_address import HeadAddress
 from sakshi.held_head import (
     ClosedBy, HeldHead, HeldWish, PromptScriptsProtocol, StopScriptsProtocol,
 )
@@ -241,6 +242,8 @@ class OtherRuntime:
 
     name = "other"
     name_command = None
+    letters = None
+    loaded_at_start = False
 
     def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
         self.start_scripts = start_scripts

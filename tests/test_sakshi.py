@@ -1,10 +1,12 @@
 """Sakshi starts, stays running as a singleton, serves its three doors,
-runs the reviews it accepts and stops, its commands `hold` and `release`
-reach the running process and `window` looks for it in the state directory
-given, `team` prints a repository's heads without it, and a malformed call
-of `hook` is refused with nothing on standard output. With `--held`, `hook`
+runs the reviews it accepts and stops, its commands `hold`, `release`,
+`tell` and `held` reach the running process and `window` looks for it in the
+state directory given, `team` prints a repository's heads without it, and a
+malformed call of `hook` is refused with nothing on standard output. With `--held`, `hook`
 prints the head's line without asking any process whether the session is held,
-and nothing where `SAKSHI_HEAD` names no head's folder. The root holds a head
+and nothing where `SAKSHI_HEAD` names no head's folder. Before a letter,
+`hook` says nothing with no Sakshi and refuses with status 2 and one line on
+standard error where the addressee cannot stand. The root holds a head
 on `claude`, on `codex` and on `hermes`. Before he holds anything he raises
 his soft limit of open files, never above the hard one, and leaves a higher one
 as it is. For a service a
@@ -56,17 +58,22 @@ from pwd import struct_passwd
 import pytest
 
 from foundation import alert_send
-from foundation.locator import HeadIdentity, LocatorFault, read_address
+from foundation.locator import HeadIdentity
 from foundation.outside_call import OutsideResult
 from sakshi import github_app as github_app_module
 from sakshi import machine_setup as machine_setup_module
 from sakshi import sakshi as sakshi_module
 from sakshi.adapter import CODEX
 from sakshi.agent_session import PAGE_BOUNDS
+from sakshi.head_address import LocatorFault, read_address
+from sakshi.head_letter import tell_command
 from sakshi.heads_door import (
     HeadsAnswer,
     HeadsRefusal,
     HeadsRequest,
+    HeldRequest,
+    StandRequest,
+    TellRequest,
     ask_heads,
     serve_heads,
 )
@@ -820,7 +827,8 @@ def test_the_stop_ends_the_heads_between_the_reviews_and_the_runtime(
     # The head's address is written into its folder, so the folder is real.
     folder = str(tmp_path / "held-repo/.ai-factory/architects/someone/01")
     (state / "heads.json").write_text(
-        json.dumps({"heads": [asdict(replace(ENTRY, folder=folder))]}),
+        json.dumps({"heads": [asdict(
+            replace(ENTRY, folder=folder, start_owed=True))]}),
         encoding="utf-8")
     opener = FakeOpener(FakeClock())
 
@@ -894,13 +902,26 @@ class _RecordingHeads:
 
     def __init__(self, answer: HeadsAnswer) -> None:
         self.answer = answer
-        self.requests: list[HeadsRequest] = []
+        self.requests: list[
+            HeadsRequest | StandRequest | TellRequest | HeldRequest] = []
 
     async def hold(self, request: HeadsRequest) -> HeadsAnswer:
         self.requests.append(request)
         return self.answer
 
     async def release(self, request: HeadsRequest) -> HeadsAnswer:
+        self.requests.append(request)
+        return self.answer
+
+    async def stand(self, request: StandRequest) -> HeadsAnswer:
+        self.requests.append(request)
+        return self.answer
+
+    async def tell(self, request: TellRequest) -> HeadsAnswer:
+        self.requests.append(request)
+        return self.answer
+
+    async def held(self, request: HeldRequest) -> HeadsAnswer:
         self.requests.append(request)
         return self.answer
 
@@ -917,10 +938,15 @@ async def _heads_door(directory: Path, handler: _RecordingHeads):
 
 
 def _asked(answer: HeadsAnswer, *args: str, settings: str | None = None,
-           ) -> tuple[subprocess.CompletedProcess, list[HeadsRequest]]:
+           input_data: bytes | None = None, env: dict[str, str] | None = None,
+           ) -> tuple[subprocess.CompletedProcess,
+                      list[HeadsRequest | StandRequest | TellRequest
+                           | HeldRequest]]:
     """Run one command against a heads' door that gives ``answer``, and give
     the command's end with the requests that reached the door.  ``settings`` is
-    the text of the state directory's settings file, where there is one."""
+    the text of the state directory's settings file, where there is one;
+    ``input_data`` and ``env`` are the command's standard input and
+    environment."""
     state = _short("state")
     if settings is not None:
         (state / "sakshi.json").write_text(settings, encoding="utf-8")
@@ -929,15 +955,25 @@ def _asked(answer: HeadsAnswer, *args: str, settings: str | None = None,
     async def scenario() -> subprocess.CompletedProcess:
         async with _heads_door(state, handler):
             return await asyncio.to_thread(
-                _command, *args, "--state-dir", str(state))
+                _command, *args, "--state-dir", str(state),
+                input_data=input_data, env=env)
 
     return asyncio.run(scenario()), handler.requests
 
 
 HEAD_FOLDER = "/work/repo/.ai-factory/architects/someone/01"
+WRITER_FOLDER = "/work/repo/.ai-factory/architects/someone/02"
 
 
-@pytest.mark.parametrize("command", ["hold", "release"])
+def _environment(**values: str) -> dict[str, str]:
+    """The environment of a command: the suite's own without what says which
+    head calls and where its Sakshi is, then the values given."""
+    kept = {name: value for name, value in os.environ.items()
+            if name not in ("SAKSHI_HEAD", "SAKSHI_STATE_DIR")}
+    return {**kept, **values}
+
+
+@pytest.mark.parametrize("command", ["hold", "release", "held"])
 @pytest.mark.parametrize("state_dir_first", [True, False])
 def test_a_command_with_no_sakshi_exits_4_naming_the_socket(
         command, state_dir_first) -> None:
@@ -967,9 +1003,10 @@ def test_window_reads_its_state_directory_before_and_after_the_word(
         f"Sakshi is not running: nothing answers at {state}/window.sock\n")
 
 
-@pytest.mark.parametrize("command", ["hold", "release"])
+@pytest.mark.parametrize("command, words", [
+    ("hold", ()), ("release", ()), ("tell", ("a letter",)), ("held", ())])
 def test_a_relative_folder_arrives_absolute_with_its_link_unresolved(
-        command) -> None:
+        command, words) -> None:
     root = _short("link")
     target = root / "memory"
     target.mkdir()
@@ -977,9 +1014,11 @@ def test_a_relative_folder_arrives_absolute_with_its_link_unresolved(
     link.symlink_to(target, target_is_directory=True)
     folder = link / ".ai-factory" / "architects" / "someone" / "01"
     session = "session-1" if command == "hold" else None
+    runtime = "claude" if command == "held" else None
 
-    ended, requests = _asked(HeadsAnswer(None, session),
-                             command, os.path.relpath(folder, REPO))
+    ended, requests = _asked(HeadsAnswer(None, session, runtime),
+                             command, os.path.relpath(folder, REPO), *words,
+                             env=_environment(SAKSHI_HEAD=WRITER_FOLDER))
 
     assert ended.returncode == 0
     assert [request.folder for request in requests] == [str(folder)]
@@ -1025,9 +1064,9 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
     state = _short("state")
     repository = _short("repo")
     owner = repository / ".ai-factory/architects/someone"
-    claude = replace(ENTRY, folder=str(owner / "01"))
+    claude = replace(ENTRY, folder=str(owner / "01"), start_owed=True)
     codex = replace(ENTRY, folder=str(owner / "02"), runtime="codex",
-                    session="session-2")
+                    session="session-2", start_owed=True)
     hermes = replace(ENTRY, folder=str(owner / "03"), runtime="hermes",
                      session="session-3", start_owed=True)
     (state / "heads.json").write_text(
@@ -1042,6 +1081,7 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
     runtimes = {}
     hands = []
     runners = []
+    looks = []
     calls = []
     real_held_heads = sakshi_module.HeldHeads
 
@@ -1053,6 +1093,13 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
             calls.append((event, folder, session_id, fields))
             return "start notice"
 
+    class Look:
+        def __init__(self, **kwargs):
+            self.given = kwargs
+
+        async def run(self):
+            looks.append(self.given)
+
     def held_heads(**kwargs):
         runtimes.update(kwargs["runtimes"])
         hands.append(kwargs["hand"])
@@ -1060,6 +1107,8 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
 
     monkeypatch.setattr(sakshi_module, "HookRunner", Runner)
     monkeypatch.setattr(sakshi_module, "HeldHeads", held_heads)
+    monkeypatch.setattr(sakshi_module, "LetterLook", Look)
+    monkeypatch.setenv("CODEX_HOME", str(repository / "codex-home"))
     monkeypatch.setattr(sakshi_module, "AcpOpener", lambda bounds: opener)
     monkeypatch.setattr(sakshi_module, "PAGE_BOUNDS", PAGE_BOUNDS._replace(load_wait=0.0))
     inherited = str(repository / "other-state")
@@ -1094,6 +1143,16 @@ def test_the_running_root_wires_the_held_runtimes(monkeypatch) -> None:
     assert {name for name, runtime in runtimes.items()
             if runtime.start_scripts is not None} == {"hermes"}
     assert sakshi_module._HELD_RUNTIMES["hermes"](state).start_scripts is None
+    assert {name for name, runtime in runtimes.items()
+            if runtime.letters is not None} == {"codex"}
+    assert sakshi_module._HELD_RUNTIMES["codex"](state).letters is None
+    assert {name for name, runtime in runtimes.items()
+            if runtime.loaded_at_start} == {"hermes"}
+    # One look, at the queue of the runtime that has one, and it was begun.
+    [look] = looks
+    assert look["runtime"] == "codex"
+    assert look["queue"] is runtimes["codex"].letters
+    assert look["queue"].path == repository / "codex-home/queue_1.sqlite"
     assert runners == [state]
     [hand] = hands
     assert hand() == HandSettings("codex", "a-model", "a-effort")
@@ -1125,6 +1184,9 @@ def test_a_session_beside_new_is_a_usage_error() -> None:
     ("release", HeadsAnswer(None, None), 0, b"", b""),
     ("hold", HeadsAnswer(HeadsRefusal.LOAD_REFUSED, None), 1, b"",
      b"load-refused\n"),
+    ("held", HeadsAnswer(None, None, "codex"), 0, b"codex\n", b""),
+    ("held", HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None), 1, b"",
+     b"head-not-listed\n"),
 ])
 def test_a_command_tells_the_door_s_answer(
         command, answer, code, out, err) -> None:
@@ -1153,6 +1215,144 @@ def test_a_settings_file_mended_meanwhile_adds_nothing() -> None:
 
     assert (ended.returncode, ended.stdout, ended.stderr) == (
         1, b"", b"settings-unusable\n")
+
+
+@pytest.mark.parametrize("by_standard_input", [False, True])
+def test_a_tell_carries_the_writer_and_the_text_as_they_came(
+        by_standard_input) -> None:
+    text = """Скажи "да" или 'нет': `sakshi` стоит $HOME, ёж.\r\n"""
+
+    ended, requests = _asked(
+        HeadsAnswer(None, None), "tell", HEAD_FOLDER,
+        "-" if by_standard_input else text,
+        input_data=text.encode("utf-8") if by_standard_input else None,
+        env=_environment(SAKSHI_HEAD=WRITER_FOLDER))
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+    assert requests == [TellRequest(
+        folder=HEAD_FOLDER, writer=WRITER_FOLDER, text=text)]
+
+
+@pytest.mark.parametrize("writer", [WRITER_FOLDER, None],
+                         ids=["a head named", "no head named"])
+def test_a_runs_tell_names_no_writer(writer) -> None:
+    named = {} if writer is None else {"SAKSHI_HEAD": writer}
+
+    ended, requests = _asked(
+        HeadsAnswer(None, None), "tell", "--run", HEAD_FOLDER, "a letter",
+        env=_environment(**named))
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+    assert requests == [TellRequest(
+        folder=HEAD_FOLDER, writer=None, text="a letter")]
+
+
+@pytest.mark.parametrize("word, input_data, part", [
+    ("", None, "empty"),
+    ("-", ("ж" * 16384 + "a").encode("utf-8"), "32 KB"),
+], ids=["empty argument", "over the bound"])
+def test_a_runs_tell_with_a_text_that_cannot_be_sent_is_a_usage_error(
+        word, input_data, part) -> None:
+    ended, requests = _asked(
+        HeadsAnswer(None, None), "tell", "--run", HEAD_FOLDER, word,
+        input_data=input_data, env=_environment())
+
+    assert (ended.returncode, ended.stdout) == (2, b"")
+    [line] = ended.stderr.decode().splitlines()
+    assert part in line
+    assert requests == []
+
+
+def test_a_text_at_the_bound_arrives_whole() -> None:
+    # two bytes a letter: the bound counts bytes and not characters
+    text = "ж" * 16384
+
+    ended, requests = _asked(
+        HeadsAnswer(None, None), "tell", HEAD_FOLDER, "-",
+        input_data=text.encode("utf-8"),
+        env=_environment(SAKSHI_HEAD=WRITER_FOLDER))
+
+    assert ended.returncode == 0
+    assert requests == [TellRequest(
+        folder=HEAD_FOLDER, writer=WRITER_FOLDER, text=text)]
+
+
+@pytest.mark.parametrize("word, input_data, writer, part", [
+    ("", None, WRITER_FOLDER, "empty"),
+    ("-", b"", WRITER_FOLDER, "empty"),
+    ("-", b"\xff\xfe", WRITER_FOLDER, "UTF-8"),
+    ("-", ("ж" * 16384 + "a").encode("utf-8"), WRITER_FOLDER, "32 KB"),
+    ("a letter", None, None, "SAKSHI_HEAD"),
+    ("a letter", None, "", "SAKSHI_HEAD"),
+], ids=["empty argument", "empty input", "not UTF-8", "over the bound",
+        "no writer", "empty writer"])
+def test_a_tell_that_cannot_be_sent_is_a_usage_error(
+        word, input_data, writer, part) -> None:
+    named = {} if writer is None else {"SAKSHI_HEAD": writer}
+
+    ended, requests = _asked(
+        HeadsAnswer(None, None), "tell", HEAD_FOLDER, word,
+        input_data=input_data, env=_environment(**named))
+
+    assert (ended.returncode, ended.stdout) == (2, b"")
+    [line] = ended.stderr.decode().splitlines()
+    assert part in line
+    assert requests == []
+
+
+@pytest.mark.parametrize("command", ["tell", "held"])
+@pytest.mark.parametrize(
+    "way", ["option", "variable", "no variable", "empty variable"])
+def test_a_tell_and_a_held_go_to_the_state_directory_of_their_caller(
+        command, way) -> None:
+    option: list[str] = []
+    values: dict[str, str] = {}
+    if command == "tell":
+        values["SAKSHI_HEAD"] = WRITER_FOLDER
+        words: tuple[str, ...] = ("a letter",)
+        answer = HeadsAnswer(None, None)
+        expected: TellRequest | HeldRequest = TellRequest(
+            folder=HEAD_FOLDER, writer=WRITER_FOLDER, text="a letter")
+    else:
+        # With no head named: the question asks for no writer.
+        words = ()
+        answer = HeadsAnswer(None, None, "claude")
+        expected = HeldRequest(HEAD_FOLDER)
+    if way == "option":
+        state = _short("state")
+        option = ["--state-dir", str(state)]
+        values["SAKSHI_STATE_DIR"] = str(_short("other"))
+    elif way == "variable":
+        state = _short("state")
+        values["SAKSHI_STATE_DIR"] = str(state)
+    else:
+        home = _short("home")
+        state = home / ".local/state/sakshi"
+        state.mkdir(parents=True)
+        values["HOME"] = str(home)
+        if way == "empty variable":
+            values["SAKSHI_STATE_DIR"] = ""
+    handler = _RecordingHeads(answer)
+
+    async def scenario() -> subprocess.CompletedProcess:
+        async with _heads_door(state, handler):
+            return await asyncio.to_thread(
+                _command, command, HEAD_FOLDER, *words, *option,
+                env=_environment(**values))
+
+    ended = asyncio.run(scenario())
+
+    assert ended.returncode == 0
+    assert handler.requests == [expected]
+
+
+def test_a_refused_tell_prints_the_refusal() -> None:
+    ended, _requests = _asked(
+        HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None), "tell", HEAD_FOLDER,
+        "a letter", env=_environment(SAKSHI_HEAD=WRITER_FOLDER))
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (
+        1, b"", b"head-not-listed\n")
 
 
 def test_a_heads_door_that_fails_stops_sakshi_and_runs_the_stop(
@@ -1901,6 +2101,7 @@ def test_team_prints_one_line_for_each_head(tmp_path) -> None:
     repository = tmp_path / "repo"
     _lay_head(repository, "someone", "01", "claude", "session-1", "repo-01")
     _lay_head(repository, "someone", "02", "codex", "session-2")
+    _lay_head(repository, "someone", "04", "hermes", "session-4")
     _lay_record(repository, "someone", json.dumps({"heads": [
         {"folder": "01", "roles": ["razor", "navigator"]},
         {"folder": "03", "roles": ["architect"]},
@@ -1910,12 +2111,17 @@ def test_team_prints_one_line_for_each_head(tmp_path) -> None:
 
     ended = _command("team", str(repository))
 
+    heads = repository / ".ai-factory" / "architects" / "someone"
     assert ended.returncode == 0
     assert ended.stderr == b""
     assert ended.stdout.decode() == (
-        "someone/01\trazor, navigator\tclaude repo-01 session-1\n"
-        "someone/02\tno role recorded\tcodex session-2\n"
+        "someone/01\trazor, navigator\tclaude repo-01 session-1"
+        f"\t{tell_command(str(heads / '01'))}\n"
+        "someone/02\tno role recorded\tcodex session-2"
+        f"\t{tell_command(str(heads / '02'))}\n"
         f"someone/03\tarchitect\t{raised.value}\n"
+        "someone/04\tno role recorded\thermes session-4"
+        f"\t{tell_command(str(heads / '04'))}\n"
     )
 
 
@@ -1929,11 +2135,30 @@ def test_team_names_a_faulty_record_and_prints_every_head(tmp_path) -> None:
 
     ended = _command("team", str(repository))
 
+    architects = repository / ".ai-factory" / "architects"
     assert ended.returncode == 1
     assert str(record) in ended.stderr.decode()
     assert ended.stdout.decode() == (
-        "amy/01\tbuilder\tclaude session-1\n"
-        "zed/01\troles unreadable\tcodex session-2\n"
+        "amy/01\tbuilder\tclaude session-1"
+        f"\t{tell_command(str(architects / 'amy' / '01'))}\n"
+        "zed/01\troles unreadable\tcodex session-2"
+        f"\t{tell_command(str(architects / 'zed' / '01'))}\n"
+    )
+
+
+def test_team_writes_the_command_by_the_path_it_was_given(tmp_path) -> None:
+    repository = tmp_path / "repo"
+    _lay_head(repository, "amy", "01", "claude", "session-1")
+    link = tmp_path / "a link"
+    link.symlink_to(repository)
+
+    ended = _command("team", str(link))
+
+    folder = link / ".ai-factory" / "architects" / "amy" / "01"
+    assert ended.returncode == 0
+    assert ended.stdout.decode() == (
+        "amy/01\tno role recorded\tclaude session-1"
+        f"\t{tell_command(str(folder))}\n"
     )
 
 
@@ -2375,6 +2600,44 @@ def test_a_malformed_hook_call_is_a_usage_error(args) -> None:
 
     assert ended.returncode == 2
     assert ended.stdout == b""
+
+
+def _hook_of_a_letter(state: Path) -> subprocess.CompletedProcess:
+    """The hook of a letter to `repo-01`, run with ``state`` as the state
+    directory."""
+    return _command(
+        "hook", "letter",
+        input_data=json.dumps({"tool_input": {"to": "repo-01"}}).encode(),
+        env={**os.environ, "SAKSHI_STATE_DIR": str(state)})
+
+
+def test_the_hook_of_a_letter_says_nothing_with_no_sakshi() -> None:
+    ended = _hook_of_a_letter(_short("state"))
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+
+
+def test_a_hook_of_a_letter_that_fails_lets_it_go() -> None:
+    # Not UTF-8: a fault that no judgment of the letter takes.
+    ended = _command("hook", "letter", input_data=b"\xff")
+
+    assert (ended.returncode, ended.stdout, ended.stderr) == (0, b"", b"")
+
+
+def test_the_hook_of_a_letter_refuses_it_with_a_status_and_a_line() -> None:
+    state = _short("state")
+    handler = _RecordingHeads(HeadsAnswer(HeadsRefusal.LOAD_REFUSED, None))
+
+    async def scenario() -> subprocess.CompletedProcess:
+        async with _heads_door(state, handler):
+            return await asyncio.to_thread(_hook_of_a_letter, state)
+
+    ended = asyncio.run(scenario())
+
+    assert ended.returncode == 2
+    assert ended.stderr == b"repo-01 cannot be woken: the agent refused the load\n"
+    assert ended.stdout == b""
+    assert handler.requests == [StandRequest("repo-01")]
 
 
 HEAD_LINE = f"Your folder: {HEAD_FOLDER}. Your roles: none recorded.\n"
@@ -2996,7 +3259,10 @@ def test_setup_removes_the_daemon_then_cleans_the_account_home(
     daemon.touch()
     settings = home / ".claude/settings.json"
     settings.parent.mkdir()
-    settings.write_text(machine_setup_module.with_line('{"model":"opus"}'))
+    with_head_line = machine_setup_module.with_line(
+        '{"model":"opus"}', machine_setup_module.HEAD_LINE)
+    settings.write_text(machine_setup_module.with_line(
+        with_head_line, machine_setup_module.LETTERS_HOOK))
     state = home / ".local/state/sakshi"
     state.mkdir(mode=0o700, parents=True)
     (state / "adapter").mkdir()
@@ -3015,6 +3281,7 @@ def test_setup_removes_the_daemon_then_cleans_the_account_home(
     assert f"Service: root's act is owed, {daemon}" in capsys.readouterr().out
     assert calls == []
     assert "SessionStart" in settings.read_text()
+    assert "PreToolUse" in settings.read_text()
     assert (state / "adapter").is_dir()
     assert (state / "codex-adapter").is_dir()
 

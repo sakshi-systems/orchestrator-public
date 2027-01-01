@@ -20,7 +20,15 @@ nothing.
 
 A turn may carry its sender, and the sender's cancel does not queue either.  It
 takes out that sender's turn that was not handed over yet, or stops the one
-that runs, and reaches neither Sakshi's own turns nor another sender's.
+that runs, and reaches neither Sakshi's own turns nor another sender's.  It
+also stops the running turn of a letter.
+
+A letter, a head's or a run's, is an act too, admitted by a call that waits for
+nothing.  It is handed over as one turn with no sender and is never sent again.
+Where a change of the head is overdue, the change goes in front of what waits
+and the letter directly behind it.  Whoever admits a letter may give it a wait
+for its handing over, a future that ends well once the port is given the prompt
+and otherwise with the act's failure or ``NotHeld``.
 
 The head hears the events of the agent that stands: a completed compaction,
 whoever sent it, is written to the head's entry, and one Sakshi did not send
@@ -32,18 +40,19 @@ act when the idle look admits it.
 The head keeps one record of what its session said since its agent was opened:
 the replayed history, then the live stream, and each prompt handed over, which
 the head writes in itself, since the agent sends none of it back, and which
-stands there with its sender.  It gives readers of that record, and one asked
-for while a load is under way waits for the agent to stand.  An opening fills a
-record of its own, which takes the place of the one before once its agent
-stands.
+stands there with its sender.  It gives readers of that record, and a reader
+asked of a head with no agent loads it.  An opening fills a record of its own,
+which takes the place of the one before once its agent stands.  The head is
+also asked to stand: that waits for a load under way, or begins one where there
+is none, and fails with what that load failed with.
 
 An agent can end by itself.  A look at an idle agent, a turn lost with the
-connection closed, the gate about to begin an act that is no load and a reader
-asked for all see that, and each sight queues a load naming the ended agent;
-the first such load to run closes it and opens the session again, and any
-other finds it gone and does nothing.  An agent opened after an end that ends
-again too soon after its load is given up: closed, reported and not opened
-again.
+connection closed, the gate about to begin an act that is no load, a turn asked
+for, a reader asked for and a head asked to stand all see that, and each sight
+queues a load naming the ended agent; the first such load to run closes it and
+opens the session again, and any other finds it gone and does nothing.  An agent
+opened after an end that ends again too soon after its load is given up:
+closed, reported and not opened again.
 
 Nothing of the client library, of Sakshi's root, of the alerts or of an engine
 is imported.
@@ -60,12 +69,7 @@ from enum import StrEnum
 from functools import partial
 from typing import NamedTuple, NoReturn, Protocol
 
-from foundation.locator import (
-    HeadAddress,
-    HeadIdentity,
-    identity_of_folder,
-    session_name,
-)
+from foundation.locator import HeadIdentity, identity_of_folder
 
 from .agent_opener import AgentOpenerProtocol
 from .agent_session import (
@@ -83,6 +87,8 @@ from .agent_session import (
     TurnFailed,
     TurnLost,
 )
+from .head_address import HeadAddress, session_name
+from .head_letter import FIXED_LINE
 from .held_list import HeldEntry, HeldList
 from .held_runtime import HeldRuntimeProtocol
 from .sakshi_settings import PARENT_SESSION_NAMES
@@ -91,9 +97,6 @@ from .team_record import head_sentence
 
 #: The command that compacts a session's context, sent bare.
 _COMPACT = "/compact"
-#: The line that opens what Sakshi itself says to a head. It stands alone on
-#: its line because what follows it there is a sender's address.
-_FIXED_LINE = "[sakshi]"
 
 
 class HeldWish(NamedTuple):
@@ -187,7 +190,7 @@ class GateClosed(Exception):
 
 
 class NotHeld(Exception):
-    """A turn or a reader asked of a head with no agent standing."""
+    """A turn that found no agent standing."""
 
 
 class _AfterClose(StrEnum):
@@ -271,6 +274,11 @@ class _Act:
     loads: bool = False
     #: The head queued this load by itself, after an end or a retried close.
     own: bool = False
+    #: The act hands over a letter.
+    letter: bool = False
+    #: The wait for this letter's handing over; ``None`` where nobody waits or
+    #: once the letter was put anew as another act.
+    handed: asyncio.Future | None = None
     wish: HeldWish | None = None
     opened: asyncio.Future | None = None
     #: What a load tells the head: an agent it finds standing with nothing to
@@ -297,6 +305,8 @@ class _Act:
     #: The sender cancelled this turn after the act began and before the port
     #: had it.
     withdrawn: bool = False
+    #: What this load failed with, kept for everybody who waited for it.
+    failure: Exception | None = None
 
 
 @dataclass(eq=False)
@@ -316,6 +326,20 @@ def _retrieve(future: asyncio.Future) -> None:
     """Mark the exception of an abandoned wait as seen."""
     if not future.cancelled():
         future.exception()
+
+
+def _settle_handed(act: _Act, outcome: asyncio.Future) -> None:
+    """End the wait for a letter's handing over that its act, now ended, has
+    left open."""
+    handed = act.handed
+    if handed is None or handed.done():
+        return
+    if outcome.cancelled():
+        handed.cancel()
+    elif outcome.exception() is not None:
+        handed.set_exception(outcome.exception())
+    else:
+        handed.set_exception(NotHeld("no agent stands"))
 
 
 async def _wait_out(ending: asyncio.Task) -> None:
@@ -407,6 +431,18 @@ class HeldHead:
         return self._agent is not None and not self._agent.ended()
 
     @property
+    def unloaded(self) -> bool:
+        """Whether the head has no agent and nothing is bringing one: none
+        stands or is being closed, no failed close is being retried, and no
+        load runs or waits.  An agent that has ended unseen is still the
+        head's."""
+        # The session alone does not tell of a failed close: an opening of a
+        # new session can leave its agent alive with no session's id.
+        return (self._agent is None and self._session is None
+                and self._failure is None
+                and not any(act.loads for act in self._acts()))
+
+    @property
     def admits(self) -> bool:
         """Whether the gate takes a new act now."""
         return self._closed_to_new() is None
@@ -466,7 +502,10 @@ class HeldHead:
     async def turn(self, prompt: str | list[dict],
                    sender: object | None = None, *,
                    window_text: str | None = None) -> TurnEnd:
-        """Give the head's agent one turn.
+        """Give the head's agent one turn.  A turn of a head with no agent loads
+        it first: it takes the load that runs or waits, or begins one with no
+        wish, whose failure is not reported to the person, and takes its place
+        in the gate behind it.
 
         ``prompt`` is a text or a list of the protocol's content blocks, which
         go to the port as they came.  ``sender`` is any object, compared as an
@@ -478,19 +517,33 @@ class HeldHead:
         ``window_text`` is the typed text for prompt scripts, possibly empty.
         ``None`` means the turn has no window prompt moment.
 
-        Raises ``NotHeld`` with no agent to take it, ``TurnLost`` or
-        ``TurnFailed`` as the port does, and ``GateClosed`` where the gate is
-        closed, where new acts are refused or where a ``stop`` or a
-        ``release`` cut the turn; a cut turn's outcome is unknown and it is
-        never sent again.
+        Raises the ``AgentFailure`` the load it took failed with, one refused at
+        its admission before any turn is admitted; ``NotHeld`` with no agent to
+        take it and no such failure: a load that failed otherwise, a head with
+        no entry, an agent that ended later, or one being ended for a change.
+        Raises ``TurnLost`` or ``TurnFailed`` as the port does, and
+        ``GateClosed`` where the gate is closed, where new acts are refused or
+        where a ``stop`` or a ``release`` cut the turn; a cut turn's outcome is
+        unknown and it is never sent again.
         """
         by = self._closed_to_new()
         if by is not None:
             raise GateClosed(by)
+        # No await from here to the turn's admission: prompts keep the order of
+        # their calls, and a cancel finds one that waits.
+        self._see_unseen_end()
+        load = self._first_load()
+        if load is None and not self.held:
+            load = self._begin_awaited_load()
         act = self._act(lambda act: self._turn_body(act, prompt, window_text),
                         sender=sender)
         self._admit(act)
-        return await self._awaited(act)
+        try:
+            return await self._awaited(act)
+        except NotHeld:
+            if load is None or not isinstance(load.failure, AgentFailure):
+                raise
+            raise load.failure from None
 
     def cancel(self, sender: object) -> None:
         """Cancel the turn of this sender, and return at once.
@@ -504,7 +557,12 @@ class HeldHead:
         - a turn of the sender that runs is asked to stop, and it returns with
           what the port returns;
         - otherwise nothing happens: an idle head, an act of Sakshi's own,
-          another sender's turn and a turn with no sender are not reached.
+          another sender's turn and a turn with no sender, but for a letter's,
+          are not reached.
+
+        The running turn of a letter is asked to stop as well, once the port
+        has it, whether or not a turn of the sender waited.  Letters that wait,
+        and one not handed over yet, stay.
         """
         if sender is None:
             return
@@ -514,7 +572,13 @@ class HeldHead:
             act.outcome.set_result(TurnEnd("", CANCELLED))
             found = True
         running = self._running
-        if running is None or running.sender is not sender:
+        if running is None:
+            return
+        if running.letter:
+            if self._turning is not None:
+                self._turning.agent.cancel()
+            return
+        if running.sender is not sender:
             return
         if self._turning is None:
             # The act has begun and the port has not got its turn.  Nothing is
@@ -531,30 +595,60 @@ class HeldHead:
         """Give a reader at the beginning of the record of the agent that
         stands, its ``held`` the length the record has at that moment.
 
-        This is no act of the gate.  With an agent standing it is answered at
-        once; while a load runs or waits it is answered once an agent stands,
-        not waiting for the start that load may owe.  An agent found ended that
-        no load names yet is a sight of its end.  Raises ``NotHeld`` with no
-        agent and no load under way, a close that is being tried again
-        included, and ``GateClosed`` where the gate is closed or new acts are
-        refused.  A cancelled caller gives up its own wait alone.
+        This is no act of the gate.  It loads the head where no agent stands and
+        joins a load under way, as ``stand`` does, and does not wait for the
+        start that load may owe.  Raises what ``stand`` raises and never
+        ``NotHeld``.  A cancelled caller gives up its own wait alone.
         """
+        await self.stand()
+        # Nothing is awaited since the look that found the agent standing.
+        return self._record.reader(0)
+
+    async def stand(self) -> None:
+        """Return once an agent of this head stands, beginning a load where
+        none is under way.
+
+        This is no act of the gate.  It looks again and again, in this order:
+        with an agent standing it returns at once, whatever turn runs or waits;
+        with no entry for the head it raises ``GateClosed`` by a release; with
+        a load running or waiting it waits until an agent stands or that load,
+        the first in the gate's order, has ended, and never for the start or
+        the words the load sends after; otherwise it begins a load with no wish
+        where new acts are taken, and raises ``GateClosed`` where they are not.
+        An agent found ended that no load names yet is a sight of its end.
+
+        What the awaited load failed with is raised, whoever began it, and no
+        second load is begun for it.  At ``agent-ended`` alone, a load given up
+        before it was tried, it looks again.  A load begun here is not reported
+        to the person, while a joined one is told as its own caller has it
+        told.  A cancelled caller ends its own wait alone and withdraws no
+        load.
+        """
+        joined: _Act | None = None
         while True:
-            agent = self._agent
-            # Asked first, so that repeated calls queue one load for one end.
-            if (agent is not None and agent.ended()
-                    and not any(act.ended is agent for act in self._acts())):
-                self._see_end(agent)
+            self._see_unseen_end()
             if self.held:
-                return self._record.reader(0)
-            if (self._closed_by() is None
-                    and any(act.loads for act in self._acts())):
-                await self._changed.wait()
-                continue
-            by = self._closed_to_new()
-            if by is not None:
-                raise GateClosed(by)
-            raise NotHeld("no agent stands")
+                return
+            # A load with no wish of a head released while it waited ends with
+            # neither a failure nor an agent: this ends the wait for it.
+            if self._entries.get(self._folder) is None:
+                raise GateClosed(ClosedBy.RELEASE)
+            failure = None if joined is None else joined.failure
+            if failure is not None and not (
+                    isinstance(failure, AgentFailure)
+                    and failure.reason is HoldReason.AGENT_ENDED):
+                raise failure
+            # No await from here to the load's admission, or two callers would
+            # begin two loads.
+            joined = self._first_load()
+            if joined is None or self._closed_by() is not None:
+                by = self._closed_to_new()
+                if by is not None:
+                    raise GateClosed(by)
+                joined = self._begin_awaited_load()
+            # Not the act's outcome, which also waits for the start and the
+            # words, and whose cancelled wait would withdraw the load.
+            await self._changed.wait()
 
     def compact(self) -> bool:
         """Ask for the head to be compacted and started again, and say whether
@@ -586,6 +680,23 @@ class HeldHead:
         if self._closed_to_new() is not None:
             return
         self._admit(self._act(lambda _act: self._say(text)))
+
+    def take_letter(self, text: str,
+                    handed: asyncio.Future | None = None) -> None:
+        """Admit a letter at the queue's end, and return at once.
+
+        ``text`` is the finished text of the letter.  Raises ``GateClosed``
+        where new acts are refused, and ``handed`` is then left as it is.
+
+        ``handed`` is answered once the port is given the letter's prompt.  A
+        letter never handed over fails it with what its act failed with, or
+        with ``NotHeld`` where the act ended with none.  One already done, a
+        cancelled one included, is left as it is.
+        """
+        by = self._closed_to_new()
+        if by is not None:
+            raise GateClosed(by)
+        self._admit(self._letter_act(text, handed))
 
     def refuse_new(self) -> None:
         """Take no new act from now on: a ``turn`` and a ``load`` called after
@@ -637,6 +748,24 @@ class HeldHead:
         """The running act, where one runs, and the waiting ones."""
         running = [] if self._running is None else [self._running]
         return [*running, *self._waiting]
+
+    def _first_load(self) -> _Act | None:
+        """The first load in the gate's order that runs or waits."""
+        return next((act for act in self._acts() if act.loads), None)
+
+    def _begin_awaited_load(self) -> _Act:
+        """Begin a load with no wish that somebody waits for.  Raises what one
+        refused at its admission failed with."""
+        # With somebody waiting for it, the load's failure is not reported to
+        # the person.
+        opened = asyncio.get_running_loop().create_future()
+        opened.add_done_callback(_retrieve)
+        act = self._admit_load(None, opened)
+        if act is None:
+            # Refused at its admission, its failure already told.  Looking again
+            # would find the same state with nothing awaited between.
+            raise opened.exception()
+        return act
 
     def _wake(self) -> None:
         """Have every caller that waits for a load look again.  None is
@@ -782,6 +911,7 @@ class HeldHead:
         the closed gate is raised and an ``AgentFailure`` is reported.  A
         failed close already told is neither printed nor reported again by a
         load that meets its retry."""
+        act.failure = error
         told = False
         if (isinstance(error, AgentFailure)
                 and error.reason is HoldReason.AGENT_NOT_ENDED):
@@ -874,9 +1004,16 @@ class HeldHead:
     def _change_is_overdue(self) -> bool:
         """Whether a waiting change has passed its bound, judged against the
         entry as it stands now."""
+        return self._overdue_change() is not None
+
+    def _overdue_change(self) -> _Act | None:
+        """The first waiting change that has passed its bound, judged against
+        the entry as it stands now."""
         entry = self._entries.get(self._folder)
-        return entry is not None and any(
-            act.overdue and _changes(act.wish, entry) for act in self._waiting)
+        if entry is None:
+            return None
+        return next((act for act in self._waiting
+                     if act.overdue and _changes(act.wish, entry)), None)
 
     # The agent's end
 
@@ -1113,6 +1250,14 @@ class HeldHead:
 
     # The sights of an end
 
+    def _see_unseen_end(self) -> None:
+        """See the end of an agent that has ended and that no load names yet,
+        so that repeated looks queue one load for one end."""
+        agent = self._agent
+        if (agent is not None and agent.ended()
+                and not any(act.ended is agent for act in self._acts())):
+            self._see_end(agent)
+
     def _idle(self, opening: object) -> bool:
         return (opening is self._opening and self._running is None
                 and not self._waiting and self._closed_to_new() is None)
@@ -1239,10 +1384,13 @@ class HeldHead:
 
     async def _hand(self, turn: _Turn, prompt: str | list[dict],
                     sender: object | None = None, *,
-                    window_text: str | None = None) -> TurnEnd:
+                    window_text: str | None = None,
+                    handed: asyncio.Future | None = None) -> TurnEnd:
         """Write the prompt into the record, with its sender, and hand it to
         the port as the running turn.  Nothing is awaited before the port has
-        it, so the prompt stands before what the agent says to it."""
+        it, so the prompt stands before what the agent says to it.
+
+        ``handed`` is answered as the port is given the prompt."""
         self._turning = turn
         try:
             for update in turn.agent.prompt_updates(prompt):
@@ -1254,6 +1402,10 @@ class HeldHead:
                 self._prompt_jobs.add(job)
                 job.add_done_callback(self._prompt_jobs.discard)
                 job.add_done_callback(_retrieve)
+            # Nothing is awaited between this and the port's call, whose first
+            # step gives the session the prompt: whoever waits wakes after it.
+            if handed is not None and not handed.done():
+                handed.set_result(None)
             end = await turn.agent.turn(prompt)
             if turn.heard_text and not turn.cut and end.stop_reason != CANCELLED:
                 self._stop_pending = True
@@ -1264,6 +1416,43 @@ class HeldHead:
             raise
         finally:
             self._turning = None
+
+    # A letter
+
+    def _letter_act(self, text: str,
+                    handed: asyncio.Future | None = None) -> _Act:
+        act = self._act(partial(self._letter_body, text), letter=True,
+                        handed=handed)
+        if handed is not None:
+            # By the outcome, which an act that ran and one the closing gate
+            # answered while it waited both have.
+            act.outcome.add_done_callback(partial(_settle_handed, act))
+        return act
+
+    async def _letter_body(self, text: str, act: _Act) -> None:
+        by = self._closed_by()
+        if by is not None:
+            raise GateClosed(by)
+        # Asked before whether an agent stands: the turn a change cut has taken
+        # the agent off already.
+        change = self._overdue_change()
+        if change is not None:
+            # The letter as an act anew, directly behind the change, which ends
+            # the agent with its own load.
+            self._waiting.remove(change)
+            self._put_in_front(self._letter_act(text, act.handed))
+            # The wait goes with the letter, so this act's end leaves it open.
+            act.handed = None
+            self._put_in_front(change)
+            return
+        if not self.held:
+            self._line("a letter was not handed over, no agent stands")
+            return
+        turn = _Turn(self._agent)
+        try:
+            await self._hand(turn, text, handed=act.handed)
+        except (TurnLost, TurnFailed) as error:
+            self._tell_turn("a letter", turn, error)
 
     # The owed start
 
@@ -1287,7 +1476,7 @@ class HeldHead:
             return
         turn = _Turn(self._agent, marks_stop=not script_output)
         try:
-            await self._hand(turn, f"{_FIXED_LINE}\n{text}")
+            await self._hand(turn, f"{FIXED_LINE}\n{text}")
         except (TurnLost, TurnFailed) as error:
             self._tell_turn(what, turn, error)
 

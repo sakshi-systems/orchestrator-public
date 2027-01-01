@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from foundation.claude_facts import COMPACTION_SWITCH
-from foundation.locator import HeadAddress
 
-from .held_runtime import StartScriptsProtocol
+from .head_address import HeadAddress
+from .held_runtime import LetterQueueProtocol, StartScriptsProtocol
 from .session_reader import SessionReader
 
 
@@ -18,6 +18,8 @@ class ClaudeRuntime:
     name = "claude"
     name_command = "/rename"
     start_scripts: StartScriptsProtocol | None = None
+    letters: LetterQueueProtocol | None = None
+    loaded_at_start = False
 
     def role_start(self, skill: str, line: str) -> str:
         # The session-start hook tells the head its line.

@@ -14,9 +14,9 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
-from foundation.locator import (HeadAddress, HeadIdentity, LocatorFault,
-                                is_head_number, read_address)
+from foundation.locator import HeadIdentity, is_head_number
 
+from .head_address import HeadAddress, LocatorFault, read_address
 from .team_record import TeamRecordFault, read_roles
 
 

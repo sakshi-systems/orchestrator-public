@@ -35,8 +35,9 @@ class IterationCommitNotMadeError(HaltError):
 
 
 class HeadNotReachedError(HaltError):
-    """Raised when a head could not be reached — its address could not be read,
-    or the courier could not deliver the call's message to it."""
+    """Raised when a head could not be reached — Sakshi did not answer that he
+    holds the head, the answer command is missing, or the courier could not
+    deliver the call's message to it."""
 
 
 class RunDataRefusal(Exception):

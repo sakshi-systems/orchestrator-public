@@ -80,12 +80,15 @@ def _surface_check_passes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _courier_sends_nowhere(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test reaches a real codex or claude: the courier's subprocess is a
+    """No test reaches a real codex or Sakshi: the courier's subprocess is a
     stand-in whose run raises, keeping the module's constants and exception
-    types.  A test that sends without its own stand-in fails instead of
-    calling the executable; a test that sets its own replaces it."""
+    types, and the function that runs its command to Sakshi is the same
+    raising stand-in.  A test that sends without its own stand-in fails instead
+    of calling the executable; a test that sets its own replaces it."""
     def _refuse(*args, **kwargs):
-        raise AssertionError("a test sent without its own subprocess stand-in")
+        raise AssertionError("a test sent without its own stand-in")
+
+    monkeypatch.setattr(courier_module, "run_active_child", _refuse)
 
     monkeypatch.setattr(courier_module, "subprocess", SimpleNamespace(
         run=_refuse,

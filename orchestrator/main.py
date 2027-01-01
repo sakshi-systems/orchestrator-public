@@ -5,17 +5,18 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import os
+import shlex
 import signal
 import sys
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, NamedTuple, NoReturn, Sequence
 
-from foundation.locator import HeadAddress, HeadIdentity, LocatorFault, read_address
+from foundation.locator import HeadIdentity, folder_of
 
 from .agents import SpecLayer
 from .alert_step import ALERT_KINDS, AlertStep
@@ -25,7 +26,7 @@ from .codex_cli import CodexAgentBackend
 from .commands import COMMANDS, RUNS_ON, CommandStep
 from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
 from .config import _ALL_ROLES, OrchestratorConfig, load_config, role_runtimes
-from .courier import non_send_reason, send
+from .courier import ask_held, send
 from .errors import EscalationError, HaltError, HeadNotReachedError, MeasureRefusal, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, TreeHeldRefusal, TreeLockRefusal, UsageRefusal
 from .exchange import answer_command, exchange_root, remove_call
 from .head_backend import HeadAgentBackend
@@ -80,36 +81,31 @@ def _print_run_choices(config: OrchestratorConfig) -> None:
         print(f"Plan review iterations: {config.plan_review_iterations}")
 
 
-def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> None:
-    """Check that the answer command can run, that each head's address reads fresh and
-    that the courier's send condition holds for that address, refusing as `HeadNotReachedError`."""
+def _check_heads_reachable(identities: Sequence[HeadIdentity]) -> dict[HeadIdentity, str]:
+    """Check that the answer command can run and ask Sakshi once whether he holds
+    each head, refusing as `HeadNotReachedError`; return each head's runtime as
+    he names it. With no head nothing is checked and nothing is asked."""
     if not identities:
-        return
+        return {}
     command = answer_command()
     if not (command.is_file() and os.access(command, os.X_OK)):
         raise HeadNotReachedError(
             "A head could not be reached\n"
             f"The answer command {command} does not exist or is not executable"
         )
-    for identity in identities:
-        address = _read_head_address(identity)  # a head's address is read fresh, before any backend is built
-        reason = non_send_reason(identity, address)
-        if reason is not None:
+    runtimes: dict[HeadIdentity, str] = {}
+    for identity in dict.fromkeys(identities):
+        answer = ask_held(identity)
+        if answer.reason is not None:
             raise HeadNotReachedError(
                 "A head could not be reached\n"
-                f"{identity.repository} {identity.owner} {identity.folder}\n{reason}"
+                f"{identity.repository} {identity.owner} {identity.folder}\n"
+                f"{answer.reason}\n"
+                f"Put it on his list: sakshi hold {shlex.quote(str(folder_of(identity)))} "
+                "--runtime <runtime> --model <model> --effort <effort>"
             )
-
-
-def _read_head_address(identity: HeadIdentity) -> HeadAddress:
-    """Read a head's address fresh, refusing a locator fault as `HeadNotReachedError`."""
-    try:
-        return read_address(identity)
-    except LocatorFault as fault:
-        raise HeadNotReachedError(
-            "A head could not be reached\n"
-            f"{identity.repository} {identity.owner} {identity.folder}\n{fault}"
-        ) from None
+        runtimes[identity] = answer.runtime
+    return runtimes
 
 
 def _usage_watcher() -> UsageWatcher:
@@ -120,9 +116,10 @@ def _usage_watcher() -> UsageWatcher:
     return watcher
 
 
-def _register_head_runtime(identity: HeadIdentity) -> None:
-    """Register with the usage watcher the runtime a head's address names, read fresh."""
-    _usage_watcher().register(_read_head_address(identity).runtime)
+def _register_runtime(runtime: str) -> None:
+    """Register a runtime with the usage watcher; Hermes has no usage to watch."""
+    if runtime != "hermes":
+        _usage_watcher().register(runtime)
 
 
 def _build_players(
@@ -133,21 +130,22 @@ def _build_players(
     hermes_instances: Mapping[str, Mapping[str, object]],
     calls_root: Path,
     settings_file: Path,
+    head_runtimes: Mapping[HeadIdentity, str],
 ) -> RoleRoutedBackend:
-    """Build one backend per distinct player of the roles, checking the heads before any is built.
+    """Build one backend per distinct player of the roles, whose heads Sakshi was asked about before it.
 
     Prints each role's line and registers the runtimes with the usage watcher:
-    Claude and Codex by name, a head as the runtime its address names, and
-    Hermes none. Claude's backend is handed the watcher's `told`, the place where
-    what its turns say of the login's limits is told, and a head's backend the
-    courier's send bound to the same `told`. A head's call files lie under
-    `calls_root`, and its message names `settings_file`."""
+    Claude and Codex by name, a head the runtime Sakshi named for it, which
+    `head_runtimes` holds, and Hermes none, as a role or under a head. Claude's
+    backend is handed the watcher's `told`, the place where what its turns say
+    of the login's limits is told, and a head's backend the courier's send,
+    which gives the line to Sakshi. A head's call files lie under `calls_root`,
+    and its message names `settings_file`."""
     heads: dict[str, HeadIdentity] = {}
     for entry in players.values():
         if entry["runtime"] == "head":
             head = entry["head"]
             heads[backend_key(entry)] = _head_identity(head)
-    _check_heads_reachable([identity for _, identity in sorted(heads.items())])
     backends: dict[str, AgentBackendProtocol] = {}
     built: set[str] = set()
     for entry in players.values():
@@ -164,9 +162,7 @@ def _build_players(
             settings = hermes_instances[entry["instance"]]
             backends[key] = HermesAgentBackend(settings["server"], settings["port"], settings["key_file"])
         else:
-            backends[key] = HeadAgentBackend(
-                heads[key], calls_root, settings_file, send=partial(send, tell_limits=_usage_watcher().told),
-            )
+            backends[key] = HeadAgentBackend(heads[key], calls_root, settings_file, send=send)
     backend = RoleRoutedBackend(backends, players)
     for name, entry in players.items():
         if entry["runtime"] == "hermes":
@@ -183,10 +179,7 @@ def _build_players(
         if key in registered:
             continue
         registered.add(key)
-        if entry["runtime"] in ("claude", "codex"):
-            _usage_watcher().register(entry["runtime"])
-        elif entry["runtime"] == "head":
-            _register_head_runtime(heads[key])
+        _register_runtime(head_runtimes[heads[key]] if entry["runtime"] == "head" else entry["runtime"])
     return backend
 
 
@@ -195,6 +188,7 @@ def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_di
     a head's calls under the project's exchange root."""
     print(f"Agent runtime: {config.runtime}")
     runtimes = role_runtimes(config.runtime, config.roles, roles)
+    head_runtimes = _check_heads_reachable(_role_heads(runtimes.values()))
     return _build_players(
         runtimes,
         claude_agents=config.claude_agents,
@@ -202,6 +196,7 @@ def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_di
         hermes_instances=common.hermes_instances,
         calls_root=exchange_root(project_dir),
         settings_file=run_settings_file(project_dir, _require_slug(project_dir)),
+        head_runtimes=head_runtimes,
     )
 
 
@@ -479,6 +474,11 @@ def _head_identity(address: Mapping[str, str]) -> HeadIdentity:
     return HeadIdentity(Path(address["repository"]), address["owner"], address["folder"])
 
 
+def _role_heads(players: Iterable[Mapping[str, object]]) -> list[HeadIdentity]:
+    """The identities of the heads that play the roles of these entries."""
+    return [_head_identity(entry["head"]) for entry in players if entry["runtime"] == "head"]
+
+
 class _LoadedScenario(NamedTuple):
     """A scenario the run loads: the name it is run or called by, its file and
     what the file holds."""
@@ -685,15 +685,16 @@ def _scenario_loop(
         called: [_head_identity(settings.roles[word]["head"]) for word in settings.teams[called]]
         for called, steps in role_steps.items() if steps and called in settings.teams
     }
-    # The teams' heads are reached before any step runs, each once.
-    identities = list(dict.fromkeys(identity for team in teams.values() for identity in team))
-    _check_heads_reachable(identities)
-    # Each of them spends the login its address names.
-    for identity in identities:
-        _register_head_runtime(identity)
-    player = None
     # The roles the steps of every scenario name, in the order they first appear.
     entries = {step.value: settings.roles[step.value] for steps in role_steps.values() for _, step in steps}
+    # Every head the run may call, in a team or in a role, is asked about once,
+    # before any step runs.
+    team_heads = list(dict.fromkeys(identity for team in teams.values() for identity in team))
+    head_runtimes = _check_heads_reachable([*team_heads, *_role_heads(entries.values())])
+    # A team's head spends the login of the runtime Sakshi named.
+    for identity in team_heads:
+        _register_runtime(head_runtimes[identity])
+    player = None
     # A head's entry holds no `session`.
     session_keys = {
         role: backend_key(entry) for role, entry in entries.items() if entry.get("session") == "scenario"
@@ -713,6 +714,7 @@ def _scenario_loop(
             hermes_instances=common.hermes_instances,
             calls_root=record.calls,
             settings_file=settings_file,
+            head_runtimes=head_runtimes,
         )
     # The kinds of every call are built before a rollback target is taken, so a
     # missing roadmap halts the run with the target still standing.

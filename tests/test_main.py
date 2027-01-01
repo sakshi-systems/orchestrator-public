@@ -27,7 +27,8 @@ from orchestrator import state
 from orchestrator import surface as surface_module
 from orchestrator import usage as usage_module
 from orchestrator.agents import Planner, SpecLayer
-from orchestrator.errors import EscalationError, HaltError, PipelineStopError, RateLimitError, RunStoppedError, ScenarioRefusal
+from orchestrator.courier import HeldAnswer
+from orchestrator.errors import EscalationError, HaltError, HeadNotReachedError, PipelineStopError, RateLimitError, RunStoppedError, ScenarioRefusal
 from orchestrator.config import OrchestratorConfig, load_config, role_runtimes
 from orchestrator.layout import (
     _artifact_subdir,
@@ -1597,16 +1598,10 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     """A run whose roles take a Claude, a Codex, a Hermes instance and a head
     builds one backend per distinct key, under `backend_key` alone, and each
     role reaches its own backend — the head's through the real HeadAgentBackend
-    with a send stand-in that deposits the head's answer for the message. The
-    head's send carries the held watcher's `told`."""
+    with a send stand-in that deposits the head's answer for the message."""
     _executable_answer_command(monkeypatch, tmp_path)
     repository = tmp_path / "the-project"
-    (repository / ".ai-factory" / "architects" / "max" / "r-d").mkdir(parents=True)
-    (repository / ".ai-factory" / "architects" / "max" / "r-d" / "address.json").write_text(
-        json.dumps({"session-id": "tid", "runtime": "claude", "session-name": "the head",
-                    "permission-mode": "bypassPermissions"}),
-        encoding="utf-8",
-    )
+    monkeypatch.setattr(main_module, "ask_held", lambda identity: HeldAnswer("claude", None))
     from orchestrator.ports import RoleSetting
 
     built = {}
@@ -1645,8 +1640,8 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
         def __init__(self):
             self.calls = []
 
-        def __call__(self, identity, text, tell_limits):
-            self.calls.append((identity, tell_limits))
+        def __call__(self, identity, text):
+            self.calls.append(identity)
             # The assembly below is given `tmp_path` as the project, whose root the head's calls lie under.
             root, name = exchange_root(tmp_path), "reviews/john-doe/code_reviewer-01-slug-review-1"
             paths = exchange_paths(root, name, standing_id(root, name))
@@ -1679,7 +1674,7 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
     backend = main_module._make_runtime(config, common, tmp_path, tuple(AgentRole))
 
     assert sorted(built) == ["claude", "codex", "hermes"]  # the head's backend needs no constructor here
-    assert registered == ["claude", "codex", "claude"]  # Hermes registers none; the head's address names claude
+    assert registered == ["claude", "codex", "claude"]  # Hermes registers none; Sakshi names claude for the head
     for role, kind in ((AgentRole.PLANNER, "claude"), (AgentRole.PLAN_REVIEWER, "codex"),
                        (AgentRole.IMPLEMENTER, "hermes")):
         text, _session = backend.run(exchange="plans/01-slug", role=role, prompt="p", cwd="c", instructions="i")
@@ -1687,8 +1682,8 @@ def test_every_role_reaches_its_own_backend_through_one_routed_assembly(tmp_path
 
     text, session = backend.run(role=AgentRole.CODE_REVIEWER, prompt="p", cwd=str(repository),
                                 instructions="i", exchange="reviews/john-doe/code_reviewer-01-slug-review-1")
-    # The call reached the head's backend, once, and its send carried the watcher's `told`.
-    assert sender.calls == [(head_identity, state.usage_watcher.told)]
+    # The call reached the head's backend, once.
+    assert sender.calls == [head_identity]
     assert text == "the head's answer"
     assert session == "max/r-d"
 
@@ -1730,22 +1725,16 @@ _DECLARE_ROADMAP = "arguments: [roadmap]\n"
 
 
 def _head_roles(env):
-    """The scenario settings' roles with the builder and the razor played by heads.
-
-    Each head's address is readable and names Codex, a runtime the roles of
-    `_attempt_roles` do not take, so a Codex registration can only come from a head's
-    locator."""
-    for word in ("builder", "razor"):
-        folder = env.project / ".ai-factory" / "architects" / "o" / word
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "address.json").write_text(
-            json.dumps({"session-id": f"{word}-sid", "runtime": "codex", "session-name": word}),
-            encoding="utf-8",
-        )
+    """The scenario settings' roles with the builder and the razor played by heads."""
     return scenario_settings({
         word: {"runtime": "head", "head": {"repository": str(env.project), "owner": "o", "folder": word}}
         for word in ("builder", "razor")
     })
+
+
+def _every_head_held(identities):
+    """Stands in for the start's check of the heads: every head is held, on Codex."""
+    return dict.fromkeys(identities, "codex")
 
 
 @pytest.mark.parametrize("ending", ["ends-well", "stop-with-a-finished-run", "stopped", "ends-abnormally"])
@@ -2008,7 +1997,7 @@ def test_run_from_start_of_a_scenario_that_cannot_be_loaded_keeps_the_record(com
 def test_run_names_the_projects_template_that_runs_in_place_of_a_shipped_one(completion_env, monkeypatch, capsys):
     env = completion_env
     env.scenario_settings = _head_roles(env)
-    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    monkeypatch.setattr(main_module, "_check_heads_reachable", _every_head_held)
     _write_scenario(env, "closing", _DECLARE_ROADMAP + "steps:\n" + _role("builder", "closure.md"))
     _completion_roadmap(env)
     template = env.project / ".ai-factory" / "scenarios" / "templates" / "closure.md"
@@ -2391,7 +2380,7 @@ def test_run_gives_a_role_step_the_team_of_the_scenario_that_holds_it(completion
     env = completion_env
     teams = {"top": ["builder"], **({"inner": ["razor"]} if callee_has_a_team else {})}
     env.scenario_settings = _team_settings(env, teams)
-    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    monkeypatch.setattr(main_module, "_check_heads_reachable", _every_head_held)
     _write_template(env, "t.md", "Work in {project} with {team}.\n")
     _write_scenario(env, "inner", "steps:\n" + _role("implementer"))
     _write_scenario(env, "top", "steps:\n" + _role("planner") + _calls("inner"))
@@ -2410,7 +2399,7 @@ def test_run_prints_the_team_of_each_scenario_that_holds_a_heads_step_once(compl
     called twice, and `lone` has no entry in `teams`."""
     env = completion_env
     env.scenario_settings = _team_settings(env, {"top": ["builder"], "paired": ["razor", "builder"]})
-    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    monkeypatch.setattr(main_module, "_check_heads_reachable", _every_head_held)
     _write_template(env, "t.md", "Work in {project}.\n")
     _write_scenario(env, "paired", "steps:\n" + _role("builder"))
     _write_scenario(env, "lone", "steps:\n" + _role("razor"))
@@ -2426,21 +2415,108 @@ def test_run_prints_the_team_of_each_scenario_that_holds_a_heads_step_once(compl
     ]
 
 
-def test_run_reaches_a_head_that_stands_in_two_teams_once(completion_env, monkeypatch):
+def _recording_ask_held(monkeypatch, runtime):
+    """The heads Sakshi is asked about, each answered as held on `runtime`."""
+    asked = []
+
+    def ask(identity):
+        asked.append(identity)
+        return HeldAnswer(runtime, None)
+
+    monkeypatch.setattr(main_module, "ask_held", ask)
+    return asked
+
+
+def _asks_nothing(*args):
+    pytest.fail("Sakshi or the answer command was asked about")
+
+
+def test_run_asks_once_about_a_head_that_stands_in_two_teams_and_plays_a_role(
+    completion_env, monkeypatch, tmp_path,
+):
     env = completion_env
     env.scenario_settings = _team_settings(env, {"top": ["builder"], "inner": ["builder"]})
-    reached = []
-    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: reached.append(list(identities)))
+    _executable_answer_command(monkeypatch, tmp_path)
+    asked = _recording_ask_held(monkeypatch, "codex")
     _write_template(env, "t.md", "Work in {project}.\n")
     _write_scenario(env, "inner", "steps:\n" + _role("implementer"))
-    _write_scenario(env, "top", "steps:\n" + _role("planner") + _calls("inner"))
+    _write_scenario(env, "top", "steps:\n" + _role("planner") + _role("builder") + _calls("inner"))
     _recording_role_steps(monkeypatch)
 
     _scenario_cli(env, monkeypatch, "top", roadmap=None)
 
-    # The first check is the loop's, the second the players', which are no heads.
-    assert reached == [[_head(env, "builder")], []]
-    assert env.events.count("register:codex") == 1
+    assert asked == [_head(env, "builder")]
+
+
+def test_a_start_with_no_head_asks_nothing(monkeypatch):
+    monkeypatch.setattr(main_module, "ask_held", _asks_nothing)
+    monkeypatch.setattr(main_module, "answer_command", _asks_nothing)
+
+    assert main_module._check_heads_reachable([]) == {}
+
+
+# What each runtime Sakshi can name for a head registers with the usage watcher.
+_REGISTERED_FOR_A_HEAD = [("claude", ["claude"]), ("codex", ["codex"]), ("hermes", [])]
+
+
+@pytest.mark.parametrize("runtime,registered", _REGISTERED_FOR_A_HEAD)
+def test_run_registers_the_runtime_sakshi_names_for_a_teams_head(
+    completion_env, monkeypatch, tmp_path, runtime, registered,
+):
+    env = completion_env
+    env.scenario_settings = _team_settings(env, {"top": ["builder"]})
+    _executable_answer_command(monkeypatch, tmp_path)
+    _recording_ask_held(monkeypatch, runtime)
+    # The players register nothing here, so what is registered is the team head's.
+    monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: FakeAgentBackend())
+    _write_template(env, "t.md", "Work in {project}.\n")
+    _write_scenario(env, "top", "steps:\n" + _role("planner"))
+    _recording_role_steps(monkeypatch)
+
+    _scenario_cli(env, monkeypatch, "top", roadmap=None)
+
+    assert [event for event in env.events if event.startswith("register:")] == [
+        f"register:{name}" for name in registered
+    ]
+
+
+@pytest.mark.parametrize("runtime,registered", _REGISTERED_FOR_A_HEAD)
+def test_the_players_register_the_runtime_handed_to_them_for_a_roles_head(
+    tmp_path, monkeypatch, runtime, registered,
+):
+    from foundation.locator import HeadIdentity
+
+    monkeypatch.setattr(main_module, "ask_held", _asks_nothing)
+    held = _hold_usage_watcher(monkeypatch)
+    entry = {"runtime": "head", "head": {"repository": str(tmp_path), "owner": "o", "folder": "builder"}}
+
+    main_module._build_players(
+        {"builder": entry}, claude_agents={}, codex_agents={}, hermes_instances={},
+        calls_root=tmp_path / "calls", settings_file=tmp_path / "settings.json",
+        head_runtimes={HeadIdentity(tmp_path, "o", "builder"): runtime},
+    )
+
+    assert held == registered
+
+
+@pytest.mark.parametrize("reason", ["head-not-listed", "Sakshi is not running"])
+def test_a_head_sakshi_does_not_say_he_holds_halts_with_the_line_that_holds_it(tmp_path, monkeypatch, reason):
+    from foundation.locator import HeadIdentity
+
+    _executable_answer_command(monkeypatch, tmp_path)
+    monkeypatch.setattr(main_module, "ask_held", lambda identity: HeldAnswer(None, reason))
+    repository = tmp_path / "the project"
+
+    with pytest.raises(HeadNotReachedError) as caught:
+        main_module._check_heads_reachable([HeadIdentity(repository, "o", "builder")])
+
+    folder = repository / ".ai-factory" / "architects" / "o" / "builder"
+    assert str(caught.value).splitlines() == [
+        "A head could not be reached",
+        f"{repository} o builder",
+        reason,
+        f"Put it on his list: sakshi hold '{folder}' --runtime <runtime> --model <model> --effort <effort>",
+    ]
 
 
 def test_run_hands_every_role_step_the_players_of_the_roles_whose_session_goes_on(completion_env, monkeypatch):
@@ -2455,7 +2531,7 @@ def test_run_hands_every_role_step_the_players_of_the_roles_whose_session_goes_o
         "implementer": {**claude, "session": "attempt"},
         "code_reviewer": {"runtime": "codex", "model": "gpt", "effort": "high", "session": "scenario"},
     })
-    monkeypatch.setattr(main_module, "_check_heads_reachable", lambda identities: None)
+    monkeypatch.setattr(main_module, "_check_heads_reachable", _every_head_held)
     _write_template(env, "t.md", "Work in {project}.\n")
     _write_scenario(env, "inner", "steps:\n" + _role("code_reviewer"))
     _write_scenario(
@@ -3114,6 +3190,7 @@ def test_a_halt_of_a_run_says_the_scenario_and_its_arguments_and_no_count(comple
 def test_the_shipped_implement_with_no_open_task_says_that_none_was_done(completion_env, monkeypatch):
     env = completion_env
     env.scenario_settings = _head_roles(env)
+    monkeypatch.setattr(main_module, "_check_heads_reachable", _every_head_held)
     texts = _alert_texts(monkeypatch)
     _completion_roadmap(env, content="- [x] **Finished** — already complete\n")
     monkeypatch.setattr(main_module, "_build_players", lambda *args, **kwargs: FakeAgentBackend())

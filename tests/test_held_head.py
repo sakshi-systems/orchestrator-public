@@ -2,8 +2,11 @@
 the wait before a load, ``release`` and ``stop``, a wish laid over the entry,
 a change's bound, the entry's writes, the owed start, what a load says, a
 compaction, the start after a compaction Sakshi did not send, a failed close,
-a prompt of blocks and its sender's cancel, and the record of what the session
-said with the readers of it."""
+a prompt of blocks and its sender's cancel, a letter with its place behind an
+overdue change, the cancel that stops its turn and a cancelled wait for its
+handing over, which is left as it is, the record of what
+the session said with the readers of it, and the load a reader or a turn of a
+head with no agent takes."""
 
 from __future__ import annotations
 
@@ -13,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from foundation.locator import HeadAddress, identity_of_folder
+from foundation.locator import identity_of_folder
 
 from sakshi.agent_session import (
     NOT_HELD_CLAUSES,
@@ -27,6 +30,7 @@ from sakshi.agent_session import (
     TurnLost,
 )
 from sakshi.claude_runtime import ClaudeRuntime
+from sakshi.head_address import HeadAddress
 from sakshi.held_head import (
     ClosedBy,
     GateClosed,
@@ -1453,6 +1457,263 @@ def test_a_start_that_cannot_be_recorded_is_not_handed_over(tmp_path, capsys):
     assert FOLDER in line
 
 
+# A head's letter
+
+
+def test_a_letter_to_a_head_at_work_is_read_after_the_turn(tmp_path, capsys):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        calls = PromptCalls()
+        head = stand.head(prompt_scripts=calls.record)
+        session = await stand.loaded(head)
+        session.blocked.add("work")
+        work = asyncio.create_task(head.turn("work", object()))
+        await settle()
+        head.take_letter("a letter")
+        await settle()
+        assert session.texts == ["work"]
+        session.release_turn()
+        await soon(work)
+        await settle()
+        assert session.texts == ["work", "a letter"]
+        last = (await shown(head))[-1]
+        assert last.update["content"]["text"] == "a letter"
+        assert last.sender is None
+        assert calls == []
+
+    asyncio.run(main())
+    assert lines(capsys) == []
+
+
+def test_a_cancelled_wait_for_a_letter_is_left_and_the_letter_read(
+        tmp_path, capsys):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        session = await stand.loaded(head)
+        session.blocked.add("work")
+        work = asyncio.create_task(head.turn("work"))
+        await settle()
+        handed = future()
+        head.take_letter("a letter", handed)
+        handed.cancel()
+        session.release_turn()
+        await soon(work)
+        await settle()
+        assert handed.cancelled()
+        assert session.texts == ["work", "a letter"]
+
+    asyncio.run(main())
+    assert lines(capsys) == []
+
+
+@pytest.mark.parametrize("between", [False, True],
+                         ids=["both-before-the-change", "one-on-each-side"])
+def test_letters_behind_an_overdue_change_are_read_by_the_new_agent_in_order(
+        tmp_path, capsys, between):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        old = await stand.loaded(head)
+        old.blocked.add("work")
+        work = asyncio.create_task(head.turn("work"))
+        await settle()
+        head.take_letter("first")
+        if not between:
+            head.take_letter("second")
+        change = asyncio.create_task(head.load(SONNET))
+        await settle()
+        if between:
+            head.take_letter("second")
+        await stand.clock.advance(TURN)
+        assert isinstance(work.exception(), TurnLost)
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(change)
+        await settle()
+        assert old.texts == ["work"]
+        [_old, new] = stand.opener.sessions
+        assert new.texts == ["first", "second"]
+        assert stand.opener.openings[-1].model == "sonnet"
+        assert stand.opener.violations == []
+
+    asyncio.run(main())
+    assert lines(capsys) == []
+
+
+@BOTH
+def test_the_wait_for_a_letter_put_behind_a_change_ends_with_the_gate(
+        tmp_path, by):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        old = await stand.loaded(head)
+        old.blocked.add("work")
+        work = asyncio.create_task(head.turn("work"))
+        await settle()
+        handed = future()
+        head.take_letter("a letter", handed)
+        change = asyncio.create_task(head.load(SONNET))
+        await settle()
+        await stand.clock.advance(TURN)
+        # The letter stands anew behind the change, whose load still waits.
+        assert not handed.done()
+        end = asyncio.create_task(end_of(head, by))
+        with pytest.raises(GateClosed) as refused:
+            await soon(handed)
+        assert refused.value.by is by
+        await soon(asyncio.gather(work, change, end, return_exceptions=True))
+        assert old.texts == ["work"]
+
+    asyncio.run(main())
+
+
+def test_a_letter_before_a_change_within_its_bound_is_read_first(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        old = await stand.loaded(head)
+        old.blocked.add("work")
+        work = asyncio.create_task(head.turn("work"))
+        await settle()
+        head.take_letter("a letter")
+        change = asyncio.create_task(head.load(SONNET))
+        await settle()
+        old.release_turn()
+        await soon(work)
+        await settle()
+        assert old.texts == ["work", "a letter"]
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(change)
+        [_old, new] = stand.opener.sessions
+        assert new.texts == []
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("waits", [True, False],
+                         ids=["his-prompt-waiting", "no-prompt-waiting"])
+def test_a_cancel_stops_the_running_letter_and_the_next_goes_on(
+        tmp_path, waits):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        session = await stand.loaded(head)
+        session.blocked.add("first")
+        his = object()
+        head.take_letter("first")
+        await settle()
+        prompt = (asyncio.create_task(head.turn("prompt", his))
+                  if waits else None)
+        head.take_letter("second")
+        await settle()
+        assert session.texts == ["first"]
+        head.cancel(None)
+        assert session.cancels == 0
+        head.cancel(his)
+        assert session.cancels == 1
+        if prompt is not None:
+            assert await soon(prompt) == CANCELLED_TURN
+        await settle()
+        assert session.texts == ["first", "second"]
+        assert session.cancels == 1
+        assert head.held
+
+    asyncio.run(main())
+
+
+def test_a_cancel_leaves_a_letter_not_handed_over(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        session = await stand.loaded(head)
+        his = object()
+        # Its act has begun and has not taken its first step.
+        head.take_letter("begun")
+        head.cancel(his)
+        await settle()
+        assert session.texts == ["begun"]
+
+        session.blocked.add("work")
+        work = asyncio.create_task(head.turn("work", object()))
+        await settle()
+        head.take_letter("waits")
+        head.cancel(his)
+        session.release_turn()
+        await soon(work)
+        await settle()
+        assert session.texts == ["begun", "work", "waits"]
+        assert session.cancels == 0
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("outcome, what", [
+    ("no-agent", "a letter was not handed over, no agent stands"),
+    ("failed", "a letter failed (quota)"),
+    ("lost", "a letter was lost"),
+])
+def test_a_letter_that_is_not_read_is_one_line(tmp_path, capsys, outcome,
+                                               what):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        text = "the letter's words"
+        if outcome != "no-agent":
+            session = await stand.loaded(head)
+            if outcome == "failed":
+                session.answers[text] = TurnFailed(
+                    "quota", "the provider's words")
+            else:
+                session.blocked.add(text)
+        head.take_letter(text)
+        await settle()
+        if outcome == "lost":
+            session.end()
+        await stand.clock.advance(LOAD_WAIT)
+        assert [each.texts for each in stand.opener.sessions] == {
+            "no-agent": [], "failed": [[text]], "lost": [[text], []]}[outcome]
+        await soon(head.stop())
+
+    asyncio.run(main())
+    assert lines(capsys) == [f"Head {FOLDER}: {what}"]
+
+
+@BOTH
+def test_a_letter_that_waits_when_the_gate_closes_is_never_handed_over(
+        tmp_path, capsys, by):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        session = await stand.loaded(head)
+        session.blocked.add("work")
+        work = asyncio.create_task(head.turn("work"))
+        await settle()
+        head.take_letter("a letter")
+        end = asyncio.create_task(end_of(head, by))
+        await settle()
+        session.release_turn()
+        await soon(asyncio.gather(work, end))
+        assert session.texts == ["work"]
+
+    asyncio.run(main())
+    assert lines(capsys) == []
+
+
+def test_a_letter_is_refused_once_new_acts_are(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        session = await stand.loaded(head)
+        head.refuse_new()
+        with pytest.raises(GateClosed) as refused:
+            head.take_letter("a letter")
+        assert refused.value.by is ClosedBy.STOP
+        await settle()
+        assert session.texts == []
+
+    asyncio.run(main())
+
+
 # What a load says
 
 SAID = "Your folder and your roles."
@@ -2234,12 +2495,14 @@ def test_a_load_the_head_queued_and_the_gate_cut_tells_nothing(
 # A turn
 
 
-def test_a_turn_with_no_agent_is_not_held(tmp_path):
+def test_a_turn_of_a_head_with_no_entry_is_not_held(tmp_path):
     async def main():
+        stand = Stand(tmp_path)
         calls = PromptCalls()
-        head = Stand(tmp_path, ENTRY).head(prompt_scripts=calls.record)
+        head = stand.head(prompt_scripts=calls.record)
         with pytest.raises(NotHeld):
             await soon(head.turn("hello", window_text="hello"))
+        assert stand.opener.openings == []
         assert calls == []
 
     asyncio.run(main())
@@ -2548,9 +2811,11 @@ def test_a_reader_asked_during_a_load_that_fails_is_refused(tmp_path):
         await settle()
         assert not call.done()
         await stand.clock.advance(LOAD_WAIT)
-        with pytest.raises(NotHeld):
+        with pytest.raises(AgentFailure) as refused:
             await soon(call)
+        assert refused.value.reason is HoldReason.LOAD_REFUSED
         await soon(load)
+        assert len(stand.opener.openings) == 1
 
     asyncio.run(main())
 
@@ -2620,8 +2885,14 @@ def test_a_closing_gate_refuses_a_reader_that_waits(tmp_path, by):
         assert closed_by(call) is by
         await soon(asyncio.gather(load, return_exceptions=True))
         assert closed_by(load) is by
-        with pytest.raises(GateClosed if by is ClosedBy.STOP else NotHeld):
-            await soon(head.reader())
+        later = asyncio.create_task(head.reader())
+        if by is ClosedBy.STOP:
+            with pytest.raises(GateClosed):
+                await soon(later)
+        else:
+            # The head is still listed, so the gate open again lets it load.
+            await stand.clock.advance(LOAD_WAIT)
+            await soon(later)
 
     asyncio.run(main())
 
@@ -2636,12 +2907,104 @@ def test_a_reader_asked_during_the_retries_of_a_close_is_refused_at_once(
         opened = future()
         await soon(head.load(SONNET, opened))
         assert failed_with(opened) is HoldReason.AGENT_NOT_ENDED
-        with pytest.raises(NotHeld):
-            await soon(head.reader())
+        for asked in (head.reader(), head.turn("hello")):
+            with pytest.raises(AgentFailure) as refused:
+                await soon(asked)
+            assert refused.value.reason is HoldReason.AGENT_NOT_ENDED
+        assert session.texts == []
         await stand.clock.advance(RETRY)
         await stand.clock.advance(LOAD_WAIT)
         await soon(head.reader())
         assert len(stand.opener.openings) == 2
+
+    asyncio.run(main())
+
+
+# A head with no agent
+
+
+def test_a_reader_of_a_head_with_no_agent_loads_it_before_its_start_ends(
+        tmp_path):
+    async def main():
+        stand = Stand(tmp_path, OWING)
+        head = stand.head()
+        stand.opener.prepare = lambda session: session.blocked.add(START)
+        call = asyncio.create_task(head.reader())
+        await stand.clock.advance(LOAD_WAIT)
+        assert call.done()
+        call.result()
+        session = stand.opener.sessions[0]
+        assert session.texts == [RENAME, START]
+        session.release_turn()
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+def test_two_readers_asked_at_once_open_one_agent(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        calls = [asyncio.create_task(head.reader()) for _ in range(2)]
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(asyncio.gather(*calls))
+        assert len(stand.opener.openings) == 1
+        assert stand.opener.violations == []
+
+    asyncio.run(main())
+
+
+def test_turns_of_a_head_with_no_agent_run_in_order_after_its_load(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, OWING)
+        head = stand.head()
+        stand.opener.prepare = lambda session: session.blocked.add(START)
+        turns = [asyncio.create_task(head.turn(text))
+                 for text in ("one", "two")]
+        await stand.clock.advance(LOAD_WAIT)
+        session = stand.opener.sessions[0]
+        assert session.texts == [RENAME, START]
+        session.release_turn()
+        assert await soon(asyncio.gather(*turns)) == [
+            usual("one"), usual("two")]
+        assert session.texts == [RENAME, START, "one", "two"]
+        assert len(stand.opener.openings) == 1
+        assert stand.opener.violations == []
+
+    asyncio.run(main())
+
+
+def test_two_turns_on_one_load_that_fails_both_hear_why(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        stand.opener.failures = [HoldReason.LOAD_REFUSED]
+        head = stand.head()
+        turns = [asyncio.create_task(head.turn(text))
+                 for text in ("one", "two")]
+        await stand.clock.advance(LOAD_WAIT)
+        for turn in turns:
+            with pytest.raises(AgentFailure) as refused:
+                await soon(turn)
+            assert refused.value.reason is HoldReason.LOAD_REFUSED
+        assert len(stand.opener.openings) == 1
+
+    asyncio.run(main())
+
+
+def test_a_turn_cancelled_while_its_load_runs_is_never_handed_over(tmp_path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        head = stand.head()
+        his = object()
+        one = asyncio.create_task(head.turn("one", his))
+        two = asyncio.create_task(head.turn("two", object()))
+        await settle()
+        head.cancel(his)
+        assert await soon(one) == CANCELLED_TURN
+        assert stand.opener.openings == []
+        await stand.clock.advance(LOAD_WAIT)
+        assert await soon(two) == usual("two")
+        assert stand.opener.sessions[0].texts == ["two"]
 
     asyncio.run(main())
 

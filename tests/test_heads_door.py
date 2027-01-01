@@ -1,5 +1,6 @@
 """The heads' door: the form of a request, one line in and one answer or none
-out, and the client's strictness about what comes back."""
+out, and the client, which sends a request as UTF-8 and is strict about what
+comes back."""
 
 from __future__ import annotations
 
@@ -21,16 +22,25 @@ from sakshi.heads_door import (
     HeadsRefused,
     HeadsRequest,
     HeadsUnanswered,
+    HeldRequest,
+    StandRequest,
+    TellRequest,
     ask_heads,
     parse_heads_request,
     serve_heads,
 )
+from sakshi.line_door import LINE_LIMIT
 
 #: The bound of every wait, so a fault fails a test and never hangs it.
 WAIT = 5.0
 FOLDER = "/work/repo/.ai-factory/architects/someone/01"
 HOLD: dict[str, object] = {"command": "hold", "folder": FOLDER}
 RELEASE: dict[str, object] = {"command": "release", "folder": FOLDER}
+STAND: dict[str, object] = {"command": "stand", "name": "repo-01"}
+WRITER = "/work/repo/.ai-factory/architects/someone/02"
+TELL: dict[str, object] = {
+    "command": "tell", "folder": FOLDER, "from": WRITER, "text": "hello"}
+HELD: dict[str, object] = {"command": "held", "folder": FOLDER}
 RUNTIMES = ("claude", "other")
 INVALID_LINE = b'{"accepted": false, "refusal": "invalid-request"}\n'
 
@@ -50,7 +60,8 @@ class _Handler:
     def __init__(self, outcome: HeadsAnswer | Exception = HeadsAnswer(
             None, "session-1")) -> None:
         self.outcome = outcome
-        self.calls: list[tuple[str, HeadsRequest]] = []
+        self.calls: list[tuple[str, HeadsRequest | StandRequest
+                               | TellRequest | HeldRequest]] = []
 
     async def hold(self, request: HeadsRequest) -> HeadsAnswer:
         return self._answer("hold", request)
@@ -58,7 +69,19 @@ class _Handler:
     async def release(self, request: HeadsRequest) -> HeadsAnswer:
         return self._answer("release", request)
 
-    def _answer(self, method: str, request: HeadsRequest) -> HeadsAnswer:
+    async def stand(self, request: StandRequest) -> HeadsAnswer:
+        return self._answer("stand", request)
+
+    async def tell(self, request: TellRequest) -> HeadsAnswer:
+        return self._answer("tell", request)
+
+    async def held(self, request: HeldRequest) -> HeadsAnswer:
+        return self._answer("held", request)
+
+    def _answer(
+            self, method: str,
+            request: HeadsRequest | StandRequest | TellRequest | HeldRequest,
+    ) -> HeadsAnswer:
         self.calls.append((method, request))
         if isinstance(self.outcome, Exception):
             raise self.outcome
@@ -150,9 +173,20 @@ def _line(fields: object) -> bytes:
     # Whether a string is a head's folder is not the form's to say.
     ({"command": "hold", "folder": "relative"},
      HeadsRequest("hold", "relative", None, None, None, None, False)),
+    (STAND, StandRequest("repo-01")),
+    (TELL, TellRequest(FOLDER, WRITER, "hello")),
+    ({**TELL, "folder": "relative", "from": "other"},
+     TellRequest("relative", "other", "hello")),
+    # With no writer the letter is a run's.
+    ({key: value for key, value in TELL.items() if key != "from"},
+     TellRequest(FOLDER, None, "hello")),
+    (HELD, HeldRequest(FOLDER)),
+    ({**HELD, "folder": "relative"}, HeldRequest("relative")),
 ])
 def test_a_request_of_the_form_is_read(
-        fields: dict[str, object], request_read: HeadsRequest) -> None:
+        fields: dict[str, object],
+        request_read: (HeadsRequest | StandRequest | TellRequest
+                       | HeldRequest)) -> None:
     assert parse_heads_request(fields, RUNTIMES) == request_read
 
 
@@ -200,6 +234,43 @@ def test_a_request_of_the_form_is_read(
     {**RELEASE, "effort": "high"},
     {**RELEASE, "session": "session-1"},
     {**RELEASE, "new": True},
+    {"command": "release"},
+    {**HOLD, "name": "repo-01"},
+    {**RELEASE, "name": "repo-01"},
+    {"command": "stand"},
+    {**STAND, "name": ""},
+    {**STAND, "name": None},
+    {**STAND, "name": 1},
+    {**STAND, "name": ["repo-01"]},
+    {**STAND, "folder": FOLDER},
+    {**STAND, "runtime": "claude"},
+    {**STAND, "model": "opus"},
+    {**STAND, "effort": "high"},
+    {**STAND, "session": "session-1"},
+    {**STAND, "new": True},
+    {**STAND, "roles": ["architect"]},
+    *({key: value for key, value in TELL.items() if key != missing}
+      for missing in ("folder", "text")),
+    *({**TELL, key: value}
+      for key in ("folder", "from", "text")
+      for value in ("", None, 1, ["a"])),
+    {**TELL, "runtime": "claude"},
+    {**TELL, "model": "opus"},
+    {**TELL, "effort": "high"},
+    {**TELL, "session": "session-1"},
+    {**TELL, "new": True},
+    {**TELL, "roles": ["architect"]},
+    {**TELL, "name": "repo-01"},
+    *({**fields, key: value}
+      for fields in (HOLD, RELEASE, STAND)
+      for key, value in (("from", WRITER), ("text", "hello"))),
+    {"command": "held"},
+    *({**HELD, "folder": value} for value in (1, None, [FOLDER])),
+    *({**HELD, key: value}
+      for key, value in (
+          ("runtime", "claude"), ("model", "opus"), ("effort", "high"),
+          ("session", "session-1"), ("new", True), ("roles", ["architect"]),
+          ("name", "repo-01"), ("from", WRITER), ("text", "hello"))),
     [],
     ["command", "folder"],
     "hold",
@@ -217,6 +288,16 @@ def test_a_request_outside_the_form_is_refused(fields: object) -> None:
      b'{"accepted": true, "session": "session-1"}\n'),
     (RELEASE, "release", HeadsAnswer(None, None), b'{"accepted": true}\n'),
     (RELEASE, "release", HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None),
+     b'{"accepted": false, "refusal": "head-not-listed"}\n'),
+    (STAND, "stand", HeadsAnswer(None, None), b'{"accepted": true}\n'),
+    (STAND, "stand", HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None),
+     b'{"accepted": false, "refusal": "head-not-listed"}\n'),
+    (TELL, "tell", HeadsAnswer(None, None), b'{"accepted": true}\n'),
+    (TELL, "tell", HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None),
+     b'{"accepted": false, "refusal": "head-not-listed"}\n'),
+    (HELD, "held", HeadsAnswer(None, None, "claude"),
+     b'{"accepted": true, "runtime": "claude"}\n'),
+    (HELD, "held", HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None),
      b'{"accepted": false, "refusal": "head-not-listed"}\n'),
 ])
 def test_the_door_writes_each_answer(
@@ -285,6 +366,12 @@ def test_an_unanswered_act_closes_with_no_byte_and_no_report(
     (RELEASE, HeadsAnswer(None, None)),
     (HOLD, HeadsAnswer(HeadsRefusal.LOAD_REFUSED, None)),
     (RELEASE, HeadsAnswer(HeadsRefusal.AGENT_NOT_ENDED, None)),
+    (STAND, HeadsAnswer(None, None)),
+    (STAND, HeadsAnswer(HeadsRefusal.LOAD_REFUSED, None)),
+    (TELL, HeadsAnswer(None, None)),
+    (TELL, HeadsAnswer(HeadsRefusal.INVALID_FOLDER, None)),
+    (HELD, HeadsAnswer(None, None, "claude")),
+    (HELD, HeadsAnswer(HeadsRefusal.HEAD_NOT_LISTED, None)),
 ])
 def test_the_client_reads_each_answer_back(
         short_dir: Path, fields: dict[str, object],
@@ -320,6 +407,18 @@ def test_a_socket_nothing_listens_at_is_unavailable(short_dir: Path) -> None:
     (HOLD, b'{"accepted": true}\n'),
     (RELEASE, b'{"accepted": true, "session": "s"}\n'),
     (RELEASE, b'{"accepted": 1}\n'),
+    (STAND, b'{"accepted": true, "session": "s"}\n'),
+    (STAND, b'{"accepted": 1}\n'),
+    (TELL, b'{"accepted": true, "session": "s"}\n'),
+    (TELL, b'{"accepted": 1}\n'),
+    (HELD, b'{"accepted": true}\n'),
+    (HELD, b'{"accepted": true, "session": "s"}\n'),
+    (HELD, b'{"accepted": true, "runtime": ""}\n'),
+    (HELD, b'{"accepted": true, "runtime": 1}\n'),
+    (HELD, b'{"accepted": true, "runtime": "claude", "extra": 1}\n'),
+    (HELD, b'{"accepted": 1, "runtime": "claude"}\n'),
+    *((fields, b'{"accepted": true, "runtime": "claude"}\n')
+      for fields in (HOLD, RELEASE, STAND, TELL)),
 ])
 def test_a_reply_outside_the_form_is_unavailable(
         short_dir: Path, fields: dict[str, object], reply: bytes) -> None:
@@ -331,3 +430,34 @@ def test_a_reply_outside_the_form_is_unavailable(
             assert str(short_dir / HEADS_SOCKET_NAME) in str(unavailable.value)
 
     asyncio.run(main())
+
+
+def test_a_long_letter_outside_ascii_arrives_whole(short_dir: Path) -> None:
+    text = "ш" * 16_000
+    fields = {**TELL, "text": text}
+    # As escapes the same request would not be read at all.
+    assert len(_line(fields)) > LINE_LIMIT
+    handler = _Handler(HeadsAnswer(None, None))
+
+    async def main() -> None:
+        async with _serving(short_dir, handler):
+            assert await _asked(short_dir, fields) == HeadsAnswer(None, None)
+
+    asyncio.run(main())
+    assert handler.calls == [("tell", TellRequest(FOLDER, WRITER, text))]
+
+
+def test_a_folder_holding_a_lone_surrogate_arrives_as_it_was_sent(
+        short_dir: Path) -> None:
+    # What a byte of a path that is no UTF-8 reads as.
+    folder = "/work/\udcff/.ai-factory/architects/someone/01"
+    handler = _Handler(HeadsAnswer(None, None))
+
+    async def main() -> None:
+        async with _serving(short_dir, handler):
+            assert await _asked(
+                short_dir, {**TELL, "folder": folder}) == HeadsAnswer(
+                    None, None)
+
+    asyncio.run(main())
+    assert handler.calls == [("tell", TellRequest(folder, WRITER, "hello"))]

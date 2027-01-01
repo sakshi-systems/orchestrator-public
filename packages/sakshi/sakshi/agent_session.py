@@ -38,7 +38,7 @@ class HoldReason(StrEnum):
 
 
 # The clause of each reason a head is not held, fixed: no free text and nothing
-# an agent wrote.  The alert and the head's own line both read it.
+# an agent wrote.
 NOT_HELD_CLAUSES: dict[HoldReason, str] = {
     HoldReason.LOAD_REFUSED: "the agent refused the load",
     HoldReason.ADAPTER_MISSING:
@@ -197,7 +197,8 @@ class HeldBounds(NamedTuple):
     start: float
     #: The whole opening of a session, the start included.
     opening: float
-    #: The interval of the look at an idle agent.
+    #: The interval of the look at an idle agent, and of the look at the
+    #: letters waiting for heads with no agent.
     idle_look: float
     #: The wait for a cancelled turn's end before its agent is closed.
     cancelled_turn: float

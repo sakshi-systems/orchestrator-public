@@ -5,8 +5,7 @@ for each opening."""
 
 from __future__ import annotations
 
-from foundation.locator import HeadAddress
-
+from sakshi.head_address import HeadAddress
 from sakshi.hermes_reader import HermesReader
 from sakshi.hermes_runtime import HermesRuntime
 

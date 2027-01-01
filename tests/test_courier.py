@@ -1,26 +1,22 @@
-"""The orchestrator's one peer send, judged with stand-ins: no real codex or claude."""
+"""The orchestrator's one peer send and its question about a head, judged with
+stand-ins: no real codex or Sakshi."""
 
 import json
+import signal
 import subprocess
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from orchestrator import courier as courier_module
-from orchestrator.courier import SendResult, send, send_codex
+from orchestrator import process_control, state
+from orchestrator.courier import HeldAnswer, SendResult, ask_held, send, send_codex
+from tests.processes import gone, signalled_in_the_wait
 
 OWNER = "max"
 FOLDER = "head"
-CLAUDE = "/stand/bin/claude"
-NAME = "the head"
 TEXT = "Line one.\nLine two, with 'quotes' and \"doubles\"."
-_CLAUDE_ADDRESS = {"session-id": "tid", "runtime": "claude", "session-name": NAME,
-                   "permission-mode": "bypassPermissions"}
-# What a Claude stream says of the login's limits, and the line that says it.
-_LIMIT = {"unifiedWindows": {"seven_day": {"utilization": 0.07}}}
-_LIMIT_LINE = json.dumps({"type": "rate_limit_event", "rate_limit_info": _LIMIT}) + "\n"
 
 
 def _identity(tmp_path, owner=OWNER, folder=FOLDER):
@@ -28,29 +24,15 @@ def _identity(tmp_path, owner=OWNER, folder=FOLDER):
     return HeadIdentity(repository=tmp_path, owner=owner, folder=folder)
 
 
-def _address(tmp_path, payload, lines=None):
-    folder = tmp_path / ".ai-factory" / "architects" / OWNER / FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
-    if payload is not None:
-        (folder / "address.json").write_text(json.dumps(payload), encoding="utf-8")
-    if lines is not None:
-        (folder / "address.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 class Recorder:
-    """A stand-in subprocess whose run records the call and answers scripted results."""
+    """A stand-in subprocess whose run records the call and answers a success."""
 
-    def __init__(self, result=None, stdout="", returncode=0):
+    def __init__(self):
         self.calls = []
-        self.result = result
-        self.stdout = stdout
-        self.returncode = returncode
 
     def run(self, argv, **kwargs):
         self.calls.append((list(argv), kwargs))
-        if self.result is not None:
-            raise self.result
-        return subprocess.CompletedProcess(argv, self.returncode, stdout=self.stdout)
+        return subprocess.CompletedProcess(argv, 0)
 
 
 def _install(monkeypatch, recorder):
@@ -61,28 +43,10 @@ def _install(monkeypatch, recorder):
         TimeoutExpired=subprocess.TimeoutExpired,
         CompletedProcess=subprocess.CompletedProcess,
     ))
-    monkeypatch.setattr(courier_module, "resolve_claude", lambda: Path(CLAUDE))
 
 
 # ---------------------------------------------------------------------------
 # The Codex send
-
-
-def test_the_dispatch_follows_the_address_s_runtime_and_nothing_else(tmp_path, monkeypatch):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-    _address(tmp_path, {"session-id": "tid", "runtime": "codex",
-                        "session-name": "a name nobody uses", "permission-mode": "plan"})
-
-    result = send(_identity(tmp_path), TEXT, lambda limits: None)
-
-    assert result == SendResult(sent=True, reason=None)
-    (argv, _) = recorder.calls[0]
-    assert argv[0] == "codex"  # a Codex address, whatever the other fields say
-
-    _address(tmp_path, _CLAUDE_ADDRESS)
-    result = send(_identity(tmp_path), TEXT, lambda limits: None)
-    assert recorder.calls[1][0][0] == str(Path(CLAUDE))  # a Claude address, by runtime alone
 
 
 def test_the_codex_argv_and_arguments_equal_the_launcher_s(tmp_path, monkeypatch):
@@ -99,130 +63,125 @@ def test_the_codex_argv_and_arguments_equal_the_launcher_s(tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# The Claude call
+# The send to a head, by Sakshi's command
 
 
-def test_the_claude_call_s_argv_and_prompt_are_exact(tmp_path, monkeypatch):
-    recorder = Recorder()
-    _install(monkeypatch, recorder)
-    _address(tmp_path, _CLAUDE_ADDRESS)
-
-    result = send(_identity(tmp_path), TEXT, lambda limits: None)
-
-    assert result == SendResult(sent=False, reason="no SendMessage call to 'the head' with the exact text")
-    (argv, kwargs) = recorder.calls[0]
-    prompt = argv[2]
-    assert argv[:2] == [CLAUDE, "-p"]
-    assert argv[3:] == ["--tools", "SendMessage", "--allowedTools", "SendMessage",
-                        "--model", "haiku", "--output-format", "stream-json",
-                        "--verbose", "--strict-mcp-config",
-                        "--permission-mode", "bypassPermissions"]
-    assert not any("--mcp-config" in part for part in argv)
-    assert f'"{NAME}"' in prompt
-    assert f"\n<<<TEXT\n{TEXT}\nTEXT>>>" in prompt
-    assert kwargs == dict(timeout=30, check=False, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=sys.stderr,
-                          text=True, encoding="utf-8")
+def _sakshi(tmp_path, monkeypatch, body=None):
+    """Let the courier run a real child, and leave on the `PATH` one folder of
+    the test's own, holding a `sakshi` that runs `body`, or nothing where no
+    body is given. No installed `sakshi` can be found."""
+    monkeypatch.setattr(courier_module, "run_active_child", process_control.run_active_child)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    if body is not None:
+        script = folder / "sakshi"
+        script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
 
 
-def test_a_timeout_or_a_missing_claude_is_a_non_send_raising_nothing(tmp_path, monkeypatch):
-    """Neither tells anything of the login's limits, a cut one-shot not even
-    where its partial output names a window."""
-    told = []
-    _install(monkeypatch, Recorder(result=subprocess.TimeoutExpired(
-        cmd=["claude"], timeout=30, output=_LIMIT_LINE.encode("utf-8"))))
-    _address(tmp_path, _CLAUDE_ADDRESS)
+def test_the_line_reaches_sakshi_as_one_argument_after_the_head_s_folder(tmp_path, monkeypatch):
+    record = tmp_path / "arguments.json"
+    _sakshi(tmp_path, monkeypatch, (
+        "import json\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+    ))
+    line = "A 'single' and a \"double\" quote, $HOME and русские буквы."
 
-    result = send(_identity(tmp_path), TEXT, told.append)
+    result = send(_identity(tmp_path), line)
 
-    assert result.sent is False
-    assert result.reason == "claude send timed out after 30 seconds"  # the bound, never the command
-    assert TEXT not in result.reason and NAME not in result.reason
-
-    _install(monkeypatch, Recorder(result=OSError("claude: not found")))
-
-    result = send(_identity(tmp_path), TEXT, told.append)
-
-    assert result.sent is False
-    assert "not found" in result.reason
-    assert told == []
-
-
-# ---------------------------------------------------------------------------
-# The Claude evidence
-
-
-def _call(call_id="c1", to=NAME, message=TEXT):
-    return {"type": "tool_use", "id": call_id, "name": "SendMessage",
-            "input": {"to": to, "message": message}}
-
-
-def _result_for(call_id="c1", payload=None, text=None):
-    inner_text = text if text is not None else json.dumps(payload)
-    return {"type": "tool_result", "tool_use_id": call_id,
-            "content": [{"type": "text", "text": inner_text}]}
-
-
-def _stream(*blocks):
-    assistant = json.dumps({"type": "assistant", "message": {"content": [b for b in blocks if b.get("type") == "tool_use"]}})
-    user = json.dumps({"type": "user", "message": {"content": [b for b in blocks if b.get("type") == "tool_result"]}})
-    return assistant + "\n" + user + "\n"
-
-
-def _claude_send(tmp_path, monkeypatch, stdout, returncode=0, tell_limits=lambda limits: None):
-    _install(monkeypatch, Recorder(stdout=stdout, returncode=returncode))
-    _address(tmp_path, _CLAUDE_ADDRESS)
-    return send(_identity(tmp_path), TEXT, tell_limits)
-
-
-@pytest.mark.parametrize("returncode", [0, 1])
-def test_a_delivered_call_is_a_send_whatever_the_exit_status(tmp_path, monkeypatch, returncode):
-    stream = _stream(_call(), _result_for(payload={"success": True, "message": "delivered"}))
-    result = _claude_send(tmp_path, monkeypatch, stream, returncode=returncode)
     assert result == SendResult(sent=True, reason=None)
+    folder = tmp_path / ".ai-factory" / "architects" / OWNER / FOLDER
+    assert json.loads(record.read_text(encoding="utf-8")) == ["tell", "--run", str(folder), line]
 
 
-@pytest.mark.parametrize("stream", [
-    _stream(_call(message=TEXT + "x"), _result_for(payload={"success": True})),  # one character off
-    _stream(_call()),  # a call with no result
-    _stream(_call(), _result_for(text="delivered, but not JSON")),  # a result that is not JSON
+@pytest.mark.parametrize("written,reason", [
+    ("no head is listed for that folder\n", "no head is listed for that folder"),
+    ("", "sakshi ended with status 3"),
 ])
-def test_defective_evidence_is_a_non_send(tmp_path, monkeypatch, stream):
-    result = _claude_send(tmp_path, monkeypatch, stream)
+def test_a_non_zero_status_is_a_non_send_with_what_sakshi_wrote(tmp_path, monkeypatch, written, reason):
+    _sakshi(tmp_path, monkeypatch, (
+        "import sys\n"
+        f"sys.stderr.write({written!r})\n"
+        "sys.exit(3)\n"
+    ))
+
+    result = send(_identity(tmp_path), TEXT)
+
+    assert result == SendResult(sent=False, reason=reason)
+
+
+def test_no_sakshi_on_the_path_is_a_non_send_raising_nothing(tmp_path, monkeypatch):
+    _sakshi(tmp_path, monkeypatch)
+
+    result = send(_identity(tmp_path), TEXT)
+
     assert result.sent is False
-    assert result.reason
+    assert "sakshi" in result.reason
 
 
-@pytest.mark.parametrize("stream,expected", [
-    (_stream(_call(), _result_for(payload={"success": True})), SendResult(sent=True, reason=None)),
-    (_stream(_call()), SendResult(sent=False, reason="the SendMessage call had no result")),
+def test_a_held_head_is_asked_about_by_its_folder_and_the_printed_word_is_its_runtime(tmp_path, monkeypatch):
+    record = tmp_path / "arguments.json"
+    _sakshi(tmp_path, monkeypatch, (
+        "import json\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "print('codex')\n"
+    ))
+
+    answer = ask_held(_identity(tmp_path))
+
+    assert answer == HeldAnswer(runtime="codex", reason=None)
+    folder = tmp_path / ".ai-factory" / "architects" / OWNER / FOLDER
+    assert json.loads(record.read_text(encoding="utf-8")) == ["held", str(folder)]
+
+
+@pytest.mark.parametrize("status,reason", [
+    (1, "head-not-listed"),
+    (4, "Sakshi is not running"),
 ])
-def test_a_send_and_a_non_send_tell_the_limits_their_stream_names(tmp_path, monkeypatch, stream, expected):
-    told = []
+def test_a_question_that_ends_non_zero_gives_what_sakshi_wrote_and_no_runtime(
+    tmp_path, monkeypatch, status, reason,
+):
+    """Status 1 is a head Sakshi does not hold, status 4 a Sakshi that is not running."""
+    _sakshi(tmp_path, monkeypatch, (
+        "import sys\n"
+        f"sys.stderr.write({reason + chr(10)!r})\n"
+        f"sys.exit({status})\n"
+    ))
 
-    result = _claude_send(tmp_path, monkeypatch, _LIMIT_LINE + stream, tell_limits=told.append)
+    answer = ask_held(_identity(tmp_path))
 
-    assert told == [[_LIMIT]]
-    assert result == expected
+    assert answer == HeldAnswer(runtime=None, reason=reason)
 
 
-@pytest.mark.parametrize("call_id,result_id", [
-    (None, None),  # a call with no id and a result with no tool_use_id: no id pairs them
-    (["c", "1"], "c1"),  # a list id is not a string id, and raises nothing
-    ("c1", ["c", "1"]),  # a list tool_use_id matches nothing, and raises nothing
-])
-def test_only_string_ids_pair_a_call_with_its_result(tmp_path, monkeypatch, call_id, result_id):
-    call = {"type": "tool_use", "name": "SendMessage",
-            "input": {"to": NAME, "message": TEXT}}
-    call["id"] = call_id
-    result = {"type": "tool_result",
-              "content": [{"type": "text", "text": json.dumps({"success": True})}]}
-    result["tool_use_id"] = result_id
-    stream = (json.dumps({"type": "assistant", "message": {"content": [call]}})
-              + "\n"
-              + json.dumps({"type": "user", "message": {"content": [result]}})
-              + "\n")
-    result_of_send = _claude_send(tmp_path, monkeypatch, stream)
+def test_the_command_is_the_run_s_active_child_while_it_waits(tmp_path, monkeypatch):
+    """A kill of the active child, as a person's second Ctrl+C makes, ends the
+    wait and the command."""
+    pid_file = tmp_path / "pid"
+    _sakshi(tmp_path, monkeypatch, (
+        "import os\n"
+        "import time\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_file)!r}).write_text(f'{{os.getpid()}}\\n', encoding='utf-8')\n"
+        "time.sleep(60)\n"
+    ))
+    monkeypatch.setattr(state, "active_proc", None)
+    held = []
 
-    assert result_of_send.sent is False
-    assert result_of_send.reason
+    def handler(number, frame):
+        held.append(state.active_proc)
+        process_control.kill_active_child()
+
+    with signalled_in_the_wait(signal.SIGUSR1, handler, pid_file):
+        result = send(_identity(tmp_path), TEXT)
+
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    [child] = held
+    assert child.pid == pid
+    assert result == SendResult(sent=False, reason="sakshi ended with status -9")
+    assert state.active_proc is None
+    assert gone(pid)

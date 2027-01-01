@@ -1,22 +1,24 @@
 """What differs between the runtimes of a held head, as a port: the agent the
 client library starts and its command, what the agent's environment gets and
 loses, the reader of its stream, the command that names its session, where
-there is one, the text of the role's start, what its address carries, and the
-optional start scripts.
+there is one, the text of the role's start, what its address carries, the
+optional start scripts, the queue where letters wait for its sessions, where
+it has one, and whether its heads are loaded at Sakshi's start.
 
 Standard library only at run time; for annotations alone it names the events a
-session of the package tells and the foundation's form of an address.
+session of the package tells and the package's own form of an address.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 if TYPE_CHECKING:
-    from foundation.locator import HeadAddress
+    from pathlib import Path
 
     from .agent_session import SessionEvent
+    from .head_address import HeadAddress
 
 
 class StreamReaderProtocol(Protocol):
@@ -43,6 +45,30 @@ class StartScriptsProtocol(Protocol):
         ...
 
 
+class WaitingLetter(NamedTuple):
+    """One letter that waits in a runtime's queue."""
+
+    id: str
+    #: The session it waits for.
+    session: str
+
+
+class LetterQueueProtocol(Protocol):
+    """The queue where letters wait for the sessions of one runtime."""
+
+    #: The queue's name, as a fault of it is told.
+    name: str
+    #: How its letters are sent.
+    sent_by: str
+    #: What it reads.
+    path: Path
+
+    def read(self) -> list[WaitingLetter]:
+        """The letters that wait now.  It blocks, so it is called off the
+        loop's thread, and raises whatever the read fails with."""
+        ...
+
+
 class HeldRuntimeProtocol(Protocol):
     """One runtime of a held head."""
 
@@ -53,6 +79,12 @@ class HeldRuntimeProtocol(Protocol):
     name_command: str | None
     #: Scripts run by the held-head gate where the runtime needs them.
     start_scripts: StartScriptsProtocol | None
+    #: The queue where letters wait for its sessions, or ``None`` where it
+    #: keeps none that Sakshi looks at.
+    letters: LetterQueueProtocol | None
+    #: Whether its listed heads are loaded at Sakshi's start, and not at the
+    #: first need of them.
+    loaded_at_start: bool
 
     def role_start(self, skill: str, line: str) -> str:
         """The text that starts the role, made from the skill of the start and

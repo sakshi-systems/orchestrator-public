@@ -3,7 +3,7 @@
 An engine calls roles: the script engine its four, the scenario engine those its scenarios name. Who plays each role is that engine's own setting ([the script engine's roles](../script-engine/settings.md#roles), [the scenario engine's](../scenario-engine/settings.md#roles)), and the engine reaches each player in its own way. The role does not change. This page, a shared service both engines use, states what every call to a role carries and returns, and then each kind of player:
 - Claude and Codex, which the run starts as local processes;
 - Hermes, an agent whose server runs on this machine;
-- a head, a session with memory, reached by its address.
+- a head, a session with memory, reached through Sakshi.
 
 ## A player's shape
 
@@ -13,7 +13,7 @@ A player is named by its runtime and what that runtime needs to be reached. Both
 |---|---|
 | `{"runtime": "claude"}` or `{"runtime": "codex"}` | That local runtime |
 | `{"runtime": "hermes", "instance": <name>}` | The named Hermes instance of the common settings ([Hermes instances](settings.md#hermes-instances)) |
-| `{"runtime": "head", "head": {"repository": <absolute path>, "owner": <slug>, "folder": <NN>}}` | The head at that address |
+| `{"runtime": "head", "head": {"repository": <absolute path>, "owner": <slug>, "folder": <NN>}}` | The head Sakshi holds by that folder |
 
 A head's address is a path on one machine, written into a committed settings file: it names the person's directories and is public wherever that repository is public, a pitfall nothing refuses.
 
@@ -59,9 +59,9 @@ Hermes answers over his API and works in the run's tree on this machine, by the 
 
 ## A head
 
-A head is a session with memory, such as the razor or the builder, named by its address: repository, owner and folder. It plays a role as any other player does.
+A head is a session with memory, such as the razor or the builder, named by its address: repository, owner and folder. In a run's settings it is always the head Sakshi holds by that folder, and the run reaches it through him alone. It plays a role as any other player does.
 
-**The message.** The run writes the role's message to a file outside the project's tree. It then sends the head one short line through the [courier](courier.md), carrying the file's absolute path, because the courier is a model and could reword a longer text. The message carries:
+**The message.** The run writes the role's message to a file outside the project's tree. It then sends one short line through the [courier](courier.md) carrying the file's absolute path, so the text stays in the file whole and whoever reads the head's chat sees one line. The message carries:
 - the role's instructions verbatim, the reviewer's strictness included, and without the shared execution instructions, which are for a session that ends with its turn. A head may write to its hand or to a peer, end its turn and go on when the answer comes, since the run waits for its deposit and not for its turn;
 - the project's absolute path, where the head reads the code;
 - whose choice the head is: the project's settings, in the file it names, name this head for the role;
@@ -69,11 +69,11 @@ A head is a session with memory, such as the razor or the builder, named by its 
 
 The message's words, the file names and the directory are in the [head exchange reference](reference/head-exchange.md#the-message).
 
-**The wait.** The run waits for the answer with no bound, no reminder and no timeout, because a head that works will answer. A head that cannot be reached, a non-send, halts the run at once and tells the person. A message is sent at least once: a resume looks for the answer first, waits where the exchange holds that the message was sent, and sends again where it cannot tell whether a send went out: a head that receives a call it has already taken up does not do its work again, as the head exchange states ([The life of a call](reference/head-exchange.md#the-life-of-a-call)).
+**The wait.** The run waits for the answer with no bound, no reminder and no timeout, because a head that works will answer. A turn the person stops in the head's window leaves the answer owed, and the run waits on, a resumed one too. A head that cannot be reached, a non-send, halts the run at once and tells the person. A message is sent at least once: a resume looks for the answer first, waits where the exchange holds that the message was sent, and sends again where it cannot tell whether a send went out: a head that receives a call it has already taken up does not do its work again, as the head exchange states ([The life of a call](reference/head-exchange.md#the-life-of-a-call)).
 
-**The answer.** The head deposits its answer with the command `orchestrator-answer`, which the message names. Its reply in its own chat is not read. The first deposit wins, so the answer the run reads is whole, and the path is the message's own, so an answer to an old message is never taken for a new one's ([The life of a call](reference/head-exchange.md#the-life-of-a-call)). The engine depends on nothing of Sakshi.
+**The answer.** The head deposits its answer with the command `orchestrator-answer`, which the message names. Its reply in its own chat is not read. The first deposit wins, so the answer the run reads is whole, and the path is the message's own, so an answer to an old message is never taken for a new one's ([The life of a call](reference/head-exchange.md#the-life-of-a-call)).
 
-**At the start.** When any role is played by a head, or a call's team names one, each engine checks at its start, before any task or step, that each head's address can be read, that each Claude head's published mode is one of [the modes the courier relies on](reference/courier.md#the-modes-the-courier-relies-on), and that the answer command exists. A head that meets a missing command says so in its own chat, which the run does not read.
+**At the start.** When any role is played by a head, or a call's team names one, each engine asks Sakshi at its start, before any task or step, whether he holds each of those heads. A Sakshi that is not running and a head he does not hold halt the run there, and it names the head and the `sakshi hold` that puts it on his list. Nothing else is tried: with two ways to one head a letter can come twice. A run with no head asks nothing of Sakshi and works where he is not installed. That the answer command exists is checked there too. A head that meets a missing command says so in its own chat, which the run does not read.
 
 A head may play any role, the implementer among them. An implementer head works in the run's tree, and what its turn leaves there, its own memory included, goes into the task's commit. A head that reviews is the building team's standing head, the razor being the intended one, and never a seed (Teams).
 

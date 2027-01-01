@@ -1,22 +1,49 @@
-"""The head's line: the `SessionStart` entry that tells a held head its folder
-and its roles, put into the text of Claude's settings and taken out of it.
+"""Sakshi's entries of Claude's settings, each put into the text of the settings
+and taken out of it: the head's line, the `SessionStart` entry that tells a held
+head its folder and its roles, and the letters' hook, the `PreToolUse` entry
+that has a letter's reader stand before a `SendMessage` goes.
 
-The file is the person's, and other hooks lie in it: all that is not the line
-keeps its value and its place, and a text that cannot be read as settings is
-refused. Nothing here touches a file: `machine_setup` reads and writes it.
+The file is the person's, and other hooks lie in it: all that is not the entry
+asked for keeps its value and its place, and a text that cannot be read as
+settings is refused. Nothing here touches a file: `machine_setup` reads and
+writes it.
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import NoReturn
 
-COMMAND = '[ -n "$SAKSHI_HEAD" ] && sakshi hook session-start || true'
-GROUP = {"hooks": [{"type": "command", "command": COMMAND}]}
 
-# The words by which an entry is Sakshi's. A wrong word in the command is
-# silent, since the command ends in `|| true`: no head hears its folder.
-_OURS = "sakshi hook session-start"
+@dataclass(frozen=True)
+class SettingsEntry:
+    """One entry of Claude's settings that is Sakshi's: the event it lies under,
+    the group it belongs in and the words by which an entry is Sakshi's."""
+
+    event: str
+    group: dict
+    known_by: str
+
+
+# A wrong word in this command is silent, since the command ends in `|| true`:
+# no head hears its folder.
+HEAD_LINE = SettingsEntry(
+    event="SessionStart",
+    group={"hooks": [{
+        "type": "command",
+        "command": '[ -n "$SAKSHI_HEAD" ] && sakshi hook session-start || true'}]},
+    known_by="sakshi hook session-start")
+
+LETTERS_HOOK = SettingsEntry(
+    event="PreToolUse",
+    group={"matcher": "SendMessage", "hooks": [{
+        "type": "command",
+        "command": "command -v sakshi >/dev/null || exit 0; sakshi hook letter",
+        "timeout": 150}]},
+    known_by="sakshi hook letter")
+
+_ENTRIES = (HEAD_LINE, LETTERS_HOOK)
 
 
 class SettingsRefused(Exception):
@@ -40,7 +67,7 @@ def _no_json(name: str) -> NoReturn:
 
 
 def _read(text: str) -> dict:
-    """The settings of a text, in the form the line needs."""
+    """The settings of a text, in the form the entries need."""
     try:
         data = json.loads(text, object_pairs_hook=_unique_keys,
                           parse_constant=_no_json)
@@ -53,42 +80,44 @@ def _read(text: str) -> dict:
     hooks = data.get("hooks", {})
     if not isinstance(hooks, dict):
         raise SettingsRefused("'hooks' is not an object")
-    if not isinstance(hooks.get("SessionStart", []), list):
-        raise SettingsRefused("'SessionStart' is not a list")
+    for entry in _ENTRIES:
+        if not isinstance(hooks.get(entry.event, []), list):
+            raise SettingsRefused(f"{entry.event!r} is not a list")
     return data
 
 
-def _groups(data: dict) -> list:
-    """The groups of `SessionStart`, none where it is missing."""
-    return data.get("hooks", {}).get("SessionStart", [])
+def _groups(data: dict, event: str) -> list:
+    """The groups of an event, none where it is missing."""
+    return data.get("hooks", {}).get(event, [])
 
 
-def _entries(group: object) -> list:
-    """The entries of a group, none where its form is not known."""
+def _hooks_of(group: object) -> list:
+    """The hooks of a group, none where its form is not known."""
     if isinstance(group, dict) and isinstance(group.get("hooks"), list):
         return group["hooks"]
     return []
 
 
-def _is_ours(entry: object) -> bool:
-    if not isinstance(entry, dict):
+def _is_ours(hook: object, known_by: str) -> bool:
+    if not isinstance(hook, dict):
         return False
-    command = entry.get("command")
-    return isinstance(command, str) and _OURS in command
+    command = hook.get("command")
+    return isinstance(command, str) and known_by in command
 
 
-def _count_ours(groups: list) -> int:
-    return sum(_is_ours(entry) for group in groups for entry in _entries(group))
+def _count_ours(groups: list, known_by: str) -> int:
+    return sum(_is_ours(hook, known_by)
+               for group in groups for hook in _hooks_of(group))
 
 
-def _without_ours(groups: list) -> list:
-    """The groups with no entry of ours. A group that this leaves empty goes;
+def _without_ours(groups: list, known_by: str) -> list:
+    """The groups with no hook of ours. A group that this leaves empty goes;
     one in which nothing is ours stays as it is, an empty one too."""
     kept = []
     for group in groups:
-        entries = _entries(group)
-        others = [entry for entry in entries if not _is_ours(entry)]
-        if len(others) == len(entries):
+        hooks = _hooks_of(group)
+        others = [hook for hook in hooks if not _is_ours(hook, known_by)]
+        if len(others) == len(hooks):
             kept.append(group)
         elif others:
             kept.append({**group, "hooks": others})
@@ -102,30 +131,31 @@ def _written(data: dict) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8") + "\n"
 
 
-def with_line(text: str) -> str:
-    """The text with exactly one entry of ours, in the group it belongs in, and
-    the very text that was given where that is so already."""
+def with_line(text: str, entry: SettingsEntry) -> str:
+    """The text with the entry standing exactly once, in the group it belongs
+    in, and the very text that was given where that is so already."""
     data = _read(text)
-    groups = _groups(data)
-    if _count_ours(groups) == 1 and GROUP in groups:
+    groups = _groups(data, entry.event)
+    if _count_ours(groups, entry.known_by) == 1 and entry.group in groups:
         return text
-    data.setdefault("hooks", {})["SessionStart"] = [*_without_ours(groups), GROUP]
+    data.setdefault("hooks", {})[entry.event] = [
+        *_without_ours(groups, entry.known_by), entry.group]
     return _written(data)
 
 
-def without_line(text: str) -> str:
-    """The text with no entry of ours, and the very text that was given where
-    there is none. What this leaves empty goes too, up to `hooks`."""
+def without_line(text: str, entry: SettingsEntry) -> str:
+    """The text without the entry, and the very text that was given where it is
+    not there. What this leaves empty goes too, up to `hooks`."""
     data = _read(text)
-    groups = _groups(data)
-    if _count_ours(groups) == 0:
+    groups = _groups(data, entry.event)
+    if _count_ours(groups, entry.known_by) == 0:
         return text
     hooks = data["hooks"]
-    kept = _without_ours(groups)
+    kept = _without_ours(groups, entry.known_by)
     if kept:
-        hooks["SessionStart"] = kept
+        hooks[entry.event] = kept
     else:
-        del hooks["SessionStart"]
+        del hooks[entry.event]
         if not hooks:
             del data["hooks"]
     return _written(data)

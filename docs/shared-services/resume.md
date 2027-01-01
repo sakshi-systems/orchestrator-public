@@ -29,7 +29,7 @@ A task is continued only by the players it started with. A role whose player in 
 
 For the scenario engine the rule narrows to a role with a session to continue: the player its session was kept under in the run's record is compared with the role's player at the call, and a role with no session, a role set to `attempt` and a head compare nothing ([Sessions](../scenario-engine/settings.md#sessions)).
 
-Continuing needs what the first run had: each local runtime's executable, authentication and session storage, the reach of each Hermes instance, and each head's address.
+Continuing needs what the first run had: each local runtime's executable, authentication and session storage, the reach of each Hermes instance, and each head held by Sakshi.
 
 ## Closing a record
 

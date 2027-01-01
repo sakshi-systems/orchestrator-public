@@ -2,6 +2,31 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.11.0 — 2027-01-01
+
+Sakshi loads a head when somebody needs it, and carries the letters between heads. After his start a head on his list takes no memory until a letter comes for it or its chat is opened. And a head writes to any other by one command, `sakshi tell`, whatever the two run on.
+
+**How far this was tried.** On one Mac, with a second Sakshi that held one head on Claude and one on Codex: after a restart neither was loaded; a letter by `SendMessage` and one in Codex's queue each woke its head; letters went both ways by `sakshi tell`; a stop in the window ended a turn that a letter had begun; and a run of the orchestrator called both heads while they slept. Not tried: Hermes, Linux, many heads, and the update of an install in use. No test suite was run.
+
+**What to do on upgrade**
+
+- **machine** — Let every run of the orchestrator that calls a head end, and the heads' turns with it: the restart below cuts a turn that lasts longer than 30 seconds, and a run would wait for its answer without end.
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it. Then call `sakshi setup`, and only after it `sakshi setup --restart`, in a terminal. The set-up lays a second hook in `~/.claude/settings.json`. Without it a letter by `SendMessage` to a head that is not loaded finds nobody, and after this restart that is nearly every head. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs, and call `sakshi setup` and the restart once, after all their changes to `sakshi.json`.
+- **machine** — If your runs call heads, update the orchestrator to `v5.0.0` right after. An older one still writes to a head by itself and gives that 30 seconds, which may not be enough for a head that has to be loaded first. Do it in this order, since `v5.0.0` asks Sakshi what only this version answers.
+- **machine** — If a script of yours reads what `sakshi team` prints, it meets a fourth part at the end of a line now, after one more tab: the command that writes to that head.
+
+**What changed**
+
+- **A start loads only the heads that are owed their first words, and those on Hermes.** Every other one is loaded by the first letter to it, by its chat opened in Zed, by a prompt in it or by a `sakshi hold`, and stays loaded until he ends. So its chat takes a moment to open the first time. Where it cannot be loaded, the chat says why, and how to load it again.
+- **`sakshi tell <folder> -` gives a letter to a head or a hand,** the text on standard input, at most 32 KB. `sakshi team <repository>` prints the command for each head. The reader gets the text unchanged, beneath a line that says which head wrote it and that it is not from you, and above a command that answers it. The command ends when Sakshi has the letter. The reader takes it up when its turn has ended.
+- **What is not kept:** a letter that still waits when Sakshi stops, or when its reader is released or cannot be loaded again, is lost, and nobody is told. An answer is the only sign that a letter was read.
+- **Who can write so:** a head or a hand on Claude or Codex that Sakshi holds. One on Hermes only reads.
+- **The hook runs before every `SendMessage` in all your Claude sessions,** not only in the heads. It stops a letter in two cases and says why: a head of his cannot be loaded, or the address is of a session that has ended. Anything else it lets go, also while he is not running.
+- **Codex's own queue is looked at every few seconds** for letters to heads that are not loaded. He reads who a letter is for and never its text. Where he cannot read the queue, he tells you once.
+- **Your stop in a window ends a letter's turn too.** Zed shows no stop button for such a turn: write anything, and the button that appears then stops it.
+- **`sakshi held <folder>` prints the runtime of a head he holds,** and loads nobody. The orchestrator asks by it.
+- **He tells you of a head that could not be loaded only where nobody waited for it.** Otherwise whoever asked, a chat or a command, is told.
+
 ## sakshi-v0.10.0 — 2027-01-01
 
 The script `retrospective` counts finished tasks in the roadmaps of `.ai-factory/roadmaps/` alone. It no longer reads `.ai-factory/ROADMAP.md`, which the orchestrator has given up in its `v4.0.0`. And Sakshi no longer runs out of open files when he holds many heads.

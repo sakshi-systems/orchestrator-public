@@ -9,8 +9,9 @@ connection.
 
 A prompt goes to the head with the place it was sent from as its sender, and is
 answered after what the record held when its turn ended.  A cancel reaches the
-prompts of the place that stands for the head now.  The turn is the heads' and
-not the connection's, so a connection that ends withdraws nothing.
+prompts of the place that stands for the head now, and the running turn of a
+letter to that head.  The turn is the heads' and not the connection's, so a
+connection that ends withdraws nothing.
 
 It reaches the heads through ``WindowHeadsProtocol`` alone and imports nothing
 of the client library.
@@ -46,6 +47,8 @@ _NEW_CHAT = (
     "Then import Sakshi's threads again.")
 _NOT_LISTED = "This head is not on Sakshi's list."
 _NOT_HELD = "This head is not held. Load it again with: sakshi hold {folder}"
+_NOT_HELD_FOR = (
+    "This head is not held: {clause}. Load it again with: sakshi hold {folder}")
 _STOPPING = "Sakshi is stopping."
 _DROPPED = "This chat was closed before it was opened."
 _RELEASED = "The head was released."
@@ -88,9 +91,11 @@ class HeadRefused(Exception):
     """A head that gives no reader, or a prompt that ended with no stop reason,
     for ``refusal``.
 
-    ``words`` are the provider's own of a turn that failed.  They are for the
-    window alone and stay out of this exception's text, so no traceback ever
-    prints them.
+    ``words`` are the provider's own of a turn that failed, where the refusal is
+    ``FAILED``, and the fixed clause of why the head is not held, where it is
+    ``NOT_HELD``, ``None`` where there is no reason.  They are for the window
+    alone and stay out of this exception's text, so no traceback ever prints
+    them.
     """
 
     def __init__(self, refusal: HeadRefusal, words: str | None = None) -> None:
@@ -107,9 +112,9 @@ class WindowHeadsProtocol(Protocol):
         now."""
 
     async def reader(self, folder: str) -> RecordReader:
-        """A reader at the beginning of that head's record, waiting for a load
-        under way.  Raises ``HeadRefused``.  A cancelled call gives up its own
-        wait alone."""
+        """A reader at the beginning of that head's record.  It loads a head
+        with no agent and joins a load under way.  Raises ``HeadRefused``.  A
+        cancelled call gives up its own wait alone."""
 
     async def prompt(self, folder: str, blocks: list,
                      sender: object | None, *,
@@ -124,7 +129,8 @@ class WindowHeadsProtocol(Protocol):
 
     def cancel(self, folder: str, sender: object) -> None:
         """Cancel this sender's prompt to that head, one that waits or one that
-        runs, and nothing else.  It returns at once and raises nothing."""
+        runs, stop the running turn of a letter to it, and nothing else.  It
+        returns at once and raises nothing."""
 
 
 class _Refused(Exception):
@@ -136,11 +142,13 @@ class _Refused(Exception):
         super().__init__(message)
 
 
-def _refused(refusal: HeadRefusal, folder: str) -> _Refused:
+def _refused(refused: HeadRefused, folder: str) -> _Refused:
     """A head's refusal of a load in the words and the code of the wire."""
-    if refusal is HeadRefusal.NOT_HELD:
-        return _Refused(_REFUSED, _NOT_HELD.format(folder=folder))
-    if refusal is HeadRefusal.STOPPING:
+    if refused.refusal is HeadRefusal.NOT_HELD:
+        sentence = _NOT_HELD if refused.words is None else _NOT_HELD_FOR
+        return _Refused(
+            _REFUSED, sentence.format(clause=refused.words, folder=folder))
+    if refused.refusal is HeadRefusal.STOPPING:
         return _Refused(_REFUSED, _STOPPING)
     # A released head is off the list by the time it refuses.
     return _Refused(_INVALID_PARAMS, _NOT_LISTED)
@@ -156,7 +164,7 @@ def _prompt_refused(refused: HeadRefused, folder: str) -> _Refused:
         return _Refused(_REFUSED, refused.words)
     if refused.refusal is HeadRefusal.LOST:
         return _Refused(_REFUSED, _LOST)
-    return _refused(refused.refusal, folder)
+    return _refused(refused, folder)
 
 
 class _Place:
@@ -478,7 +486,7 @@ class _Window:
             place.end()
             place.answered.set()
             await self._refuse(
-                place.request, _refused(refused.refusal, place.folder))
+                place.request, _refused(refused, place.folder))
             return
         for _ in range(reader.held):
             await self._show(place, reader)

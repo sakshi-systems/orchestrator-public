@@ -9,10 +9,10 @@ import json
 from pathlib import Path
 
 import pytest
-from foundation.locator import HeadAddress
 
 from sakshi.codex_reader import CodexReader
 from sakshi.codex_runtime import CodexRuntime
+from sakshi.head_address import HeadAddress
 from tests.test_adapter import lay
 
 ADAPTER = "@agentclientprotocol/codex-acp"

@@ -23,7 +23,7 @@ from typing import NamedTuple
 import pytest
 
 from sakshi import stream_door
-from sakshi.agent_session import TurnFailed
+from sakshi.agent_session import NOT_HELD_CLAUSES, HoldReason, TurnFailed
 from sakshi.held_list import HeldEntry
 from sakshi.session_record import RecordEntry, RecordReader, SessionRecord
 from sakshi.team_record import RECORD_NAME
@@ -38,6 +38,7 @@ from sakshi.window import (
 from tests.held_fakes import (
     ENTRY,
     FOLDER,
+    LOAD_WAIT,
     PUT,
     TURN,
     WAIT,
@@ -61,6 +62,9 @@ NEW_CHAT = (
 NOT_LISTED = "This head is not on Sakshi's list."
 NOT_HELD = (
     f"This head is not held. Load it again with: sakshi hold {FOLDER}")
+NOT_HELD_FOR_REFUSED_LOAD = (
+    f"This head is not held: {NOT_HELD_CLAUSES[HoldReason.LOAD_REFUSED]}. "
+    f"Load it again with: sakshi hold {FOLDER}")
 STOPPING = "Sakshi is stopping."
 DROPPED = "This chat was closed before it was opened."
 STOP_MET = (
@@ -873,15 +877,25 @@ def test_a_head_not_listed_and_one_not_held_refuse_a_load(
         short_dir: Path, tmp_path: Path) -> None:
 
     async def main() -> None:
-        # Its first load is never begun.
-        heads = heads_of(Stand(tmp_path, ENTRY))
+        stand = Stand(tmp_path, ENTRY)
+        heads = heads_of(stand)
         async with (_serving(short_dir, heads),
                     _connected(short_dir) as client):
             assert await client.opened(1, UNLISTED) == [
                 _error(1, -32602, NOT_LISTED)]
             assert await client.opened(2, "no head's folder") == [
                 _error(2, -32602, NOT_LISTED)]
-            assert await client.opened(3) == [_error(3, -32603, NOT_HELD)]
+            # The listed head is loaded by the chat, and that load fails.
+            for request, failure, message in (
+                    (3, HoldReason.LOAD_REFUSED, NOT_HELD_FOR_REFUSED_LOAD),
+                    (4, ValueError("no clause"), NOT_HELD)):
+                stand.opener.failures = [failure]
+                await client.ask(
+                    request, "session/load", {"sessionId": FOLDER})
+                await client.sees_nothing_more()
+                await stand.clock.advance(LOAD_WAIT)
+                assert await client.read() == _error(request, -32603, message)
+            await soon(heads.stop())
 
     asyncio.run(main())
 
@@ -896,7 +910,7 @@ def test_a_load_that_waits_is_refused_by_what_cuts_the_wait(
 
     async def main() -> None:
         heads = heads_of(Stand(tmp_path, ENTRY))
-        heads.start()
+        heads.begin_load(FOLDER)
         async with (_serving(short_dir, heads),
                     _connected(short_dir) as client):
             await client.ask(1, "session/load", {"sessionId": FOLDER})
@@ -1077,14 +1091,21 @@ def test_a_head_not_listed_and_one_not_held_refuse_a_prompt(
         short_dir: Path, tmp_path: Path) -> None:
 
     async def main() -> None:
-        # Its first load is never begun.
-        heads = heads_of(Stand(tmp_path, ENTRY))
+        stand = Stand(tmp_path, ENTRY)
+        heads = heads_of(stand)
         async with (_serving(short_dir, heads),
                     _connected(short_dir) as client):
             await client.prompt(1, "hello", UNLISTED)
             assert await client.read() == _error(1, -32602, NOT_LISTED)
-            await client.prompt(2, "hello")
-            assert await client.read() == _error(2, -32603, NOT_HELD)
+            # The listed head is loaded by the prompt, and that load fails.
+            for request, failure, message in (
+                    (2, HoldReason.LOAD_REFUSED, NOT_HELD_FOR_REFUSED_LOAD),
+                    (3, ValueError("no clause"), NOT_HELD)):
+                stand.opener.failures = [failure]
+                await client.prompt(request, "hello")
+                await client.sees_nothing_more()
+                await stand.clock.advance(LOAD_WAIT)
+                assert await client.read() == _error(request, -32603, message)
             await soon(heads.stop())
 
     asyncio.run(main())

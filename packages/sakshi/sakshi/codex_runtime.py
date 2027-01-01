@@ -6,11 +6,10 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from foundation.locator import HeadAddress
-
 from .adapter import CODEX, adapter_folder, commands_folder, installed
 from .codex_reader import CodexReader
-from .held_runtime import StartScriptsProtocol
+from .head_address import HeadAddress
+from .held_runtime import LetterQueueProtocol, StartScriptsProtocol
 
 # The two hooks Sakshi gives a held head's Codex, each with the hash by which
 # Codex trusts it.  Codex silently passes over a hook whose hash does not fit,
@@ -51,11 +50,14 @@ class CodexRuntime:
     name = "codex"
     name_command = "/rename"
     start_scripts: StartScriptsProtocol | None = None
+    loaded_at_start = False
 
-    def __init__(self, state: Path) -> None:
+    def __init__(self, state: Path,
+                 letters: LetterQueueProtocol | None = None) -> None:
         # Nothing is read here: the runtime is made on machines without Codex
         # too.
         self._folder = adapter_folder(CODEX, state)
+        self.letters = letters
 
     def role_start(self, skill: str, line: str) -> str:
         # The session-start hook tells the head its line.

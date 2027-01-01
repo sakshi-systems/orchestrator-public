@@ -2,8 +2,9 @@
 head that is not held, a head that is not compacted, a start that was
 refused, tickets not looked at, a ticket not started, a ticket whose run
 ended with ``FAIL``, the App's token that was not renewed, a failing script
-(`report_script_failure`) and a settings file that cannot be used
-(`report_settings_not_read`)."""
+(`report_script_failure`), a settings file that cannot be used
+(`report_settings_not_read`) and a queue of letters that cannot be read
+(`report_letters_not_read`)."""
 
 from __future__ import annotations
 
@@ -145,5 +146,17 @@ def report_token_not_renewed(settings: NotificationSettingsProtocol,
     text = "\n".join([
         f"GitHub token not renewed: {app_id}",
         f"Reason: the App gave no new token, and the log says why: {log}",
+    ])
+    notify(settings, text, "stop")
+
+
+def report_letters_not_read(settings: NotificationSettingsProtocol,
+                            queue: str, sent_by: str) -> None:
+    """Compose and send the fixed two lines of a queue of letters that cannot
+    be read, one send, as a stop. The text carries nothing of the failure's
+    own words."""
+    text = "\n".join([
+        f"{queue} cannot be read",
+        f"Reason: letters sent by {sent_by} wake no head",
     ])
     notify(settings, text, "stop")

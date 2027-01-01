@@ -2,7 +2,7 @@
 
 > The always-running process that holds your long-lived Claude, Codex and Hermes sessions and shows them in Zed.
 
-Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived session of Claude Code, Codex or Hermes Agent with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. He is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
+Sakshi is the one process on your machine that holds your heads and shows them in Zed. A head is a long-lived session of Claude Code, Codex or Hermes Agent with a folder of memory in a repository, and a head is held when Sakshi runs its session and keeps it alive: a listed head's session runs from the first need of it, and is kept alive from then on. You see a head and talk with it in its window, a chat in Zed. A window that closes ends nothing: the head works on, and you find it as it is when you open it again. As a head's context fills, Sakshi asks it to write its snapshot, and compacts the context after that. He is installed and updated apart from the orchestrator, so an update of one leaves the other as it is.
 
 ## What he needs
 
@@ -41,7 +41,8 @@ It lays these things, in this order, and says of each whether it `stood`, was `l
 1. **The adapters,** at the versions this release names: `claude-agent-acp`, through which he starts Claude, in `~/.local/state/sakshi/adapter/`, and where `codex` is on your `PATH`, `codex-acp`, through which he starts Codex, in `~/.local/state/sakshi/codex-adapter/`. npm installs them, each with a harness of its own of some 400 MB, and the first install can take some minutes. If you install Codex later, call the set-up again.
 2. **The heads' Hermes profile,** `sakshi-heads`, where `hermes` is on your `PATH`: a copy of your own profile with Hermes's own compaction and memory switched off in it, since Sakshi compacts a head himself, after its snapshot. Your own profile stays as it is. A key, a model or a skill you add to yours later, the family's skills among them, you add to this one too, by `hermes -p sakshi-heads`. After any change in it call `sakshi setup` again: Hermes's own `hermes setup` can switch the compaction back on. If you install Hermes later, call the set-up again.
 3. **The head's line,** one `SessionStart` hook in `~/.claude/settings.json`. It tells a Claude head its folder and its roles, and says nothing in any other session. A Codex head hears them without a line in your settings: nothing is written into `~/.codex`. A Hermes head hears them from Sakshi. Your other settings in that file stay as they are, and a file that cannot be read as settings is refused and left.
-4. **The service,** which starts him when you log in and again after a fault: `~/Library/LaunchAgents/sakshi-systems.sakshi.plist` on macOS, `~/.config/systemd/user/sakshi.service` on Linux. For a user who never logs in see [below](#a-user-who-never-logs-in).
+4. **The letters' hook,** one `PreToolUse` hook in the same file, which runs before every `SendMessage` in all your Claude sessions. Where the letter is to a Claude head he holds, he first has that head's agent stand. It stops a letter, and says why, only where that head cannot be woken or where the address is of a session that has ended; otherwise it says nothing, also while he does not run.
+5. **The service,** which starts him when you log in and again after a fault: `~/Library/LaunchAgents/sakshi-systems.sakshi.plist` on macOS, `~/.config/systemd/user/sakshi.service` on Linux. For a user who never logs in see [below](#a-user-who-never-logs-in).
 
 Where no Sakshi runs, the set-up starts him or prints the administrator's commands for a daemon, described below. Where Node or npm is missing, the set-up names it and lays nothing. They are never installed for you.
 
@@ -118,6 +119,18 @@ The set-up ends by printing an entry of `agent_servers`, with the real path of `
 Put it into Zed's settings. Where these have `agent_servers` already, put the `"Sakshi"` part into it.
 
 Then import Sakshi's threads from Zed's history, once. Each head is a row there, opened like any chat, and so is each hand. A head or a hand added later wants the import once more. A new chat of Sakshi's in Zed makes no head, and is refused with words that say how one is held.
+
+## Letters between heads
+
+A head that writes to another finds the reader's line in what `sakshi team <repository>` prints, and sends by the command that stands at its end, `sakshi tell <its folder> -`, with the text on standard input:
+
+```bash
+sakshi tell <its folder> - <<'LETTER'
+<text>
+LETTER
+```
+
+The quotes around `LETTER` make the shell leave the text alone. The reader gets it beneath a line that says it is from a head and not from you, and beneath the text stands the command that answers it. The command ends when Sakshi has taken the letter, so the writer does not wait for the reader. A Hermes head reads letters and writes none this way.
 
 ## Tickets
 
@@ -213,10 +226,10 @@ A change of the list acts from the next moment on, with no restart. Where a mist
    uv tool install --force "git+https://github.com/sakshi-systems/orchestrator-public@sakshi-vX.Y.Z#subdirectory=packages/sakshi"
    ```
 
-2. Call `sakshi setup`, which brings the adapters to the versions of the new release.
+2. Call `sakshi setup`, which brings the adapters to the versions of the new release and lays what it adds to your Claude settings.
 3. Call `sakshi setup --restart`, since a living Sakshi runs the old code until then.
 
-Call it in a terminal, since in a head he holds it is refused. A turn still running after 30 seconds is cut, so pick the moment. The heads come back by themselves with their history. A chat that was open in Zed meanwhile says that Sakshi has closed the window, and its "Retry" opens the head again once he runs. Where the restart was broken off, call it again.
+Call it in a terminal, since in a head he holds it is refused. A turn still running after 30 seconds is cut, so pick the moment. A head comes back with its history at the first need of it, a letter or its chat opened, and until then takes no memory; a Hermes head, and one that is owed its start, come back with him. A chat that was open in Zed meanwhile says that Sakshi has closed the window, and its "Retry" opens the head again once he runs. Where the restart was broken off, call it again.
 
 ## When he is not running
 
@@ -239,7 +252,7 @@ He can tell you by a Telegram bot. His settings file, `~/.local/state/sakshi/sak
 }
 ```
 
-The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, of a script that failed three times running, and of a settings file a change has made unusable while he runs. `hooks` and `hand` he reads anew each time he needs them. Every other key he reads at his start, so after a change of one call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals of a start he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
+The token and the chat's id are strings, the id in quotes too, and `telegram_alerts` is a list, with one event in it as well. With `stop` in it he tells you of a start he refused, of a head he could not hold where nobody was waiting to be told, of a head for which he saw no completed compaction, of tickets he could not look at or start, of a ticket whose run failed, of a script that failed three times running, of a settings file a change has made unusable while he runs, and of Codex's queue of letters where he cannot read it. `hooks` and `hand` he reads anew each time he needs them. Every other key he reads at his start, so after a change of one call `sakshi setup --restart`, which refuses a file he could not read and leaves him running. Two refusals of a start he cannot tell this way, since the bot's keys lie in that file: an invalid settings file, and a state directory he cannot enter or make. His log lies in that directory too, so there `sakshi setup` says why.
 
 ## The way back
 
@@ -248,7 +261,7 @@ sakshi setup --remove
 uv tool uninstall sakshi
 ```
 
-Keep this order, since the second command takes away the one that does the first. Type the first in a terminal. In a head he holds it is refused. It takes away the service, which ends him, then the head's line and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest. End him where he was started, and call it again. For a daemon it first prints the commands that need `sudo`. Run them in a terminal and call removal again. Complete removal before uninstalling Sakshi.
+Keep this order, since the second command takes away the one that does the first. Type the first in a terminal. In a head he holds it is refused. It takes away the service, which ends him, then the head's line, the letters' hook and the adapters. Where a Sakshi started by hand is still running, it says so and leaves the rest. End him where he was started, and call it again. For a daemon it first prints the commands that need `sudo`. Run them in a terminal and call removal again. Complete removal before uninstalling Sakshi.
 
 What stays:
 
