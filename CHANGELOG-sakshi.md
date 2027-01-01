@@ -4,7 +4,7 @@ Every release of Sakshi, newest first. The orchestrator, the other product of th
 
 ## sakshi-v0.11.0 — 2027-01-01
 
-Sakshi loads a head when somebody needs it, and carries the letters between heads. After his start a head on his list takes no memory until a letter comes for it or its chat is opened. And a head writes to any other by one command, `sakshi tell`, whatever the two run on.
+Sakshi loads a head when somebody needs it, and carries the letters between heads. After his start most heads on his list take no memory until a letter comes for one or its chat is opened. And a head on Claude or Codex writes to any other head he holds by one command, `sakshi tell`.
 
 **How far this was tried.** On one Mac, with a second Sakshi that held one head on Claude and one on Codex: after a restart neither was loaded; a letter by `SendMessage` and one in Codex's queue each woke its head; letters went both ways by `sakshi tell`; a stop in the window ended a turn that a letter had begun; and a run of the orchestrator called both heads while they slept. Not tried: Hermes, Linux, many heads, and the update of an install in use. No test suite was run.
 
