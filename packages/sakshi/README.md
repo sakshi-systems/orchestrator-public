@@ -46,7 +46,7 @@ It lays these things, in this order, and says of each whether it `stood`, was `l
 
 Where no Sakshi runs, the set-up starts him or prints the administrator's commands for a daemon, described below. Where Node or npm is missing, the set-up names it and lays nothing. They are never installed for you.
 
-**The `PATH` of your heads is the `PATH` of that terminal.** The set-up writes the `PATH` of the shell that calls it into the service, and that is what the commands of every head find: `sakshi`, `node`, `claude`, `git`, `uv`, `gh`. So call it again when your `PATH` has changed, and then call `sakshi setup --restart`; a daemon's is changed as said below. Nothing else of the shell is taken. Another variable the heads need, a proxy's address for one, stands under `env` in the Claude settings, `~/.claude/settings.json`.
+**The `PATH` of your heads is the `PATH` of that terminal.** The set-up writes the `PATH` of the shell that calls it into the service, and that is what the commands of every head find: `sakshi`, `node`, `claude`, `git`, `uv`, `gh`. So call it again when your `PATH` has changed, and then call `sakshi setup --restart`; a daemon's is changed as said below. Nothing else of the shell is taken. Another variable the heads need, a proxy's address for one, stands under `env` in the Claude settings, `~/.claude/settings.json`. A `NO_PROXY` set there stands over the one Sakshi gives, so it has to hold `127.0.0.1`, where a head finds its tools.
 
 ### A user who never logs in
 
@@ -122,15 +122,9 @@ Then import Sakshi's threads from Zed's history, once. Each head is a row there,
 
 ## Letters between heads
 
-A head that writes to another finds the reader's line in what `sakshi team <repository>` prints, and sends by the command that stands at its end, `sakshi tell <its folder> -`, with the text on standard input:
+A Claude and a Codex head get two tools from Sakshi with their session: `team`, which gives the heads of a repository with each one's folder, and `tell`, which takes the reader's folder and the text. You have nothing to teach them, since the tools say themselves how they are used.
 
-```bash
-sakshi tell <its folder> - <<'LETTER'
-<text>
-LETTER
-```
-
-The quotes around `LETTER` make the shell leave the text alone. The reader gets it beneath a line that says it is from a head and not from you, and beneath the text stands the command that answers it. The command ends when Sakshi has taken the letter, so the writer does not wait for the reader. A Hermes head reads letters and writes none this way.
+The reader, on any runtime, gets the letter word for word beneath a line that says it is from a head and not from you. Beneath the text stands how to answer, by the same tool. `tell` answers once Sakshi has taken the letter, so the writer does not wait for the reader, who reads it after its running turn. A Hermes head reads letters and is given no tools.
 
 ## Tickets
 

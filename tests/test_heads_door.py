@@ -1,6 +1,5 @@
 """The heads' door: the form of a request, one line in and one answer or none
-out, and the client, which sends a request as UTF-8 and is strict about what
-comes back."""
+out, and the client, which is strict about what comes back."""
 
 from __future__ import annotations
 
@@ -29,7 +28,6 @@ from sakshi.heads_door import (
     parse_heads_request,
     serve_heads,
 )
-from sakshi.line_door import LINE_LIMIT
 
 #: The bound of every wait, so a fault fails a test and never hangs it.
 WAIT = 5.0
@@ -39,7 +37,7 @@ RELEASE: dict[str, object] = {"command": "release", "folder": FOLDER}
 STAND: dict[str, object] = {"command": "stand", "name": "repo-01"}
 WRITER = "/work/repo/.ai-factory/architects/someone/02"
 TELL: dict[str, object] = {
-    "command": "tell", "folder": FOLDER, "from": WRITER, "text": "hello"}
+    "command": "tell", "folder": FOLDER, "text": "hello"}
 HELD: dict[str, object] = {"command": "held", "folder": FOLDER}
 RUNTIMES = ("claude", "other")
 INVALID_LINE = b'{"accepted": false, "refusal": "invalid-request"}\n'
@@ -174,12 +172,9 @@ def _line(fields: object) -> bytes:
     ({"command": "hold", "folder": "relative"},
      HeadsRequest("hold", "relative", None, None, None, None, False)),
     (STAND, StandRequest("repo-01")),
-    (TELL, TellRequest(FOLDER, WRITER, "hello")),
-    ({**TELL, "folder": "relative", "from": "other"},
-     TellRequest("relative", "other", "hello")),
-    # With no writer the letter is a run's.
-    ({key: value for key, value in TELL.items() if key != "from"},
-     TellRequest(FOLDER, None, "hello")),
+    (TELL, TellRequest(FOLDER, None, "hello")),
+    ({**TELL, "folder": "relative"},
+     TellRequest("relative", None, "hello")),
     (HELD, HeldRequest(FOLDER)),
     ({**HELD, "folder": "relative"}, HeldRequest("relative")),
 ])
@@ -252,8 +247,9 @@ def test_a_request_of_the_form_is_read(
     *({key: value for key, value in TELL.items() if key != missing}
       for missing in ("folder", "text")),
     *({**TELL, key: value}
-      for key in ("folder", "from", "text")
+      for key in ("folder", "text")
       for value in ("", None, 1, ["a"])),
+    {**TELL, "from": WRITER},
     {**TELL, "runtime": "claude"},
     {**TELL, "model": "opus"},
     {**TELL, "effort": "high"},
@@ -432,21 +428,6 @@ def test_a_reply_outside_the_form_is_unavailable(
     asyncio.run(main())
 
 
-def test_a_long_letter_outside_ascii_arrives_whole(short_dir: Path) -> None:
-    text = "ш" * 16_000
-    fields = {**TELL, "text": text}
-    # As escapes the same request would not be read at all.
-    assert len(_line(fields)) > LINE_LIMIT
-    handler = _Handler(HeadsAnswer(None, None))
-
-    async def main() -> None:
-        async with _serving(short_dir, handler):
-            assert await _asked(short_dir, fields) == HeadsAnswer(None, None)
-
-    asyncio.run(main())
-    assert handler.calls == [("tell", TellRequest(FOLDER, WRITER, text))]
-
-
 def test_a_folder_holding_a_lone_surrogate_arrives_as_it_was_sent(
         short_dir: Path) -> None:
     # What a byte of a path that is no UTF-8 reads as.
@@ -460,4 +441,4 @@ def test_a_folder_holding_a_lone_surrogate_arrives_as_it_was_sent(
                     None, None)
 
     asyncio.run(main())
-    assert handler.calls == [("tell", TellRequest(folder, WRITER, "hello"))]
+    assert handler.calls == [("tell", TellRequest(folder, None, "hello"))]

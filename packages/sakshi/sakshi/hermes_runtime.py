@@ -20,6 +20,7 @@ class HermesRuntime:
     letters: LetterQueueProtocol | None = None
     # Its turns run in the gateway whether Sakshi looks or not.
     loaded_at_start = True
+    gets_tools = False
 
     def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
         self.start_scripts = start_scripts

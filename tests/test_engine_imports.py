@@ -2,12 +2,16 @@
 module is imported by modules of the same engine and by the composition root
 `main` alone. In `sakshi` the client library `sakshi_acp` is imported by one
 adapter, which the module `sakshi` alone imports. The libraries `httpx` and
-`jwt` are imported by the module `github_app` alone. The measures' libraries
+`jwt` are imported by the module `github_app` alone, and `mcp` and `uvicorn` by
+the module `tools_door` alone, so that importing the module `sakshi` brings
+neither of the two. The measures' libraries
 `lizard` and `slopometer` are imported by the modules `code_functions` and
 `prose_blocks` alone, each its own, and inside a function, so that an install
 without them runs everything else."""
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -85,6 +89,24 @@ def test_the_app_sign_in_libraries_are_imported_by_one_module_alone(library):
         if any(target.split(".")[0] == library for target in _imported_targets(SAKSHI, path))
     )
     assert importers == ["github_app"]
+
+
+@pytest.mark.parametrize("library", ["mcp", "uvicorn"])
+def test_a_library_of_the_tools_door_is_imported_by_it_alone(library):
+    importers = sorted(
+        _module_name(SAKSHI, path)
+        for path in SAKSHI.rglob("*.py")
+        if any(target.split(".")[0] == library for target in _imported_targets(SAKSHI, path))
+    )
+    assert importers == ["tools_door"]
+
+
+def test_importing_the_root_brings_no_library_of_the_tools_door():
+    code = ("import sys\nimport sakshi.sakshi\n"
+            "print(sorted({'mcp', 'uvicorn'} & set(sys.modules)))")
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+
+    assert (ran.returncode, ran.stdout) == (0, "[]\n"), ran.stderr
 
 
 @MEASURE_LIBRARIES

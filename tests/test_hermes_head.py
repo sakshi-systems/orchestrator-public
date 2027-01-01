@@ -148,9 +148,10 @@ def test_a_hermes_head_is_held_compacted_and_started_again(
         assert call.args == ("hermes",)
         assert call.kwargs["command"] == [
             "hermes", "-p", "sakshi-heads", "acp"]
-        # Neither the parent's address nor the head's own is passed, and
-        # nothing is added.
-        assert call.kwargs["agent_env"] == PARENT
+        # Neither the parent's address nor the head's own is passed, and only
+        # the two names that keep the machine off the proxy are added.
+        assert call.kwargs["agent_env"] == {
+            **PARENT, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 
         assert stand.entries.get(folder).runtime == "hermes"
 

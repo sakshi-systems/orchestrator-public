@@ -1,6 +1,7 @@
 """The heads of a repository as data: each owner's heads with their roles from
 the team's record and their addresses from their locators, and beside them the
-faults of the records.
+faults of the records.  And the text of them, one line for each head, which
+`sakshi team` and the tool `team` both give.
 
 An owner is a name under `<repository>/.ai-factory/architects/` whose own
 listing succeeds, and a head is a name of decimal digits in that folder or
@@ -81,3 +82,56 @@ def heads_of(repository: Path) -> RepositoryHeads:
             heads.append(TeamHead(owner, number,
                                   fault or roles.get(number), address))
     return RepositoryHeads(tuple(heads), tuple(faults))
+
+
+class TeamText(NamedTuple):
+    """The heads of a repository as text: the fault of each faulty record, and
+    one line for each head."""
+
+    faults: tuple[str, ...]
+    heads: tuple[str, ...]
+
+
+class TeamNotRead(Exception):
+    """A repository whose heads cannot be read, told in words."""
+
+
+def _team_line(repository: Path, head: TeamHead) -> str:
+    """One head's line, its parts separated by tabs: the head, its roles,
+    where it is and, where its locator is readable, its folder.  A head with a
+    faulty locator has what is wrong in place of where it is, and no folder.
+    The values are as they were read, and the folder is the repository's by its
+    text, with no link resolved."""
+    if head.roles is None:
+        roles = "no role recorded"
+    elif isinstance(head.roles, TeamRecordFault):
+        roles = "roles unreadable"
+    else:
+        roles = ", ".join(head.roles)
+    line = [f"{head.owner}/{head.number}", roles]
+    address = head.address
+    if isinstance(address, LocatorFault):
+        line.append(str(address))
+    else:
+        parts = (address.runtime, address.session_name, address.session_id)
+        line.append(" ".join(part for part in parts if part is not None))
+        line.append(str(repository / ".ai-factory" / "architects"
+                        / head.owner / head.number))
+    return "\t".join(line)
+
+
+def team_text(repository: Path) -> TeamText:
+    """The text of a repository's heads, read from its files alone.
+
+    ``repository`` is an absolute path.  Raises ``TeamNotRead`` where it is no
+    directory or a folder of its heads cannot be listed.
+    """
+    if not os.path.isdir(repository):
+        raise TeamNotRead(f"Not a directory: {repository}")
+    try:
+        found = heads_of(repository)
+    except OSError as e:
+        raise TeamNotRead(f"Cannot list the heads' folder: {e}") from e
+    return TeamText(
+        tuple(str(fault) for fault in found.record_faults),
+        tuple(_team_line(repository, head) for head in found.heads))

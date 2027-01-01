@@ -1,13 +1,13 @@
 """Sakshi, the always-running process: it starts, claims the machine
 once, holds the heads of its list, loading at its start those it owes a start
 and those whose runtime is loaded at the start, and every other at its first
-need, serves the review door, the heads' door and the window's door, runs the
-reviews it accepts, looks at the letters that wait for heads with no agent,
-looks at the tickets of the projects its settings list, and keeps the token of
+need, serves the review door, the heads' door, the window's door and the door
+of the heads' tools, runs the reviews it accepts, looks at the letters that
+wait for heads with no agent, looks at the tickets of the projects its settings list, and keeps the token of
 the GitHub App where one is named.  Its commands send the running process a
-review request, a hold, a release, a letter from one head to another or from an
-orchestrator run to a head and the question whether a head is held, and `window`
-joins its standard streams to it; `team` reads a repository's heads without
+review request, a hold, a release, a letter from an orchestrator run to a head
+and the question whether a head is held, and `window` joins its standard streams
+to it; `team` reads a repository's heads without
 it.  `hook` answers the provider's hook: at a session's start it prints the
 head's line, without the running process, and before a letter it asks the
 running process that the addressee stand, letting the letter go where none
@@ -29,6 +29,7 @@ import os
 import pwd
 import resource
 import signal
+import socket
 import stat
 import sys
 import time
@@ -64,8 +65,8 @@ from .compaction_script import run as run_compaction_script
 from .failures import say, words_of
 from .gh_sign_in import GhSignIn, hosts_file
 from .git_credential import GitCredentialError, answer_to
-from .head_address import LocatorFault, write_address
-from .head_letter import tell_command
+from .head_address import write_address
+from .head_tools import INSTRUCTIONS, head_tools
 from .held_heads import HeldHeads
 from .held_list import LIST_NAME, HeldList
 from .held_runtime import HeldRuntimeProtocol
@@ -101,10 +102,17 @@ from .service import ServiceProtocol
 from .start_script import run as run_start_script
 from .system_daemon import SystemDaemon, daemon_file
 from .systemd_service import SystemdService
-from .team_heads import TeamHead, heads_of
-from .team_record import TeamRecordFault
+from .team_heads import TeamNotRead, team_text
 from .tickets import TicketLook
 from .token_renewal import AppProtocol, TokenRenewal
+from .tool_parts import (
+    SERVER_NAME,
+    HeadKeys,
+    Tool,
+    ToolsGiver,
+    bind_tools_socket,
+    tools_url,
+)
 from .user_words_script import run as run_user_words_script
 from .waiting import wait_out
 from .window import WINDOW_SOCKET_NAME, serve_window
@@ -115,8 +123,6 @@ LOG_NAME = "sakshi.log"
 DAEMON_DIRECTORY = Path("/Library/LaunchDaemons")
 #: The soft limit of open files Sakshi raises himself to.
 OPEN_FILES = 4096
-#: The most bytes of UTF-8 the text of a letter may have.
-LETTER_BYTES = 32 * 1024
 
 #: The runtimes a held head can have, each name with what makes its
 #: implementation from the state directory.
@@ -209,6 +215,17 @@ def _github_app(named: GitHubAppSettings, owner: str) -> AppProtocol:
                      now=time.time, transport=None)
 
 
+def _tools_door(listener: socket.socket, keys: HeadKeys,
+                tools: tuple[Tool, ...]) -> DoorProtocol:
+    """The door of the heads' tools over the bound socket."""
+    # imported here alone: every command enters through this module, and only
+    # the process that stays rests on the libraries this module brings
+    from .tools_door import ToolsDoor
+
+    return ToolsDoor(listener, SERVER_NAME, INSTRUCTIONS, tools,
+                     keys.folder_of)
+
+
 class DoorFault(SystemExit):
     """A door ended with an error and Sakshi has stopped, which may mend
     itself."""
@@ -246,7 +263,9 @@ async def _stay(directory: Path) -> bool:
     run are built, when a repository is listed, before a door is
     bound — a missing claude stops the start naming it with no socket
     laid — and the review door is bound with no repository listed too,
-    its answer then being a refusal. The doors are one list, each with
+    its answer then being a refusal. The socket of the heads' tools is
+    bound before the heads are made, since each opening is handed its
+    address. The doors are one list, each with
     the name its message uses, under one rule. The startup line comes
     after the handlers are installed and every door is bound, and the
     loads of the start begin after it, so no head's wait or hang delays
@@ -343,6 +362,9 @@ async def _stay(directory: Path) -> bool:
     }
     runtimes = {name: make(directory)
                 for name, make in runtime_factories.items()}
+    listener = bind_tools_socket()
+    keys = HeadKeys()
+    giver = ToolsGiver(keys, SERVER_NAME, tools_url(listener))
     held = HeldHeads(
         opener=AcpOpener(PAGE_BOUNDS),
         runtimes=runtimes,
@@ -357,11 +379,14 @@ async def _stay(directory: Path) -> bool:
         parent_environment={**os.environ, "SAKSHI_STATE_DIR": str(directory)},
         stop_scripts=stop_scripts,
         prompt_scripts=prompt_scripts,
-        hand=live_settings.hand)
+        hand=live_settings.hand,
+        tools=giver)
     doors: list[tuple[str, DoorProtocol]] = [
         ("review", serve(directory, intake)),
         ("heads'", serve_heads(directory, held, _HELD_RUNTIMES.keys())),
         ("window's", serve_window(directory, held)),
+        ("tools'", _tools_door(
+            listener, keys, head_tools(held.tell, asyncio.sleep))),
     ]
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -626,12 +651,12 @@ def _ask_heads(state_dir: str | None, fields: dict[str, object]) -> int:
 
 
 def _callers_state_dir(given: str | None) -> str | None:
-    """The state directory of a command a held head may call: the one given,
-    else the one ``SAKSHI_STATE_DIR`` names where it is set and not empty, else
-    none, which stands for the default."""
+    """The state directory of a command a run started by a held head calls: the
+    one given, else the one ``SAKSHI_STATE_DIR`` names where it is set and not
+    empty, else none, which stands for the default."""
     if given is not None:
         return given
-    # A held head has the variable of the Sakshi that holds it.
+    # Such a run inherits the variable of the Sakshi that holds the head.
     return os.environ.get("SAKSHI_STATE_DIR") or None
 
 
@@ -657,42 +682,16 @@ def _release(args: argparse.Namespace) -> int:
 
 
 def _tell(args: argparse.Namespace) -> int:
-    """Give a letter to a head on the running Sakshi's list: a head's, its
-    writer the head ``SAKSHI_HEAD`` names, or with ``--run`` an orchestrator
-    run's, which names no writer."""
-
-    def refuse(words: str) -> int:
-        print(f"sakshi tell: {words}", file=sys.stderr)
-        return 2
-
-    # The writer is asked about before standard input is read, so a caller who
-    # is refused never waits there; its form is the door's to judge.  A run
-    # started by a held head inherits the variable, so a run's letter never
-    # asks it.
-    writer = None
+    """Give an orchestrator run's letter to a head on the running Sakshi's
+    list; without ``--run`` nothing is sent, since a head writes by a tool."""
     if not args.run:
-        writer = os.environ.get("SAKSHI_HEAD")
-        if not writer:
-            return refuse(
-                "SAKSHI_HEAD names no head, so the letter has no writer")
-    # One byte past the bound is enough to tell that it is passed.
-    data = (sys.stdin.buffer.read(LETTER_BYTES + 1) if args.text == "-"
-            else os.fsencode(args.text))
-    if not data:
-        return refuse("the text is empty")
-    # Before decoding: a read cut at the bound may split a character.
-    if len(data) > LETTER_BYTES:
-        return refuse(f"the text is over {LETTER_BYTES // 1024} KB")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return refuse("the text is not UTF-8")
-    fields: dict[str, object] = {
+        print("sakshi tell: a head writes by the tool tell of the server "
+              "sakshi; this command, with --run, gives an orchestrator run's "
+              "letter", file=sys.stderr)
+        return 2
+    return _ask_heads(_callers_state_dir(args.state_dir), {
         "command": "tell", "folder": os.path.abspath(args.folder),
-        "text": text}
-    if writer is not None:
-        fields["from"] = writer
-    return _ask_heads(_callers_state_dir(args.state_dir), fields)
+        "text": args.text})
 
 
 def _held(args: argparse.Namespace) -> int:
@@ -712,48 +711,20 @@ def _window(args: argparse.Namespace) -> int:
     return 0
 
 
-def _team_line(repository: Path, head: TeamHead) -> str:
-    """One head's line, its parts separated by tabs: the head, its roles,
-    where it is and, where its locator is readable, the command that writes to
-    it. A head with a faulty locator has what is wrong in place of where it is,
-    and no command. The values are as they were read, and the folder in the
-    command is the repository's by its text, with no link resolved."""
-    if head.roles is None:
-        roles = "no role recorded"
-    elif isinstance(head.roles, TeamRecordFault):
-        roles = "roles unreadable"
-    else:
-        roles = ", ".join(head.roles)
-    line = [f"{head.owner}/{head.number}", roles]
-    address = head.address
-    if isinstance(address, LocatorFault):
-        line.append(str(address))
-    else:
-        parts = (address.runtime, address.session_name, address.session_id)
-        line.append(" ".join(part for part in parts if part is not None))
-        folder = (repository / ".ai-factory" / "architects"
-                  / head.owner / head.number)
-        line.append(tell_command(str(folder)))
-    return "\t".join(line)
-
-
 def _team(args: argparse.Namespace) -> int:
     """Print the heads of a repository, read from its files alone."""
     # made absolute by its text, as a head's folder is
     repository = Path(os.path.abspath(args.repository))
-    if not os.path.isdir(repository):
-        print(f"Not a directory: {repository}", file=sys.stderr)
-        return 1
     try:
-        found = heads_of(repository)
-    except OSError as e:
-        print(f"Cannot list the heads' folder: {e}", file=sys.stderr)
+        found = team_text(repository)
+    except TeamNotRead as e:
+        print(e, file=sys.stderr)
         return 1
-    for fault in found.record_faults:
+    for fault in found.faults:
         print(fault, file=sys.stderr)
-    for head in found.heads:
-        print(_team_line(repository, head))
-    return 1 if found.record_faults else 0
+    for line in found.heads:
+        print(line)
+    return 1 if found.faults else 0
 
 
 def _write_hook_bytes(descriptor: int, data: bytes) -> None:
@@ -1006,14 +977,15 @@ def cli() -> None:
     release.add_argument("folder", help="the head's folder, or its hand's")
     release.add_argument("--state-dir", default=argparse.SUPPRESS)
     tell = commands.add_parser(
-        "tell", help="give a letter to a head on the running Sakshi's list")
+        "tell", help="give an orchestrator run's letter to a head on the "
+                     "running Sakshi's list")
     tell.add_argument("folder", help="the head's folder, or its hand's")
-    tell.add_argument("text", help="the letter's text as one argument, or - for "
-                                   "standard input, of at most 32 KB")
+    tell.add_argument("text", help="the letter's text, one argument")
     tell.add_argument("--run", action="store_true",
-                      help="the letter is an orchestrator run's: SAKSHI_HEAD "
-                           "is not asked, and the command ends when the letter "
-                           "has been handed to the head's agent")
+                      help="the letter is an orchestrator run's; without it "
+                           "the command is refused, since a head writes by the "
+                           "tool tell; the command ends when the letter has "
+                           "been handed to the head's agent")
     tell.add_argument("--state-dir", default=argparse.SUPPRESS,
                       help="state directory (without it SAKSHI_STATE_DIR where "
                            "set, else the default)")
@@ -1030,7 +1002,7 @@ def cli() -> None:
     window.add_argument("--state-dir", default=argparse.SUPPRESS)
     team = commands.add_parser(
         "team", help="print the heads of a repository, their roles, where they "
-                     "are and the command that writes to each")
+                     "are and each one's folder")
     team.add_argument("repository", help="the repository's directory")
     hook_description = (
         "Print the head's line and configured SessionStart output for held "

@@ -45,7 +45,7 @@ _FIELDS_OF = {
         ("runtime", "model", "effort", "session", "new", "roles")),
     "release": _Fields(("folder",)),
     "stand": _Fields(("name",)),
-    "tell": _Fields(("folder", "text"), ("from",)),
+    "tell": _Fields(("folder", "text")),
     "held": _Fields(("folder",)),
 }
 _TEXT_FIELDS = ("model", "effort", "session")
@@ -63,9 +63,8 @@ class HeadsRefusal(StrEnum):
     INVALID_REQUEST = "invalid-request"
     #: A stop is in progress.
     STOPPING = "stopping"
-    #: The folder, or a ``tell``'s writer, is outside the form of a head's
-    #: folder and of its hand's, or, for a ``hold``, its repository is no
-    #: directory.
+    #: The folder is outside the form of a head's folder and of its hand's,
+    #: or, for a ``hold``, its repository is no directory.
     INVALID_FOLDER = "invalid-folder"
     #: A ``hold`` of a hand's folder gives roles: a hand has its head's.
     HAND_HAS_ITS_HEADS_ROLES = "hand-has-its-heads-roles"
@@ -143,8 +142,9 @@ class StandRequest(NamedTuple):
 
 class TellRequest(NamedTuple):
     """One request to take a letter for the head of ``folder``, ``writer``
-    being the folder of the head that wrote it, or ``None`` for a letter of an
-    orchestrator run."""
+    being the folder of the head that wrote it, which the heads' tool alone
+    fills, and ``None`` for a letter of an orchestrator run, the only kind the
+    door takes."""
 
     folder: str
     writer: str | None
@@ -185,9 +185,8 @@ class HeadsHandlerProtocol(Protocol):
         ...
 
     async def tell(self, request: TellRequest) -> HeadsAnswer:
-        """Put a letter into the queue of the head it is for.  A head's letter
-        is answered once it has its place in the queue, a run's once its prompt
-        has been handed to the head's agent."""
+        """Put a run's letter into the queue of the head it is for, and answer
+        once its prompt has been handed to the head's agent."""
         ...
 
     async def held(self, request: HeldRequest) -> HeadsAnswer:
@@ -206,8 +205,8 @@ def parse_heads_request(
     detail.  ``runtimes`` are the names a given runtime may have.
 
     No value is converted. A folder is only asked to be a string here, and a
-    ``tell``'s folder, and its writer where one is given, to be nonempty ones:
-    whether it is a head's folder is for what answers the door.
+    ``tell``'s folder to be a nonempty one: whether it is a head's folder is
+    for what answers the door.
     """
     if not isinstance(fields, Mapping):
         raise _invalid("not an object")
@@ -232,13 +231,11 @@ def parse_heads_request(
             raise _invalid("invalid field: name")
         return StandRequest(name)
     if command == "tell":
-        for key in (*of_command.required, *of_command.optional):
-            if key in fields and (not isinstance(fields[key], str)
-                                  or not fields[key]):
+        for key in of_command.required:
+            if not isinstance(fields[key], str) or not fields[key]:
                 raise _invalid(f"invalid field: {key}")
         return TellRequest(
-            folder=fields["folder"], writer=fields.get("from"),
-            text=fields["text"])
+            folder=fields["folder"], writer=None, text=fields["text"])
     folder = fields["folder"]
     if not isinstance(folder, str):
         raise _invalid("invalid field: folder")
@@ -334,11 +331,7 @@ def ask_heads(directory: Path,
     socket path.
     """
     path = directory / HEADS_SOCKET_NAME
-    # Not as escapes, which would make a long letter outside ASCII pass the
-    # line's bound. Half of a surrogate pair, which a path may hold, cannot be
-    # written as UTF-8: it is the escape again.
-    payload = json.dumps(fields, ensure_ascii=False).encode(
-        "utf-8", "backslashreplace")
+    payload = json.dumps(fields).encode()
     try:
         line = exchange_line(path, payload, None, "heads")
     except LineDoorUnavailable as e:

@@ -28,11 +28,13 @@ from sakshi.claude_runtime import ClaudeRuntime
 from sakshi.head_address import HeadAddress
 from sakshi.held_head import (
     ClosedBy, HeldHead, HeldWish, PromptScriptsProtocol, StopScriptsProtocol,
+    ToolsGiverProtocol,
 )
 from sakshi.held_list import HeldEntry, HeldList
 from sakshi.held_runtime import HeldRuntimeProtocol, StartScriptsProtocol
 from sakshi.session_reader import SessionReader
 from sakshi.session_record import RecordEntry
+from sakshi.tool_parts import GivenTools
 
 #: The bound of every wait, so a fault fails a test and never hangs it.
 WAIT = 5.0
@@ -244,6 +246,7 @@ class OtherRuntime:
     name_command = None
     letters = None
     loaded_at_start = False
+    gets_tools = False
 
     def __init__(self, start_scripts: StartScriptsProtocol | None = None) -> None:
         self.start_scripts = start_scripts
@@ -278,6 +281,8 @@ class Opening(NamedTuple):
     at: float
     #: The name of the runtime it was opened with.
     runtime: str
+    #: What it was handed to reach Sakshi's tools.
+    tools: GivenTools | None = None
 
 
 class FakeOpener:
@@ -314,6 +319,7 @@ class FakeOpener:
             runtime: HeldRuntimeProtocol,
             tell: Callable[[SessionEvent], None] | None = None,
             updates: SessionUpdatesProtocol | None = None,
+            tools: GivenTools | None = None,
     ) -> FakeSession:
         if session_id is not None and session_id in self._heads_by_session:
             head = self._heads_by_session[session_id]
@@ -321,7 +327,7 @@ class FakeOpener:
             head = environment["SAKSHI_HEAD"]
         self.openings.append(Opening(
             cwd, model, effort, session_id, dict(environment),
-            self._clock.now, runtime.name))
+            self._clock.now, runtime.name, tools))
         for alive in self.sessions:
             if not alive.closed and (alive.session_id == session_id
                                      or alive.head == head):
@@ -429,7 +435,8 @@ class Stand:
     them."""
 
     def __init__(self, tmp_path: Path, *entries: HeldEntry,
-                 runtimes: Mapping[str, HeldRuntimeProtocol] = RUNTIMES) -> None:
+                 runtimes: Mapping[str, HeldRuntimeProtocol] = RUNTIMES,
+                 tools: ToolsGiverProtocol | None = None) -> None:
         self.clock = FakeClock()
         self.wall = FakeClock(WALL)
         self.opener = FakeOpener(self.clock)
@@ -443,6 +450,7 @@ class Stand:
         self.on_address: Callable[[], None] | None = None
         self.entries = CountingHeldList(tmp_path / "heads.json", entries)
         self.runtimes = runtimes
+        self.tools = tools
 
     def head(self, folder: str = FOLDER, *,
              stop_scripts: StopScriptsProtocol | None = None,
@@ -455,7 +463,7 @@ class Stand:
             write_address=self.write_address, clock=self.clock,
             wall_clock=self.wall, sleep=self.clock.sleep,
             parent_environment=PARENT, stop_scripts=stop_scripts,
-            prompt_scripts=prompt_scripts)
+            prompt_scripts=prompt_scripts, tools=self.tools)
 
     def write_address(self, identity: HeadIdentity,
                       address: HeadAddress) -> None:

@@ -51,6 +51,7 @@ class CodexRuntime:
     name_command = "/rename"
     start_scripts: StartScriptsProtocol | None = None
     loaded_at_start = False
+    gets_tools = True
 
     def __init__(self, state: Path,
                  letters: LetterQueueProtocol | None = None) -> None:

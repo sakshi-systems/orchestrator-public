@@ -85,6 +85,7 @@ from .held_head import (
     NotHeld,
     PromptScriptsProtocol,
     StopScriptsProtocol,
+    ToolsGiverProtocol,
     WishLacks,
     WishRefused,
     lacking,
@@ -229,6 +230,7 @@ class HeldHeads:
                  stop_scripts: StopScriptsProtocol | None = None,
                  prompt_scripts: PromptScriptsProtocol | None = None,
                  hand: Callable[[], HandSettings | None] | None = None,
+                 tools: ToolsGiverProtocol | None = None,
                  ) -> None:
         self._opener = opener
         self._runtimes = runtimes
@@ -243,6 +245,7 @@ class HeldHeads:
         self._parent_environment = parent_environment
         self._stop_scripts = stop_scripts
         self._prompt_scripts = prompt_scripts
+        self._tools = tools
         # Gives what a hand runs on at the call; with none, a ``hold`` gives no
         # hand.
         self._hand = hand
@@ -274,7 +277,7 @@ class HeldHeads:
                 sleep=self._sleep,
                 parent_environment=self._parent_environment,
                 stop_scripts=self._stop_scripts,
-                prompt_scripts=self._prompt_scripts)
+                prompt_scripts=self._prompt_scripts, tools=self._tools)
             head.listen(ContextCycle(folder, head=head, entries=self._entries))
             if self._closed_to_new:
                 head.refuse_new()
@@ -479,8 +482,6 @@ class HeldHeads:
             return HeadsAnswer(HeadsRefusal.STOPPING, None)
         try:
             identity_of_folder(request.folder)
-            if request.writer is not None:
-                identity_of_folder(request.writer)
         except FolderFormFault:
             return HeadsAnswer(HeadsRefusal.INVALID_FOLDER, None)
         entry = self._listed_at(request.folder)

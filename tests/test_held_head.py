@@ -4,7 +4,8 @@ a change's bound, the entry's writes, the owed start, what a load says, a
 compaction, the start after a compaction Sakshi did not send, a failed close,
 a prompt of blocks and its sender's cancel, a letter with its place behind an
 overdue change, the cancel that stops its turn and a cancelled wait for its
-handing over, which is left as it is, the record of what
+handing over, which is left as it is, what each opening is handed of Sakshi's
+tools and when it is taken back, the record of what
 the session said with the readers of it, and the load a reader or a turn of a
 head with no agent takes."""
 
@@ -41,6 +42,7 @@ from sakshi.held_head import (
 )
 from sakshi.held_list import HeldEntry
 from sakshi.session_record import RecordEntry, SessionRecord
+from sakshi.tool_parts import GivenTools
 from tests.held_fakes import (
     BOTH,
     COMPACT,
@@ -3038,4 +3040,169 @@ def test_the_agent_s_environment_is_the_parent_s_made_the_head_s():
         "SAKSHI_HEAD": FOLDER,
         "SAKSHI_STATE_DIR": "/state/sakshi",
         "DISABLE_AUTO_COMPACT": "1",
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
     }
+
+
+@pytest.mark.parametrize(("held", "value"), [
+    ({}, "127.0.0.1"),
+    ({"NO_PROXY": "example.org, .internal,"},
+     "example.org,.internal,127.0.0.1"),
+    ({"no_proxy": "example.org"}, "example.org,127.0.0.1"),
+    ({"NO_PROXY": "a.example,common.example",
+      "no_proxy": "common.example,b.example"},
+     "a.example,common.example,b.example,127.0.0.1"),
+    ({"NO_PROXY": "127.0.0.1,example.org"}, "127.0.0.1,example.org"),
+    ({"NO_PROXY": "example.org", "no_proxy": "b.example,*"}, "*"),
+])
+def test_both_names_keep_the_same_hosts_off_the_proxy(held, value):
+    environment = agent_environment({**PARENT, **held}, FOLDER,
+                                    ClaudeRuntime())
+
+    assert (environment["NO_PROXY"], environment["no_proxy"]) == (value, value)
+
+
+# What an opening is handed of Sakshi's tools
+
+
+class RecordingGiver:
+    """Gives each opening a key of its own and keeps what was given and what
+    was taken back."""
+
+    def __init__(self) -> None:
+        self.given: list[tuple[str, GivenTools]] = []
+        self.taken: list[GivenTools] = []
+
+    def give(self, folder: str) -> GivenTools:
+        tools = GivenTools("sakshi", "http://127.0.0.1:5000/mcp",
+                           f"key-{len(self.given) + 1}")
+        self.given.append((folder, tools))
+        return tools
+
+    def take_back(self, given: GivenTools) -> None:
+        self.taken.append(given)
+
+
+@pytest.mark.parametrize(("runtime", "gets"), [("claude", True),
+                                               ("other", False)])
+def test_an_opening_is_handed_the_tools_where_its_runtime_gets_them(
+        tmp_path, runtime, gets):
+    async def main():
+        giver = RecordingGiver()
+        stand = Stand(tmp_path, replace(ENTRY, runtime=runtime), tools=giver)
+        head = stand.head()
+        await stand.loaded(head)
+
+        [opening] = stand.opener.openings
+        if gets:
+            [(folder, tools)] = giver.given
+            assert folder == FOLDER
+            assert opening.tools == tools
+        else:
+            assert giver.given == []
+            assert opening.tools is None
+        await soon(head.release())
+        assert giver.taken == [tools for _folder, tools in giver.given]
+
+    asyncio.run(main())
+
+
+def test_a_second_opening_gets_a_new_value_after_the_first_was_taken_back(
+        tmp_path):
+    async def main():
+        giver = RecordingGiver()
+        stand = Stand(tmp_path, ENTRY, tools=giver)
+        head = stand.head()
+        await stand.loaded(head)
+        assert giver.taken == []
+        await soon(head.release())
+        await stand.loaded(head)
+
+        first, second = [opening.tools for opening in stand.opener.openings]
+        assert first != second
+        assert giver.taken == [first]
+        await soon(head.stop())
+        assert giver.taken == [first, second]
+
+    asyncio.run(main())
+
+
+def test_an_opening_that_failed_is_taken_back(tmp_path):
+    async def main():
+        giver = RecordingGiver()
+        stand = Stand(tmp_path, ENTRY, tools=giver)
+        head = stand.head()
+        stand.opener.failures = [HoldReason.LOAD_REFUSED]
+        load = asyncio.create_task(head.load())
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(load)
+
+        [opening] = stand.opener.openings
+        assert giver.taken == [opening.tools]
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+@BOTH
+def test_an_opening_that_was_cut_is_taken_back(tmp_path, by):
+    async def main():
+        giver = RecordingGiver()
+        stand = Stand(tmp_path, ENTRY, tools=giver)
+        head = stand.head()
+        stand.opener.gate = asyncio.Event()
+        load = asyncio.create_task(head.load(NOTHING, future()))
+        await stand.clock.advance(LOAD_WAIT)
+        assert giver.taken == []
+        await soon(end_of(head, by))
+        await soon(load)
+
+        [opening] = stand.opener.openings
+        assert giver.taken == [opening.tools]
+
+    asyncio.run(main())
+
+
+def test_an_opening_that_left_its_agent_is_taken_back_by_the_retry(tmp_path):
+    async def main():
+        giver = RecordingGiver()
+        stand = Stand(tmp_path, ENTRY, tools=giver)
+        head = stand.head()
+        stand.opener.failures = [HoldReason.AGENT_NOT_ENDED]
+        stand.opener.left_close_failures = 1
+        load = asyncio.create_task(head.load())
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(load)
+
+        [opening] = stand.opener.openings
+        assert giver.taken == []
+        await stand.clock.advance(RETRY)
+        assert giver.taken == []
+        await stand.clock.advance(RETRY)
+        assert giver.taken == [opening.tools]
+        await stand.clock.advance(LOAD_WAIT)
+        await soon(head.stop())
+
+    asyncio.run(main())
+
+
+def test_a_close_that_failed_is_taken_back_by_the_retry(tmp_path):
+    async def main():
+        giver = RecordingGiver()
+        stand = Stand(tmp_path, ENTRY, tools=giver)
+        head = stand.head()
+        session = await stand.loaded(head)
+        session.close_failures = 2
+        release = asyncio.create_task(head.release())
+        await stand.clock.advance(0)
+        assert giver.taken == []
+        await stand.clock.advance(RETRY)
+        assert giver.taken == []
+        await stand.clock.advance(RETRY)
+        await soon(release)
+
+        [opening] = stand.opener.openings
+        assert giver.taken == [opening.tools]
+
+    asyncio.run(main())

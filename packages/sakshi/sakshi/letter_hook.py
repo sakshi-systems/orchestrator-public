@@ -22,8 +22,8 @@ _REF = re.compile(r" \[[^\[\]]+\]\Z")
 _ADDRESS_OF_A_PROCESS = "uds:"
 
 _ENDED_ADDRESS = (
-    "This address has ended. If a head wrote from it, find its name with: "
-    "sakshi team <repository>")
+    "This address has ended. If a head wrote from it, find it by the tool team "
+    "of the server sakshi, or with: sakshi team <repository>")
 
 
 def refusal_of(asked: str,

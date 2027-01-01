@@ -92,6 +92,7 @@ from sakshi.held_head import (
 from sakshi.held_heads import HeldHeads
 from sakshi.held_list import HeldEntry, HeldList
 from sakshi.sakshi_settings import HandSettings, SettingsUnusable
+from sakshi.tool_parts import HeadKeys, ToolsGiver
 from sakshi.team_record import (
     RECORD_NAME,
     TeamRecordFault,
@@ -152,7 +153,23 @@ def heads_of(stand: Stand, *,
         write_address=stand.write_address,
         clock=stand.clock, wall_clock=stand.wall, sleep=stand.clock.sleep,
         parent_environment=PARENT, stop_scripts=stop_scripts,
-        prompt_scripts=prompt_scripts, hand=hand)
+        prompt_scripts=prompt_scripts, hand=hand, tools=stand.tools)
+
+
+def test_the_giver_of_the_tools_reaches_the_heads(tmp_path: Path):
+    async def main():
+        keys = HeadKeys()
+        stand = Stand(tmp_path, ENTRY, tools=ToolsGiver(
+            keys, "sakshi", "http://127.0.0.1:5000/mcp"))
+        heads = heads_of(stand)
+        try:
+            await first_loaded(stand, heads)
+            [opening] = stand.opener.openings
+            assert keys.folder_of(opening.tools.key) == FOLDER
+        finally:
+            await soon(heads.stop())
+
+    asyncio.run(main())
 
 
 def test_loaded_heads_receive_the_stop_scripts(tmp_path: Path):
@@ -2889,15 +2906,13 @@ def test_a_letter_to_a_head_at_work_is_accepted_at_once(tmp_path: Path):
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("writer, name, command", [
-    (SECOND_FOLDER, "repo-02", f"sakshi tell {SECOND_FOLDER} -"),
-    (f"{SECOND_FOLDER}/editor", "repo-02-hand",
-     f"sakshi tell {SECOND_FOLDER}/editor -"),
-    ("/work/a space/.ai-factory/architects/someone/02", "a space-02",
-     "sakshi tell '/work/a space/.ai-factory/architects/someone/02' -"),
+@pytest.mark.parametrize("writer, name", [
+    (SECOND_FOLDER, "repo-02"),
+    (f"{SECOND_FOLDER}/editor", "repo-02-hand"),
+    ("/work/a space/.ai-factory/architects/someone/02", "a space-02"),
 ], ids=["a-head", "a-hand", "a-path-with-a-space"])
-def test_a_letter_names_its_writer_and_the_command_that_answers(
-        tmp_path: Path, writer: str, name: str, command: str):
+def test_a_letter_names_its_writer_and_the_tool_that_answers(
+        tmp_path: Path, writer: str, name: str):
     async def main():
         stand = Stand(tmp_path, ENTRY)
         heads = heads_of(stand)
@@ -2915,9 +2930,7 @@ def test_a_letter_names_its_writer_and_the_command_that_answers(
             "Second line.\n"
             "\n"
             "\n"
-            f"Answer: {command} <<'LETTER'\n"
-            "<text>\n"
-            "LETTER"]
+            f"Answer: the tool tell of the server sakshi, head {writer}"]
         await soon(heads.stop())
 
     asyncio.run(main())
@@ -2982,12 +2995,9 @@ def test_the_first_refusal_of_a_letter_answers(tmp_path: Path):
         stand = Stand(tmp_path, ENTRY)
         heads = heads_of(stand)
 
-        for folder, writer in (("relative", SECOND_FOLDER),
-                               (FOLDER, "relative"),
-                               (UNLISTED_FOLDER, "relative")):
-            assert await soon(heads.tell(TellRequest(
-                folder, writer, "hello"))) == refused(
-                    HeadsRefusal.INVALID_FOLDER)
+        assert await soon(heads.tell(TellRequest(
+            "relative", SECOND_FOLDER, "hello"))) == refused(
+                HeadsRefusal.INVALID_FOLDER)
         assert await soon(heads.tell(TellRequest(
             UNLISTED_FOLDER, SECOND_FOLDER, "hello"))) == refused(
                 HeadsRefusal.HEAD_NOT_LISTED)

@@ -38,6 +38,7 @@ from .agent_session import (
     TurnLost,
 )
 from .held_runtime import HeldRuntimeProtocol, StreamReaderProtocol
+from .tool_parts import GivenTools
 from .waiting import wait_out
 
 
@@ -203,6 +204,17 @@ class _Telling:
                 _not_told(error)
 
 
+def _given(tools: GivenTools | None) -> sakshi_acp.Given:
+    """What a session is given beside its folder: the server of Sakshi's tools,
+    where the opening was handed it, and nothing else."""
+    if tools is None:
+        return sakshi_acp.Given(mcp_servers=())
+    return sakshi_acp.Given(mcp_servers=({
+        "type": "http", "name": tools.name, "url": tools.url,
+        "headers": [{"name": "Authorization",
+                     "value": f"Bearer {tools.key}"}]},))
+
+
 class AcpOpener:
     """Opens a session of the runtime it is given in an agent process of its
     own.  Satisfies ``AgentOpenerProtocol``."""
@@ -216,6 +228,7 @@ class AcpOpener:
             runtime: HeldRuntimeProtocol,
             tell: Callable[[SessionEvent], None] | None = None,
             updates: SessionUpdatesProtocol | None = None,
+            tools: GivenTools | None = None,
     ) -> _AcpSession:
         loop = asyncio.get_running_loop()
         telling = (None if tell is None and updates is None
@@ -224,7 +237,7 @@ class AcpOpener:
         agent = await self._start(runtime, dict(environment), deadline)
         session = await self._session(
             agent, deadline, cwd=cwd, model=model, effort=effort,
-            session_id=session_id, telling=telling)
+            session_id=session_id, telling=telling, tools=tools)
         # Nothing is awaited between the request's answer and this return, so
         # no cancellation can drop a living agent.  The updates that came
         # before this point were handed on and not read for the events, so the
@@ -286,10 +299,12 @@ class AcpOpener:
     async def _session(self, agent: sakshi_acp.Agent, deadline: float, *,
                        cwd: Path, model: str, effort: str,
                        session_id: str | None,
-                       telling: _Telling | None) -> sakshi_acp.Session:
+                       telling: _Telling | None,
+                       tools: GivenTools | None) -> sakshi_acp.Session:
         """Open the session in the started agent.  Whatever ends this other
         than the session itself ends the agent first."""
         on_update = None if telling is None else telling.hear
+        given = _given(tools)
 
         def ask() -> sakshi_acp.Session:
             session = call()
@@ -306,11 +321,12 @@ class AcpOpener:
             if session_id is None:
                 call = functools.partial(
                     agent.new_session, str(cwd), model=model, effort=effort,
-                    on_update=on_update)
+                    on_update=on_update, given=given)
             else:
                 call = functools.partial(
                     agent.load_session, session_id, str(cwd),
-                    model=model, effort=effort, on_update=on_update)
+                    model=model, effort=effort, on_update=on_update,
+                    given=given)
             request = _in_thread(ask)
             await asyncio.wait({request}, timeout=self._left(deadline))
             if not request.done():

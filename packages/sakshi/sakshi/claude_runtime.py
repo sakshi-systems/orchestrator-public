@@ -20,6 +20,7 @@ class ClaudeRuntime:
     start_scripts: StartScriptsProtocol | None = None
     letters: LetterQueueProtocol | None = None
     loaded_at_start = False
+    gets_tools = True
 
     def role_start(self, skill: str, line: str) -> str:
         # The session-start hook tells the head its line.

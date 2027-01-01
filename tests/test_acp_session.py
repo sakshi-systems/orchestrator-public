@@ -1,4 +1,5 @@
-"""The agent session over sakshi-acp: what the library is given, the reason each
+"""The agent session over sakshi-acp: what the library is given, the server of
+Sakshi's tools among it, the reason each
 failure is told by, the agent closed after a failed or cut opening, a thread
 for each blocking call, a turn's outcomes, its cancel, the cancel of a running
 turn before a close, the retry of a close, what the session says, told on the
@@ -33,6 +34,7 @@ from sakshi.agent_session import (
 )
 from sakshi.claude_runtime import ClaudeRuntime
 from sakshi.hermes_runtime import HermesRuntime
+from sakshi.tool_parts import GivenTools
 
 #: The bound of every wait, so a fault fails a test and never hangs it.
 WAIT = 5.0
@@ -229,18 +231,19 @@ def library(monkeypatch: pytest.MonkeyPatch) -> FakeLibrary:
         Fault=sakshi_acp.Fault,
         AgentNotEnded=sakshi_acp.AgentNotEnded,
         CancelNotSent=sakshi_acp.CancelNotSent,
+        Given=sakshi_acp.Given,
     ))
     return fake
 
 
 def _open(library: FakeLibrary, session_id: str | None = None,
-          *, tell=None, updates=None, runtime=ClaudeRuntime(),
+          *, tell=None, updates=None, runtime=ClaudeRuntime(), tools=None,
           **bounds: float):
     opener = AcpOpener(PAGE_BOUNDS._replace(**bounds))
     return opener.open(
         cwd=CWD, model="opus", effort="high", session_id=session_id,
         environment=ENVIRONMENT, runtime=runtime, tell=tell,
-        updates=updates)
+        updates=updates, tools=tools)
 
 
 async def _bounded(awaitable):
@@ -273,7 +276,8 @@ def test_a_new_session_is_opened_with_what_the_caller_gave(library) -> None:
                            "timeout": PAGE_BOUNDS.start})]
         assert [(c.name, c.args, c.kwargs) for c in library.agent.calls] == [
             ("new_session", (str(CWD),),
-             {"model": "opus", "effort": "high", "on_update": None})]
+             {"model": "opus", "effort": "high", "on_update": None,
+              "given": sakshi_acp.Given(mcp_servers=())})]
         assert session.session_id == "s-new"
 
     asyncio.run(scenario())
@@ -285,8 +289,29 @@ def test_a_session_with_an_id_is_loaded(library) -> None:
 
         assert [(c.name, c.args, c.kwargs) for c in library.agent.calls] == [
             ("load_session", ("s-old", str(CWD)),
-             {"model": "opus", "effort": "high", "on_update": None})]
+             {"model": "opus", "effort": "high", "on_update": None,
+              "given": sakshi_acp.Given(mcp_servers=())})]
         assert session.session_id == "s-old"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("session_id", "request_name"),
+    [(None, "new_session"), ("s-old", "load_session")], ids=["new", "loaded"])
+def test_a_session_is_given_the_server_of_the_tools(
+        library, session_id, request_name) -> None:
+    tools = GivenTools("sakshi", "http://127.0.0.1:5000/mcp", "the-key")
+
+    async def scenario() -> None:
+        await _bounded(_open(library, session_id, tools=tools))
+
+        [call] = library.agent.called(request_name)
+        assert call.kwargs["given"] == sakshi_acp.Given(mcp_servers=({
+            "type": "http", "name": "sakshi",
+            "url": "http://127.0.0.1:5000/mcp",
+            "headers": [{"name": "Authorization",
+                         "value": "Bearer the-key"}]},))
 
     asyncio.run(scenario())
 

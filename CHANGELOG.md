@@ -31,7 +31,7 @@ A run reaches a head through Sakshi alone. Where your settings say `"runtime": "
 - **A head need not be awake.** Sakshi loads it for the letter.
 - **A letter waits until the turn Sakshi gave the head has ended.** It does not reach a head in the middle of its work, as it could before on Claude. So a head that starts a run which will call it starts it with `orchestrator-launch` and ends its turn. If it waits in that turn for the run, each waits for the other.
 - **The run waits for that with no limit of time,** where a send had 30 seconds. The first Ctrl+C leaves the letter on its way, as it leaves a role at work. The second ends the run and takes nothing back: the head still gets the letter, and a run started again sends it once more.
-- **The small Claude call that carried a letter is gone,** and with it the letters it lost or reworded.
+- **The small Claude call that carried a letter is gone,** and with it the letters it lost or reworded. It also told the run how much of your Claude limits was spent. So if you log in to Claude by a long-lived token, a run that calls heads alone no longer learns what they spend there, and no threshold stops it for that.
 - **What `address.json` says no longer matters to a run,** its `permission-mode` included. A new head that nobody has typed to yet is no longer refused for having none.
 - **A head on Hermes can play a role.** It was refused before. It counts toward no usage threshold.
 

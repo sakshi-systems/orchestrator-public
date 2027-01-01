@@ -8,6 +8,8 @@ dependencies = [
     "sakshi-systems-foundation",
     "httpx==0.28.1",
     "pyjwt[crypto]==2.13.0",
+    "mcp==2.4.1",
+    "uvicorn==0.58.0",
 ]
 
 [build-system]

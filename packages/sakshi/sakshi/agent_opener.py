@@ -1,7 +1,8 @@
 """What opens a session in an agent of its own, as a port over the agent
 session's and the held runtime's.
 
-Of the package it names those two for annotations alone.
+Of the package it names those two, and what an opening is handed of Sakshi's
+tools, for annotations alone.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
         SessionUpdatesProtocol,
     )
     from .held_runtime import HeldRuntimeProtocol
+    from .tool_parts import GivenTools
 
 
 class AgentOpenerProtocol(Protocol):
@@ -28,6 +30,7 @@ class AgentOpenerProtocol(Protocol):
             runtime: HeldRuntimeProtocol,
             tell: Callable[[SessionEvent], None] | None = None,
             updates: SessionUpdatesProtocol | None = None,
+            tools: GivenTools | None = None,
     ) -> AgentSessionProtocol:
         """Start an agent under the environment and open its session in cwd,
         raising AgentFailure when it cannot.  A ``session_id`` of ``None``
@@ -48,5 +51,8 @@ class AgentOpenerProtocol(Protocol):
         replayed history's included, and is told where the history ends before
         the opening returns.  An opening that fails may have given it some of
         the history, and told it the end as well where it was cut as the
-        answer came, so a told end does not say that the opening succeeded."""
+        answer came, so a told end does not say that the opening succeeded.
+
+        ``tools`` is the server of Sakshi's tools that the session is given,
+        with the key of this opening; with ``None`` it is given none."""
         ...

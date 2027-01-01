@@ -3,7 +3,8 @@ client library starts and its command, what the agent's environment gets and
 loses, the reader of its stream, the command that names its session, where
 there is one, the text of the role's start, what its address carries, the
 optional start scripts, the queue where letters wait for its sessions, where
-it has one, and whether its heads are loaded at Sakshi's start.
+it has one, whether its heads are loaded at Sakshi's start, and whether its
+sessions are given Sakshi's tools.
 
 Standard library only at run time; for annotations alone it names the events a
 session of the package tells and the package's own form of an address.
@@ -85,6 +86,8 @@ class HeldRuntimeProtocol(Protocol):
     #: Whether its listed heads are loaded at Sakshi's start, and not at the
     #: first need of them.
     loaded_at_start: bool
+    #: Whether a session of its is given Sakshi's tools when it is opened.
+    gets_tools: bool
 
     def role_start(self, skill: str, line: str) -> str:
         """The text that starts the role, made from the skill of the start and

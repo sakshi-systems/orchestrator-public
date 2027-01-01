@@ -14,6 +14,11 @@ a running act nor lets the next one in beside it.  ``release`` and ``stop``
 end the agent's use and do not queue.  A close that failed is tried again
 outside the gate until it succeeds, and nothing is opened before that.
 
+Before each opening of a runtime whose sessions are given Sakshi's tools, the
+head asks for what that opening is handed, passes it on and reads nothing in
+it.  It takes it back once no agent of the opening is left.  One value is kept,
+since nothing is opened while a close that failed stands.
+
 At each opening the head writes its session's address, before anything is said
 to that session.  A write that fails is one line on standard error and ends
 nothing.
@@ -94,6 +99,7 @@ from .held_runtime import HeldRuntimeProtocol
 from .sakshi_settings import PARENT_SESSION_NAMES
 from .session_record import RecordReader, SessionRecord
 from .team_record import head_sentence
+from .tool_parts import TOOLS_HOST, GivenTools
 
 #: The command that compacts a session's context, sent bare.
 _COMPACT = "/compact"
@@ -174,6 +180,16 @@ class PromptScriptsProtocol(Protocol):
         """Run the scripts for the original text of the prompt."""
 
 
+class ToolsGiverProtocol(Protocol):
+    """Gives each opening of a held head what reaches Sakshi's tools."""
+
+    def give(self, folder: str) -> GivenTools:
+        """What one opening of the head of this folder is handed."""
+
+    def take_back(self, given: GivenTools) -> None:
+        """Take back what was given, once no agent of its opening is left."""
+
+
 class ClosedBy(StrEnum):
     """Which of the two closed a head's gate."""
 
@@ -206,12 +222,15 @@ def agent_environment(parent: Mapping[str, str], address: str,
     """The environment a head's agent starts under: the parent's less the
     parent session's messaging and identity and less any name the client
     library refuses to pass, with the head's address set over whatever the
-    parent held.  What the runtime adds and drops is laid over the rest."""
+    parent held.  ``NO_PROXY`` and ``no_proxy`` hold one value, what either
+    held with the tools' address added, so that a runtime behind a proxy finds
+    the heads' tools.  What the runtime adds and drops is laid over the rest."""
     environment = {
         name: value for name, value in parent.items()
         if name not in PARENT_SESSION_NAMES and _passable(name)
     }
     environment["SAKSHI_HEAD"] = address
+    environment["NO_PROXY"] = environment["no_proxy"] = _unproxied(parent)
     return runtime.environment(environment)
 
 
@@ -219,6 +238,19 @@ def _passable(name: str) -> bool:
     """Whether the client library takes a name of the agent's environment."""
     return (bool(name) and not name.startswith("-") and "=" not in name
             and not any(character.isspace() for character in name))
+
+
+def _unproxied(parent: Mapping[str, str]) -> str:
+    """The hosts an agent reaches past any proxy: those of the parent's
+    ``NO_PROXY``, then of its ``no_proxy``, then the tools' address, each once.
+
+    A ``*`` stands alone: it holds the address already, and some clients,
+    Python's own among them, take it only where nothing stands beside it."""
+    listed = ",".join((parent.get("NO_PROXY", ""), parent.get("no_proxy", ""),
+                       TOOLS_HOST))
+    entries = dict.fromkeys(
+        entry for entry in map(str.strip, listed.split(",")) if entry)
+    return "*" if "*" in entries else ",".join(entries)
 
 
 class _Under(NamedTuple):
@@ -361,7 +393,8 @@ class HeldHead:
                  sleep: Callable[[float], Awaitable[None]],
                  parent_environment: Mapping[str, str],
                  stop_scripts: StopScriptsProtocol | None = None,
-                 prompt_scripts: PromptScriptsProtocol | None = None) -> None:
+                 prompt_scripts: PromptScriptsProtocol | None = None,
+                 tools: ToolsGiverProtocol | None = None) -> None:
         self._folder = folder
         self._identity = identity_of_folder(folder)
         self._opener = opener
@@ -379,6 +412,9 @@ class HeldHead:
         self._parent_environment = parent_environment
         self._stop_scripts = stop_scripts
         self._prompt_scripts = prompt_scripts
+        self._tools = tools
+        # What the opening whose agent may still be alive was handed.
+        self._given: GivenTools | None = None
         self._prompt_jobs: set[asyncio.Task[None]] = set()
         self._listener: HeadListenerProtocol | None = None
         # The last close of an agent of this head, or its construction.
@@ -1036,6 +1072,7 @@ class HeldHead:
             self._keep_failure(failure)
             return failure
         else:
+            self._take_back_tools()
             self._session = None
             self._closed_at = self._clock()
             return None
@@ -1063,6 +1100,7 @@ class HeldHead:
                 self._failure = failure
             else:
                 break
+        self._take_back_tools()
         self._failure = None
         self._untold = False
         self._session = None
@@ -1074,6 +1112,13 @@ class HeldHead:
                 None, None,
                 after_end=self._after_close is _AfterClose.LOAD_AFTER_END,
                 own=True)
+
+    def _take_back_tools(self) -> None:
+        """Take back what the last opening was handed, if anything; no agent of
+        it may be left."""
+        if self._given is not None:
+            self._tools.take_back(self._given)
+            self._given = None
 
     def _cut_turn(self, *, by_gate: bool) -> None:
         """End the agent under the running turn, where one runs."""
@@ -1182,6 +1227,8 @@ class HeldHead:
         # Of this opening alone: one that fails leaves the record before it.
         record = SessionRecord()
         runtime = self._runtimes[under.runtime]
+        if self._tools is not None and runtime.gets_tools:
+            self._given = self._tools.give(self._folder)
         try:
             agent = await self._cuttable(self._opener.open(
                 cwd=self._identity.repository, model=under.model,
@@ -1189,12 +1236,14 @@ class HeldHead:
                 environment=agent_environment(
                     self._parent_environment, self._folder, runtime),
                 runtime=runtime,
-                tell=partial(self._hear, opening), updates=record))
+                tell=partial(self._hear, opening), updates=record,
+                tools=self._given))
         except BaseException as error:
             reason = error.reason if isinstance(error, AgentFailure) else None
             if reason is HoldReason.AGENT_NOT_ENDED:
                 self._keep_failure(error)
             else:
+                self._take_back_tools()
                 self._session = None
                 # A missing adapter never ran an agent to be waited for.
                 if reason is not HoldReason.ADAPTER_MISSING:
