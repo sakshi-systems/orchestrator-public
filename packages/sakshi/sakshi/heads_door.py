@@ -91,6 +91,7 @@ class HeadsRefusal(StrEnum):
     ADAPTER_MISSING = HoldReason.ADAPTER_MISSING.value
     LOAD_UNANSWERED = HoldReason.LOAD_UNANSWERED.value
     AGENT_NOT_ENDED = HoldReason.AGENT_NOT_ENDED.value
+    AGENT_ENDED = HoldReason.AGENT_ENDED.value
 
 
 class HeadsRefused(Exception):

@@ -2620,7 +2620,7 @@ def test_a_stand_joins_the_first_load_and_hears_why_it_failed(
     asyncio.run(main())
 
 
-def test_a_stand_that_joins_an_agent_given_up_loads_it_again(tmp_path: Path):
+def test_a_stand_that_joins_an_agent_given_up_is_refused(tmp_path: Path):
     async def main():
         stand = Stand(tmp_path, ENTRY)
         heads = heads_of(stand)
@@ -2638,13 +2638,40 @@ def test_a_stand_that_joins_an_agent_given_up_loads_it_again(tmp_path: Path):
         await settle()
         assert not command.done()
         second.close_gate.set()
+
+        assert await soon(command) == refused(HeadsRefusal.AGENT_ENDED)
+        await stand.clock.advance(PAGE_BOUNDS.idle_look + LOAD_WAIT)
+        assert len(stand.opener.openings) == 2
+
+        later = asyncio.create_task(heads.stand(NAMED))
         await stand.clock.advance(LOAD_WAIT)
 
-        assert await soon(command) == accepted()
+        assert await soon(later) == accepted()
         assert len(stand.opener.openings) == 3
         assert stand.opener.violations == []
         await soon(heads.stop())
         assert stand.report.reasons == [HoldReason.AGENT_ENDED]
+
+    asyncio.run(main())
+
+
+def test_a_stand_of_a_head_whose_agents_keep_ending_is_refused(
+        tmp_path: Path):
+    async def main():
+        stand = Stand(tmp_path, ENTRY)
+        stand.opener.prepare = lambda session: session.end()
+        heads = heads_of(stand)
+
+        command = asyncio.create_task(heads.stand(NAMED))
+        # One wait before each of the two openings.
+        await stand.clock.advance(2 * LOAD_WAIT)
+
+        assert await soon(command) == refused(HeadsRefusal.AGENT_ENDED)
+        assert len(stand.opener.openings) == 2
+        await stand.clock.advance(PAGE_BOUNDS.give_up + LOAD_WAIT)
+        assert len(stand.opener.openings) == 2
+        assert stand.opener.violations == []
+        await soon(heads.stop())
 
     asyncio.run(main())
 

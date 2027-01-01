@@ -22,6 +22,8 @@ STOPPING_THE_LETTER = {
         "the agent's adapter is missing or cannot be started",
     HeadsRefusal.LOAD_UNANSWERED: "the agent did not answer the load",
     HeadsRefusal.AGENT_NOT_ENDED: "its agent could not be ended",
+    HeadsRefusal.AGENT_ENDED:
+        "its agent ended again within a minute of its load",
 }
 
 

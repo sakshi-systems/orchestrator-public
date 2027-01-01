@@ -617,12 +617,11 @@ class HeldHead:
         where new acts are taken, and raises ``GateClosed`` where they are not.
         An agent found ended that no load names yet is a sight of its end.
 
-        What the awaited load failed with is raised, whoever began it, and no
-        second load is begun for it.  At ``agent-ended`` alone, a load given up
-        before it was tried, it looks again.  A load begun here is not reported
-        to the person, while a joined one is told as its own caller has it
-        told.  A cancelled caller ends its own wait alone and withdraws no
-        load.
+        What the awaited load failed with is raised, whoever began it and
+        whatever the reason, and no second load is begun for it.  A load begun
+        here is not reported to the person, while a joined one is told as its
+        own caller has it told.  A cancelled caller ends its own wait alone and
+        withdraws no load.
         """
         joined: _Act | None = None
         while True:
@@ -634,9 +633,7 @@ class HeldHead:
             if self._entries.get(self._folder) is None:
                 raise GateClosed(ClosedBy.RELEASE)
             failure = None if joined is None else joined.failure
-            if failure is not None and not (
-                    isinstance(failure, AgentFailure)
-                    and failure.reason is HoldReason.AGENT_ENDED):
+            if failure is not None:
                 raise failure
             # No await from here to the load's admission, or two callers would
             # begin two loads.
