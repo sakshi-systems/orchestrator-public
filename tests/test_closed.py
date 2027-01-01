@@ -66,10 +66,8 @@ def test_the_printed_object_holds_every_roadmap_in_the_order_of_their_names(tmp_
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert result.stdout == _printed({
-        "version": 4,
+        "version": 5,
         "roadmaps": [
-            _nothing_closed("ROADMAP"),
-            _nothing_closed("ROADMAP_TESTS"),
             {
                 "roadmap": "alice",
                 "lines": 8,
@@ -78,23 +76,33 @@ def test_the_printed_object_holds_every_roadmap_in_the_order_of_their_names(tmp_
                     {"phase": 6, "title": "Phase 6 — the last closed door"},
                 ],
             },
+            _nothing_closed("dana"),
             _nothing_closed("named"),
         ],
     })
 
 
+def test_a_left_over_roadmap_md_is_not_listed(tmp_path):
+    project = _project(tmp_path)
+    (project / ".ai-factory" / "ROADMAP.md").write_text(ALICE_ROADMAP, encoding="utf-8")
+
+    result = _closed(project)
+
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    assert result.stdout == _printed({"version": 5, "roadmaps": [_nothing_closed("dana"), _nothing_closed("named")]})
+
+
 def test_a_project_with_no_roadmap_gives_an_empty_list(tmp_path):
     project = _project(tmp_path)
     factory = project / ".ai-factory"
-    (factory / "ROADMAP.md").unlink()
-    (factory / "ROADMAP_TESTS.md").unlink()
+    (factory / "roadmaps" / "dana.md").unlink()
     (factory / "roadmaps" / "named.md").unlink()
     (factory / "roadmaps").rmdir()
 
     result = _closed(project)
 
     assert result.returncode == 0, result.stderr.decode("utf-8")
-    assert result.stdout == _printed({"version": 4, "roadmaps": []})
+    assert result.stdout == _printed({"version": 5, "roadmaps": []})
 
 
 def test_a_roadmap_that_is_not_utf_8_beside_readable_ones_prints_nothing(tmp_path):

@@ -1,11 +1,11 @@
-"""Ports and kinds: the agent-runtime port, which takes a role by name, the verify port with the verify-kind type, the scenario engine's run-record port, its role-sessions port and its round-keeper port."""
+"""Ports and kinds: the agent-runtime port, which takes a role by name, the scenario engine's run-record port, its role-sessions port and its round-keeper port."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, NamedTuple, Protocol
+from typing import NamedTuple, Protocol
 
 
 class RoleSetting(NamedTuple):
@@ -125,12 +125,6 @@ class PlannerProtocol(Protocol):
     def plan(self, task_title: str, task_description: str, plan_path: Path, plan_review_path: Path | None = None, roadmap_path: Path | None = None, line_number: int | None = None) -> None: ...
 
 
-class VerifierProtocol(Protocol):
-    """Given the plan and output path, write the verify artifact and report pass or fail by its completion signal."""
-
-    def verify(self, plan_path: Path, out_path: Path, prev_out_path: Path | None, implementer_answer_path: Path | None, iteration_states: tuple[IterationState, ...]) -> bool: ...
-
-
 # The outcome of a scenario step that ends with no token.
 DONE = "done"
 # The outcome of a step that looked for an open task and found none.
@@ -240,17 +234,3 @@ class RoundKeeperProtocol(Protocol):
         self, named: Mapping[str, str], *, word: str, place: Sequence[str], text: str, seconds: float,
         role: str,
     ) -> None: ...
-
-
-class VerifyKind(NamedTuple):
-    """Everything that depends on the verify choice (review vs. test run)."""
-    step: str
-    fail_tag: str
-    output_dirname: str
-    output_suffix: str  # artifact tail with an {n} placeholder, e.g. "-review-{n}.md"
-    pass_signal: str
-    running_header: str
-    pass_line: str  # template with a {path} placeholder
-    fail_line: str  # template with a {path} placeholder
-    max_iterations_message: str  # template with {n}, {path}, {content} placeholders
-    make_verifier: Callable[[VerifierProtocol, Path], VerifierProtocol]  # (reviewer, project_dir) -> verifier

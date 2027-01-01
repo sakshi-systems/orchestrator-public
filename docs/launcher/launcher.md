@@ -4,9 +4,9 @@
 
 ## What it starts
 
-The launcher starts three commands. Their command lines are in the [reference](reference.md#launch-command).
+The launcher starts two commands. Their command lines are in the [reference](reference.md#launch-command).
 
-- **`implement` and `test`, the script engine's commands,** name a Codex thread with `--thread`. When the run ends, the waiter sends that thread one token, `SUCCESS` or `FAIL`, through the [courier](../shared-services/courier.md).
+- **`implement`, the script engine's command,** names a Codex thread with `--thread`. When the run ends, the waiter sends that thread one token, `SUCCESS` or `FAIL`, through the [courier](../shared-services/courier.md).
 - **`run`, the scenario engine's command,** takes the scenario, its declared arguments and `--from-start`, and passes them to `orchestrator run` as given. It tells no one when it ends. The run's alerts reach the person only where the common settings name their kinds and credentials ([Alerts](../shared-services/settings.md#alerts)), and a send that fails is logged and changes nothing, so the alerts are no proof of the end: whoever wants the end asks for it ([How a run stands](#how-a-run-stands)).
 
 The launcher builds the child's command line once and hands it to the waiter whole. The waiter runs what it is handed. Before it creates an invocation directory or a waiter, it checks the project's surface as every command that takes a project is checked, with the same comparison ([A project at the install's surface](../command-line.md#a-project-at-the-installs-surface)), and refuses the launch where the check refuses, since a detached child that refuses at once tells a head nothing until it reads the evidence. The child checks again, as the command line does, and a refusal there ends it with a non-zero exit and no proof, a negative end.
@@ -56,7 +56,7 @@ The ordinary command alone writes its completion proof, correlated to the invoca
 - **For the script engine,** success means the queue was exhausted and the run ended normally, with no stop and no escaping exception.
 - **For the scenario engine,** success means the scenario ran to its end with no exception and no stop that cut it short, whether or not it walked any task.
 
-A run that ends on a handled failure, a halt, an escalation, a startup error or an interruption never proves success. A scenario run that an unanswered `ESCALATION` ends says so in its proof, by a token of its own, since whoever started it waits for a person then and not for a repair; to the script engine's commands an escalation is a negative end like the others. When startup or an abrupt end prevents the proof, it is missing.
+A run that ends on a handled failure, a halt, an escalation, a startup error or an interruption never proves success. A scenario run that an unanswered `ESCALATION` ends says so in its proof, by a token of its own, since whoever started it waits for a person then and not for a repair; to the script engine's command an escalation is a negative end like the others. When startup or an abrupt end prevents the proof, it is missing.
 
 The waiter reads the child's exit and the proof together. Success needs both a zero exit and a valid matching proof that says so. Anything else is a negative end: a non-zero exit, a signal, a missing or malformed proof, or a foreign identity. The waiter never reads console text to decide.
 

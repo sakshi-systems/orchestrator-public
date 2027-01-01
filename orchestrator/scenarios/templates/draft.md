@@ -2,7 +2,7 @@ The step `{step}` is yours to draft. It is about the target `{target}` of the ro
 
 `issue-<N>` is the ticket of that number, `phase-<N>` is the phase of that number with those below it down to their `---PR---`, and any other name is what you and the owner have talked over. The step is about the first phase of the target that has not landed, and where there is none, about what the target asks.
 
-The roadmap's file is `.ai-factory/ROADMAP.md` for `ROADMAP`, `.ai-factory/ROADMAP_TESTS.md` for `ROADMAP_TESTS`, and `.ai-factory/roadmaps/{roadmap}.md` for any other name.
+The roadmap's file is `.ai-factory/roadmaps/{roadmap}.md`.
 
 Draft it with your hand, where you have one. The ground is the owner's own words, where the project records them, or the ticket with its comments. The draft lies where it will stand. The step writes no code, and nothing is committed in this call. Your team reads the draft in the next call and not in this one.
 

@@ -18,7 +18,6 @@ from .ports import ESCALATION
 
 PLAN_REVIEW_PASS = "PLAN_REVIEW_PASS"
 REVIEW_PASS = "REVIEW_PASS"
-TEST_PASS = "TEST_PASS"
 
 
 def _write_artifact(path: Path, answer: str) -> None:

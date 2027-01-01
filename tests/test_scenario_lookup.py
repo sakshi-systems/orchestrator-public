@@ -173,34 +173,6 @@ def test_each_shipped_planning_and_build_template_holds_the_names_it_works_from(
     assert visited == set(required)
 
 
-def test_the_shipped_test_hands_the_implementer_the_test_run_as_its_verdict():
-    path = SCENARIOS_DIR / "test.yaml"
-    scenario = load_scenario(path, _SCENARIO_KINDS, lambda called: SCENARIOS_DIR / f"{called}.yaml")
-
-    visited = set()
-    # `test` holds no role step itself: each stands in a scenario it calls, and is
-    # checked with the names its callers hold at that place.
-    for loaded, outer in _call_places(_LoadedScenario("test", path, scenario)):
-        for step, names in _role_step_names(loaded.scenario):
-            template = step.options["template"]
-            text = check_template(
-                TEMPLATES_DIR / template,
-                (*ROLE_PLACEHOLDERS, *loaded.scenario.arguments, *names, *outer),
-            )
-            if loaded.name == "test-build":
-                # The cycle's verdict is the test run; a template that loses the
-                # name runs on and never shows the implementer what failed.
-                assert "{verdict}" in text, template
-            visited.add((loaded.name, template))
-
-    assert visited == {
-        ("planning", "planner.md"),
-        ("planning", "plan-review.md"),
-        ("test-build", "implementer.md"),
-        ("close-phase", "closure.md"),
-    }
-
-
 def test_each_shipped_retrospective_template_holds_the_names_it_works_from():
     required = {
         "retro-reading.md": ("{project}", "{closed}", "{team}", "`retrospective`"),

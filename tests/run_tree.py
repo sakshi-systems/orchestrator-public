@@ -1,9 +1,9 @@
 """A project tree in today's layout — the oracle the commands over a run's
-data are tested against: a roadmap with phases, a named roadmap and a flat
-one, and for tasks in each state the plan, the sidecar, plan reviews, the
-implementer's answers, reviews and test runs, an escalation among them — and
-a task's disposition record, the closure's deposit already kept, beside the
-markers an older review carries.
+data are tested against: two named roadmaps, `dana` with its phases and
+`named`, and for tasks in each state the plan, the sidecar, plan reviews, the
+implementer's answers and reviews, an escalation among them — and a task's
+disposition record, the closure's deposit already kept, beside the markers an
+older review carries.
 
 `show` runs over this tree as the command a client runs, and what it prints
 is compared byte for byte, so a change of layout, naming or JSON shape shows
@@ -40,16 +40,6 @@ ROADMAP = """# Roadmap
 - [ ] **3.1 — Theta** — the open task a routed remark lands in — Spec: `.ai-factory/specs/trickster77777/0300-a-spec-a-routed-remark-lands-in.md`
 """
 
-TESTS_ROADMAP = """# Test roadmap
-
-## Tests
-
-- [ ] **Cover Alpha** — a flat task, underway
-- [ ] **Cover the parser** — a flat title that stands twice
-- [ ] **Cover the parser** — the same title again
-- [ ] **2.0 migration notes** — a flat title that begins like a number
-"""
-
 NAMED_ROADMAP = """# Named roadmap
 
 ## Phase 7 — the named phase
@@ -76,7 +66,7 @@ ALPHA_PLAN_REVIEW_2 = """An earlier attempt of this task stopped here once.
 ## Deferred observations
 
 - Affects: unknown — The greeting module holds no word of the licence its helper wraps. [dismissed]
-- Affects: Phase 2 — The doorway's width is a later phase's own concern. [promoted → .ai-factory/ROADMAP.md]
+- Affects: Phase 2 — The doorway's width is a later phase's own concern. [promoted → .ai-factory/roadmaps/dana.md]
 
 ## Escalation
 
@@ -131,7 +121,7 @@ something the reviewer can choose for the project.
 
 ## Deferred observations
 
-- Affects: Phase 2 — The doorway's width belongs to a later phase's plan. [routed → .ai-factory/ROADMAP.md § Phase 2]
+- Affects: Phase 2 — The doorway's width belongs to a later phase's plan. [routed → .ai-factory/roadmaps/dana.md § Phase 2]
 - Affects: .ai-factory/specs/trickster77777/0285-the-skills-reach-a-runs-data-only-through-the-orchestrators-commands.md — The commands' deposit needs its writer spelled. [routed → .ai-factory/specs/trickster77777/0290-orchestrator-dispose-and-the-closure-deposit.md]
 - Affects: unknown — An old note whose marker no live vocabulary names. [audit-corroborated]
 
@@ -160,40 +150,6 @@ PLAN_REVIEW_PASS
 GAMMA_IMPLEMENTER_1 = """Widened the frame constant and its test.
 
 DEVIATION: nothing — the plan held as written.
-"""
-
-COVER_PLAN = """# Plan: Cover Alpha
-
-Cover the greeting module with tests.
-
-## Test Command
-
-`python -m pytest tests/test_greeting.py`
-
-## Steps
-
-1. Write the cases.
-"""
-
-COVER_PLAN_REVIEW_1 = """The cases miss the empty input.
-
-"""
-
-COVER_PLAN_REVIEW_2 = """The cases cover the empty input now.
-
-PLAN_REVIEW_PASS
-"""
-
-COVER_IMPLEMENTER_1 = """Wrote the cases, the empty input included.
-
-DEVIATION: nothing — the plan held as written.
-"""
-
-COVER_TEST_1 = """$ python -m pytest tests/test_greeting.py
-exit code: 1
-elapsed: 0.2s
-
-1 failed, 2 passed
 """
 
 ETA_PLAN = """# Plan: 7.1 — Eta
@@ -231,7 +187,7 @@ The doorway's width belongs to whoever holds Phase 3.
 # review carries.
 ALPHA_DISPOSITIONS = {
     entry_id(
-        None,
+        "dana",
         "01-1-1-alpha",
         ".ai-factory/specs/trickster77777/0288-deferred-observations-are-read-as-entries-with-dispositions.md",
         "The reading joins an entry by its affects and its text only, where the skills joined them by gist.\n"
@@ -241,7 +197,7 @@ ALPHA_DISPOSITIONS = {
 
 BETA_DISPOSITIONS = {
     entry_id(
-        None,
+        "dana",
         "02-1-2-beta",
         "Phase 2",
         "The doorway's width belongs to a later phase's plan.",
@@ -254,15 +210,13 @@ def build(root: Path) -> Path:
     """Build the project tree under `root` and return the project directory."""
     project = root / "project"
     factory = project / ".ai-factory"
-    factory.mkdir(parents=True)
-    (factory / "ROADMAP.md").write_text(ROADMAP, encoding="utf-8")
-    (factory / "ROADMAP_TESTS.md").write_text(TESTS_ROADMAP, encoding="utf-8")
-    named = factory / "roadmaps"
-    named.mkdir()
-    (named / "named.md").write_text(NAMED_ROADMAP, encoding="utf-8")
+    roadmaps = factory / "roadmaps"
+    roadmaps.mkdir(parents=True)
+    (roadmaps / "dana.md").write_text(ROADMAP, encoding="utf-8")
+    (roadmaps / "named.md").write_text(NAMED_ROADMAP, encoding="utf-8")
 
-    for dirname in ("plans", "plan-reviews", "reviews", "test-runs"):
-        (factory / dirname).mkdir()
+    for dirname in ("plans", "plan-reviews", "reviews"):
+        (factory / dirname / "dana").mkdir(parents=True)
         (factory / dirname / "named").mkdir()
 
     # The open task's spec, the target a routed remark names, and the
@@ -270,16 +224,16 @@ def build(root: Path) -> Path:
     specs = factory / "specs" / "trickster77777"
     specs.mkdir(parents=True)
     (specs / "0300-a-spec-a-routed-remark-lands-in.md").write_text(THETA_SPEC, encoding="utf-8")
-    (factory / "dispositions").mkdir()
-    (factory / "dispositions" / "01-1-1-alpha.json").write_text(json.dumps(ALPHA_DISPOSITIONS, indent=2), encoding="utf-8")
-    (factory / "dispositions" / "02-1-2-beta.json").write_text(json.dumps(BETA_DISPOSITIONS, indent=2), encoding="utf-8")
+    (factory / "dispositions" / "dana").mkdir(parents=True)
+    (factory / "dispositions" / "dana" / "01-1-1-alpha.json").write_text(json.dumps(ALPHA_DISPOSITIONS, indent=2), encoding="utf-8")
+    (factory / "dispositions" / "dana" / "02-1-2-beta.json").write_text(json.dumps(BETA_DISPOSITIONS, indent=2), encoding="utf-8")
 
-    def sidecar(name: str, record: dict, segment: str | None = None) -> None:
-        directory = factory / "plans" if segment is None else factory / "plans" / segment
+    def sidecar(name: str, record: dict, segment: str = "dana") -> None:
+        directory = factory / "plans" / segment
         (directory / name).with_suffix(".json").write_text(json.dumps(record, indent=2), encoding="utf-8")
 
-    def write(dirname: str, name: str, text: str, segment: str | None = None) -> None:
-        directory = factory / dirname if segment is None else factory / dirname / segment
+    def write(dirname: str, name: str, text: str, segment: str = "dana") -> None:
+        directory = factory / dirname / segment
         (directory / name).write_text(text, encoding="utf-8")
 
     # The done task: a full run, every kind one round, the record closed —
@@ -300,7 +254,7 @@ def build(root: Path) -> Path:
         "step": "escalated",
         "escalation": (
             "reviewer: The licence of the wrapped helper is a decision outside "
-            f"the reviewer's authority. ({factory / 'reviews' / '02-1-2-beta-review-1.md'})"
+            f"the reviewer's authority. ({factory / 'reviews' / 'dana' / '02-1-2-beta-review-1.md'})"
         ),
     })
     write("plan-reviews", "02-1-2-beta-plan-review-1.md", BETA_PLAN_REVIEW_1)
@@ -313,16 +267,7 @@ def build(root: Path) -> Path:
     write("plan-reviews", "03-1-3-gamma-plan-review-1.md", GAMMA_PLAN_REVIEW_1)
     write("reviews", "03-1-3-gamma-implementer-1.md", GAMMA_IMPLEMENTER_1)
 
-    # The flat task of the test roadmap: two plan-review rounds, a test run
-    # that failed.
-    write("plans", "04-cover-alpha.md", COVER_PLAN)
-    sidecar("04-cover-alpha.md", {"step": "test_run_failed:1"})
-    write("plan-reviews", "04-cover-alpha-plan-review-1.md", COVER_PLAN_REVIEW_1)
-    write("plan-reviews", "04-cover-alpha-plan-review-2.md", COVER_PLAN_REVIEW_2)
-    write("reviews", "04-cover-alpha-implementer-1.md", COVER_IMPLEMENTER_1)
-    write("test-runs", "04-cover-alpha-test-1.txt", COVER_TEST_1)
-
-    # The named roadmap's task, its artifacts under the roadmap's segment.
+    # The task of the roadmap `named`, its artifacts under that roadmap's segment.
     write("plans", "01-7-1-eta.md", ETA_PLAN, segment="named")
     sidecar("01-7-1-eta.md", {"step": "implemented:1"}, segment="named")
     write("plan-reviews", "01-7-1-eta-plan-review-1.md", ETA_PLAN_REVIEW_1, segment="named")

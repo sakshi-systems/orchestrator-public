@@ -48,7 +48,7 @@ def test_each_live_marker_reads_as_its_disposition():
 def test_two_files_carrying_an_identical_entry_are_one_entry():
     first = _review("## Deferred observations\n\n- Affects: unknown — The same remark, word for word.\n")
     second = _review("## Deferred observations\n\n- Affects: unknown — The same remark, word for word. [dismissed]\n")
-    listed = collect_entries(None, "01-1-1-alpha", [("plan-review", 2, first), ("review", 1, second)])
+    listed = collect_entries("dana", "01-1-1-alpha", [("plan-review", 2, first), ("review", 1, second)])
     assert len(listed) == 1
     assert listed[0]["affects"] == "unknown"
     assert listed[0]["text"] == "The same remark, word for word."
@@ -89,7 +89,7 @@ def test_entry_id_is_the_digest_of_segment_stem_affects_and_text():
         "\0".join(("named", "01-7-1-eta", "unknown", "A remark.")).encode("utf-8")
     ).hexdigest()
     assert entry_id("named", "01-7-1-eta", "unknown", "A remark.") == expected
-    assert entry_id(None, "01-1-1-alpha", "unknown", "A remark.") != expected
+    assert entry_id("dana", "01-7-1-eta", "unknown", "A remark.") != expected
     assert entry_id("named", "02-1-2-beta", "unknown", "A remark.") != expected
     assert entry_id("named", "01-7-1-eta", "Phase 2", "A remark.") != expected
     assert entry_id("named", "01-7-1-eta", "unknown", "A remark, reworded.") != expected
@@ -100,7 +100,7 @@ def test_collect_entries_takes_the_latest_round_s_marker():
     fixed = _review("## Deferred observations\n\n- Affects: unknown — A remark twice. [fixed]\n")
     dismissed = _review("## Deferred observations\n\n- Affects: unknown — A remark twice. [dismissed]\n")
     listed = collect_entries(
-        None, "01-1-1-alpha", [("review", 1, fixed), ("review", 2, unmarked), ("review", 3, dismissed)],
+        "dana", "01-1-1-alpha", [("review", 1, fixed), ("review", 2, unmarked), ("review", 3, dismissed)],
     )
     assert len(listed) == 1
     assert listed[0]["disposition"] == {"kind": "dismissed"}

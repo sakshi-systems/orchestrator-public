@@ -126,7 +126,7 @@ Mention Sakshi in an issue on GitHub, and a pull request comes out of it: he sta
 ```json
 {
   "tickets": [
-    {"checkout": "/path/to/clone", "roadmap": "ROADMAP"}
+    {"checkout": "/path/to/clone", "roadmap": "alice"}
   ]
 }
 ```

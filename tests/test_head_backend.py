@@ -219,10 +219,11 @@ def _flow_project(tmp_path, monkeypatch):
     from tests.conftest import git_in
 
     project = tmp_path / "project"
-    (project / ".ai-factory" / "plans").mkdir(parents=True)
-    (project / ".ai-factory" / "plan-reviews").mkdir(parents=True)
-    (project / ".ai-factory" / "reviews").mkdir(parents=True)
-    (project / ".ai-factory" / "ROADMAP.md").write_text(
+    (project / ".ai-factory" / "plans" / "dana").mkdir(parents=True)
+    (project / ".ai-factory" / "plan-reviews" / "dana").mkdir(parents=True)
+    (project / ".ai-factory" / "reviews" / "dana").mkdir(parents=True)
+    (project / ".ai-factory" / "roadmaps").mkdir(parents=True)
+    (project / ".ai-factory" / "roadmaps" / "dana.md").write_text(
         "# Work\n\n- [ ] **Some task** — Some description\n", encoding="utf-8",
     )
     git_in(project, "init", "-q", "-b", "main", ".")
@@ -288,8 +289,8 @@ def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_
         "code_reviewer": {"runtime": "head", "head": {
             "repository": str(project), "owner": "max", "folder": "r-d"}},
     }
-    plan = project / ".ai-factory" / "plans" / "01-some-task.md"
-    plan.write_text("# Plan\n\n## Test Command\n`true`\n", encoding="utf-8")
+    plan = project / ".ai-factory" / "plans" / "dana" / "01-some-task.md"
+    plan.write_text("# Plan\n", encoding="utf-8")
     plan.with_suffix(".json").write_text(json.dumps({
         "runtime": {"planner": {"runtime": "claude"}, "plan_reviewer": {"runtime": "claude"},
                     "implementer": {"runtime": "claude"},
@@ -297,20 +298,20 @@ def test_the_task_end_sweep_removes_an_orphan_call_and_keeps_another_task_s(tmp_
                         "repository": str(project), "owner": "max", "folder": "r-d"}}},
         "step": "implemented:1",
     }), encoding="utf-8")
-    (project / ".ai-factory" / "plan-reviews" / "01-some-task-plan-review-1.md").write_text(
+    (project / ".ai-factory" / "plan-reviews" / "dana" / "01-some-task-plan-review-1.md").write_text(
         "PLAN_REVIEW_PASS", encoding="utf-8")
-    (project / ".ai-factory" / "reviews" / "01-some-task-implementer-1.md").write_text(
+    (project / ".ai-factory" / "reviews" / "dana" / "01-some-task-implementer-1.md").write_text(
         "Did the work.", encoding="utf-8")
     orphan = exchange.exchange_paths(
-        exchange_root(project), "reviews/code_reviewer-01-some-task-review-9", MESSAGE_ID)
+        exchange_root(project), "reviews/dana/code_reviewer-01-some-task-review-9", MESSAGE_ID)
     other = exchange.exchange_paths(
-        exchange_root(project), "reviews/code_reviewer-02-other-task-review-1", MESSAGE_ID)
+        exchange_root(project), "reviews/dana/code_reviewer-02-other-task-review-1", MESSAGE_ID)
     for paths in (orphan, other):
         paths.message.parent.mkdir(parents=True, exist_ok=True)
         paths.message.write_text("an earlier message", encoding="utf-8")
         paths.sent.write_text("", encoding="utf-8")
     paths = exchange.exchange_paths(
-        exchange_root(project), "reviews/code_reviewer-01-some-task-review-1", MESSAGE_ID)
+        exchange_root(project), "reviews/dana/code_reviewer-01-some-task-review-1", MESSAGE_ID)
     paths.message.parent.mkdir(parents=True, exist_ok=True)
     paths.message.write_text("the message of this review", encoding="utf-8")
     deposit(paths.answer, "REVIEW_PASS\n")  # the review this resume does take
@@ -352,10 +353,10 @@ def test_a_plan_review_failed_on_its_last_attempt_takes_the_call_with_it(tmp_pat
     with pytest.raises(PipelineStopError):
         _run_task(project, config, _routed(project, rejecting, config.roles))
 
-    assert (project / ".ai-factory" / "plan-reviews" / "01-some-task-plan-review-1.md").exists()
-    sidecar = project / ".ai-factory" / "plans" / "01-some-task.json"
+    assert (project / ".ai-factory" / "plan-reviews" / "dana" / "01-some-task-plan-review-1.md").exists()
+    sidecar = project / ".ai-factory" / "plans" / "dana" / "01-some-task.json"
     assert json.loads(sidecar.read_text(encoding="utf-8"))["step"] == "planned:1"
-    assert [p for p in (exchange_root(project) / "plan-reviews").iterdir() if p.is_file()] == []
+    assert [p for p in (exchange_root(project) / "plan-reviews" / "dana").iterdir() if p.is_file()] == []
 
     with pytest.raises(PipelineStopError):
         _run_task(project, config, _routed(project, rejecting, config.roles))

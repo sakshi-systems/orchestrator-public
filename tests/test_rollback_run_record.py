@@ -91,7 +91,7 @@ def _project(tmp_path: Path) -> Path:
     rounds and its iteration ref."""
     project = tmp_path / "project"
     factory = project / ".ai-factory"
-    _write(factory / "ROADMAP.md", ROADMAP)
+    _write(factory / "roadmaps" / "dana.md", ROADMAP)
     write_surface(project, install_surface())
 
     (project / "tracked.txt").write_text("base\n", encoding="utf-8")
@@ -101,20 +101,20 @@ def _project(tmp_path: Path) -> Path:
     git_in(project, "add", "tracked.txt")
     git_in(project, "commit", "-q", "-m", "the base")
     make_iteration_commit(
-        Repository(directory=project, folder=None), STEM, 1,
+        Repository(directory=project, folder=None), f"dana/{STEM}", 1,
         git_in(project, "rev-parse", "HEAD").strip(),
     )
 
-    _write(factory / "plans" / f"{STEM}.md", "plan 10\n")
+    _write(factory / "plans" / "dana" / f"{STEM}.md", "plan 10\n")
     for number in range(1, 4):
-        _write(factory / "plan-reviews" / f"{STEM}-plan-review-{number}.md", f"plan review {number}\n")
-    _write(factory / "reviews" / f"{STEM}-implementer-1.md", "the answer\n")
-    _write(factory / "reviews" / f"{STEM}-review-1.md", "the review\n")
-    _write(factory / "plans" / f"{STEM}.json", json.dumps({
+        _write(factory / "plan-reviews" / "dana" / f"{STEM}-plan-review-{number}.md", f"plan review {number}\n")
+    _write(factory / "reviews" / "dana" / f"{STEM}-implementer-1.md", "the answer\n")
+    _write(factory / "reviews" / "dana" / f"{STEM}-review-1.md", "the review\n")
+    _write(factory / "plans" / "dana" / f"{STEM}.json", json.dumps({
         "bases": ["0" * 40],
         "engine": "scenario",
         "elapsed": "17",
-        "escalation": f"code-reviewer: Which door? (reviews/{STEM}-review-1.md)",
+        "escalation": f"code-reviewer: Which door? (reviews/dana/{STEM}-review-1.md)",
         "rounds": {
             "plan": [PLANNER_1, PLANNER_2, PLANNER_10],
             "plan-review": [PLAN_REVIEWER_1, PLAN_REVIEWER_2, PLAN_REVIEWER_10],
@@ -126,7 +126,7 @@ def _project(tmp_path: Path) -> Path:
 
 
 def _lay_run(
-    project: Path, places: list[list[str]], *, arguments: tuple[str, ...] = ("ROADMAP",),
+    project: Path, places: list[list[str]], *, arguments: tuple[str, ...] = ("dana",),
     address: str = "1.1", task_place: list[str] = TASK_PLACE,
 ) -> RunRecord:
     """A run's record that has written a position at each of `places` in turn,
@@ -147,17 +147,17 @@ def _lay_run(
 
 
 def _task_of(project: Path, address: str = "1.1"):
-    return find_task(parse_roadmap(project / ".ai-factory" / "ROADMAP.md").tasks, address)
+    return find_task(parse_roadmap(project / ".ai-factory" / "roadmaps" / "dana.md").tasks, address)
 
 
 def _positions(project: Path) -> list[str]:
     task = _task_of(project)
-    group = run_data.locate_task(project, "ROADMAP.md", task)
-    return run_data.positions_of(project, "ROADMAP.md", "ROADMAP", task, group)
+    group = run_data.locate_task(project, "roadmaps/dana.md", task)
+    return run_data.positions_of(project, "roadmaps/dana.md", "dana", task, group)
 
 
 def _rollback(project: Path, position: str) -> None:
-    run_data.rollback(project, roadmap="ROADMAP", task="1.1", position=position)
+    run_data.rollback(project, roadmap="dana", task="1.1", position=position)
 
 
 def _texts(root: Path) -> dict[str, str]:
@@ -268,7 +268,7 @@ def test_a_record_that_names_another_roadmap_is_not_read(tmp_path):
 def test_none_is_listed_where_two_records_hold_the_task(tmp_path):
     project = _project(tmp_path)
     _lay_run(project, HISTORY)
-    _lay_run(project, HISTORY, arguments=("ROADMAP", "x"))
+    _lay_run(project, HISTORY, arguments=("dana", "x"))
 
     assert _positions(project) == []
 
@@ -282,14 +282,14 @@ def test_none_is_listed_where_two_records_hold_the_task(tmp_path):
 def test_two_records_are_refused_by_scenario_and_declared_values(tmp_path, position):
     project = _project(tmp_path)
     _lay_run(project, HISTORY)
-    _lay_run(project, HISTORY, arguments=("ROADMAP", "x"))
+    _lay_run(project, HISTORY, arguments=("dana", "x"))
     before = _state(project)
 
     with pytest.raises(RunDataRefusal) as refused:
         _rollback(project, position)
 
     assert str(refused.value) == (
-        "Task '1.1' is held by more than one run's record: 'implement' (ROADMAP); 'implement' (ROADMAP, x)"
+        "Task '1.1' is held by more than one run's record: 'implement' (dana); 'implement' (dana, x)"
     )
     assert _state(project) == before
 
@@ -353,18 +353,18 @@ def test_a_rollback_to_a_step_records_the_target_and_removes_what_stands_after_i
     assert _places_with_calls(record, ".answer") == standing
 
     factory = project / ".ai-factory"
-    task_record = json.loads((factory / "plans" / f"{STEM}.json").read_text(encoding="utf-8"))
+    task_record = json.loads((factory / "plans" / "dana" / f"{STEM}.json").read_text(encoding="utf-8"))
     assert task_record == {
         "bases": ["0" * 40],
         "engine": "scenario",
         "elapsed": "17",
         "rounds": {"plan": [PLANNER_1], "plan-review": [PLAN_REVIEWER_1]},
     }
-    assert (factory / "plans" / f"{STEM}.md").read_text(encoding="utf-8") == (
+    assert (factory / "plans" / "dana" / f"{STEM}.md").read_text(encoding="utf-8") == (
         f"the deposit of {'/'.join(PLANNER_1)}\n"
     )
-    assert {path.name for path in (factory / "plan-reviews").iterdir()} == {f"{STEM}-plan-review-1.md"}
-    assert list((factory / "reviews").iterdir()) == []
+    assert {path.name for path in (factory / "plan-reviews" / "dana").iterdir()} == {f"{STEM}-plan-review-1.md"}
+    assert list((factory / "reviews" / "dana").iterdir()) == []
 
 
 def test_a_rollback_to_start_takes_the_place_that_printed_the_task_and_removes_the_task_s_record_last(tmp_path, monkeypatch):
@@ -379,7 +379,7 @@ def test_a_rollback_to_start_takes_the_place_that_printed_the_task_and_removes_t
     assert json.loads(record.path.read_text(encoding="utf-8"))["target"] == TASK_PLACE
     assert _places_with_calls(record, ".answer") == {"/".join(CODE_REVIEWER)}
     files, _, refs = _state(project)
-    assert set(files) == {"ROADMAP.md", "orchestrator-surface"}
+    assert set(files) == {"roadmaps/dana.md", "orchestrator-surface"}
     assert refs == ()
 
 
@@ -457,7 +457,7 @@ def _command(home: Path, project: Path, command: str, *arguments: str) -> subpro
     return subprocess.run(
         [
             sys.executable, "-m", "orchestrator.main", command,
-            "--roadmap", "ROADMAP", "--project-dir", str(project), *arguments,
+            "--roadmap", "dana", "--project-dir", str(project), *arguments,
         ],
         cwd=REPO, env=environment, capture_output=True,
     )
@@ -474,7 +474,7 @@ def test_show_prints_the_positions_and_rollback_takes_one(tmp_path, home):
     rolled = _command(home, project, "rollback", "1.1", _name(PLANNER_1))
     assert rolled.returncode == 0, rolled.stderr.decode("utf-8")
     assert rolled.stdout == (
-        b'{\n  "version": 4,\n  "position": "1-task/1-planning/0-cycle/1/0-planner"\n}\n'
+        b'{\n  "version": 5,\n  "position": "1-task/1-planning/0-cycle/1/0-planner"\n}\n'
     )
     assert record.standing_target() == PLANNER_1
 
@@ -482,7 +482,7 @@ def test_show_prints_the_positions_and_rollback_takes_one(tmp_path, home):
 def test_rollback_refuses_two_records_on_one_line(tmp_path, home):
     project = _project(tmp_path)
     _lay_run(project, HISTORY)
-    _lay_run(project, HISTORY, arguments=("ROADMAP", "x"))
+    _lay_run(project, HISTORY, arguments=("dana", "x"))
 
     result = _command(home, project, "rollback", "1.1", "start")
 

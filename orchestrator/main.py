@@ -1,4 +1,4 @@
-"""Composition root and CLI: assemble the mode for a run and hand it to the flow."""
+"""Composition root and CLI: assemble a run and hand it to the flow."""
 
 from __future__ import annotations
 
@@ -19,11 +19,12 @@ from foundation.locator import HeadAddress, HeadIdentity, LocatorFault, read_add
 
 from .agents import SpecLayer
 from .alert_step import ALERT_KINDS, AlertStep
+from .artifact_layout import TASK_STEPS
 from .claude_cli import ClaudeAgentBackend
 from .codex_cli import CodexAgentBackend
 from .commands import COMMANDS, RUNS_ON, CommandStep
 from .common_settings import CommonSettings, load_common_settings, run_settings_file, scenario_settings_file
-from .config import OrchestratorConfig, load_config, role_runtimes
+from .config import _ALL_ROLES, OrchestratorConfig, load_config, role_runtimes
 from .courier import non_send_reason, send
 from .errors import EscalationError, HaltError, HeadNotReachedError, MeasureRefusal, PipelineStopError, RunDataRefusal, RunStoppedError, ScenarioRefusal, SurfaceRefusal, TreeHeldRefusal, TreeLockRefusal, UsageRefusal
 from .exchange import answer_command, exchange_root, remove_call
@@ -32,16 +33,14 @@ from .hermes_api import HermesAgentBackend
 from .invocation import ProofWord, write_proof
 from .role_backend import RoleRoutedBackend, backend_key
 from .layout import (
-    _artifact_subdir,
     _external_evidence_path,
     _resolve_run_roadmap_relpath,
     _roadmap_relpath,
-    _tests_sibling,
 )
 from .measure_code import measure_code
 from .measure_prose import measure_prose
 from .notify import Outcome, report
-from .pipeline import IMPLEMENT_MODE, TEST_MODE, _run_dynamic_loop, _run_summary, process_task
+from .pipeline import _run_dynamic_loop, _run_summary, process_task
 from .places import segment_value
 from .ports import DONE, ESCALATION, TASK, AgentBackendProtocol, RoleSessionsProtocol, StepKindProtocol
 from .program_step import PROGRAM_PLACEHOLDERS, ProgramStep
@@ -53,12 +52,12 @@ from .run_data import closed, dispose, refuse, rollback, show, sweep
 from .run_line import RunLine
 from .run_record import RunRecord
 from .scenario_file import Cycle, Scenario, Step, StepKind, StepOption, filled_names, load_scenario, placed_steps, refusal
-from .scenario_lookup import ResolvedScenario, ResolvedText, check_arguments, check_placeholders, check_template, resolve_scenario, resolve_template, resolve_text, text_name
+from .scenario_lookup import ResolvedScenario, ResolvedText, check_arguments, check_placeholders, check_template, resolve_scenario, resolve_template, resolve_text
 from .scenario_run import PositionMiss, RunCall, ScenarioEnd, call_of, resolve_position, run_scenario, top_of
 from .scenario_settings import ScenarioSettings, load_scenario_settings
 from .step_outcomes import declared_outcomes
 from .surface import adopt
-from .task_rounds import ROLE_KEPT_STEPS, RoundKeeper
+from .task_rounds import RoundKeeper
 from . import surface
 from .runtime import _handle_sigint, _with_caffeinate
 from .tree_locks import hold_trees, receive_locks
@@ -71,7 +70,7 @@ from . import state
 # two cannot differ: it names a task's two forms and a flat task's title, as
 # docs/shared-services/reference/run-data.md reads for `TASK`.
 _TASK_HELP = "The task's N.M or a split child's N.M.k, or a flat task's title as its line gives it"
-_ROADMAP_HELP = "the roadmap's name: ROADMAP, ROADMAP_TESTS or a named roadmap's slug"
+_ROADMAP_HELP = "the roadmap's name, the slug of roadmaps/<slug>.md"
 
 
 def _print_run_choices(config: OrchestratorConfig) -> None:
@@ -202,61 +201,30 @@ def _make_runtime(config: OrchestratorConfig, common: CommonSettings, project_di
         codex_agents=config.codex_agents,
         hermes_instances=common.hermes_instances,
         calls_root=exchange_root(project_dir),
-        settings_file=run_settings_file(project_dir, _settings_slug(project_dir)),
+        settings_file=run_settings_file(project_dir, _require_slug(project_dir)),
     )
 
 
-def _test_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
-    """Write tests for all pending tasks of the test roadmap, the sibling of the
-    script engine's `roadmap_path`."""
-    relpath = _tests_sibling(config.roadmap_path)
-    roadmap_path = project_dir / ".ai-factory" / relpath
+def _implement_loop(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
+    """Plan + implement all pending tasks."""
+    roadmap_path = project_dir / ".ai-factory" / config.roadmap_path
     if not roadmap_path.exists():
         print(f"ERROR: No roadmap found at {roadmap_path}")
         sys.exit(1)
-    mode = TEST_MODE._replace(roadmap_relpath=relpath, artifact_subdir=_artifact_subdir(relpath))
-    if not config.planning:
-        # Test mode plans and reviews plans whatever the setting: the run hands
-        # on the stage it runs.
-        config = dataclasses.replace(config, planning=True)
-    tree = find_run_tree(project_dir)
-    backend = _make_runtime(config, common, project_dir, mode.roles)
-    _print_run_choices(config)
-    _run_dynamic_loop(
-        project_dir, roadmap_path, config,
-        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, tree=tree, alerts=common),
-        mode=mode,
-        alerts=common,
-    )
-
-
-def _implement_loop(
-    project_dir: Path, config: OrchestratorConfig, common: CommonSettings, planner_prompt_name: str = "planner",
-) -> None:
-    """Plan + implement all pending tasks. No review."""
-    relpath = config.roadmap_path
-    roadmap_path = project_dir / ".ai-factory" / relpath
-    if not roadmap_path.exists():
-        print(f"ERROR: No roadmap found at {roadmap_path}")
-        sys.exit(1)
-    mode = IMPLEMENT_MODE._replace(
-        planner_prompt_name=planner_prompt_name, roadmap_relpath=relpath, artifact_subdir=_artifact_subdir(relpath),
-    )
+    process = process_task
+    roles = _ALL_ROLES
     if not config.planning:
         # The planning-off assembly leaves the planner and the plan reviewer
         # out of the run's roles and runs on a budget of 0.
-        mode = mode._replace(
-            make_planner=lambda project_dir, backend, prompt_name: SpecLayer(project_dir),
-            roles=(AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER),
-        )
+        roles = (AgentRole.IMPLEMENTER, AgentRole.CODE_REVIEWER)
+        process = partial(process_task, make_planner=lambda project_dir, backend: SpecLayer(project_dir), roles=roles)
         config = dataclasses.replace(config, plan_review_iterations=0)
     tree = find_run_tree(project_dir)
-    backend = _make_runtime(config, common, project_dir, mode.roles)
+    backend = _make_runtime(config, common, project_dir, roles)
     _print_run_choices(config)
     _run_dynamic_loop(
-        project_dir, roadmap_path, config,
-        lambda m, i, sid: process_task(project_dir, m, i, config, mode, phase_session_id=sid, backend=backend, tree=tree, alerts=common),
-        mode=mode,
+        project_dir, config,
+        lambda m, i, sid: process(project_dir, m, i, config, phase_session_id=sid, backend=backend, tree=tree, alerts=common),
         alerts=common,
     )
 
@@ -283,7 +251,7 @@ class _KindInputs(NamedTuple):
     project_dir: Path
     common: CommonSettings
     templates: Mapping[str, Path]  # template name as written to resolved file
-    texts: Mapping[str, ResolvedText]  # resolved name to its text
+    texts: Mapping[str, ResolvedText]  # text name to its text
     arguments: Mapping[str, str]  # the declared values in declared order
     player: AgentBackendProtocol | None  # `None` where no role step stands
     team: Sequence[HeadIdentity]
@@ -369,7 +337,7 @@ _SCENARIO_KIND_RECORDS: dict[str, _ScenarioKind] = {
             options={
                 "template": StepOption(values=None, required=True),
                 "texts": StepOption(values=None, required=False, is_list=True),
-                "keeps": StepOption(values=ROLE_KEPT_STEPS, required=False),
+                "keeps": StepOption(values=tuple(TASK_STEPS), required=False),
                 "outcomes": StepOption(values=None, required=False, is_outcomes=True),
             },
             outcomes=_role_outcomes,
@@ -492,17 +460,15 @@ def _read_texts(
     project_dir: Path,
     skills_folder: Path,
     scenario: Scenario,
-    arguments: Mapping[str, str],
     held: Mapping[str, ResolvedText] = MappingProxyType({}),
 ) -> dict[str, ResolvedText]:
-    """Resolve and read every text the `role` steps name, by resolved name, in the
+    """Resolve and read every text the `role` steps name, by name, in the
     order the file first names it; a file two entries name is read once, and a
     name `held` already holds is neither read again nor returned. A text that
     cannot be laid is refused with the place of its entry."""
     texts: dict[str, ResolvedText] = {}
     for where, step in _role_steps(scenario):
-        for i, entry in enumerate(step.options.get("texts", ())):
-            name = text_name(entry, arguments)
+        for i, name in enumerate(step.options.get("texts", ())):
             if name not in texts and name not in held:
                 texts[name] = resolve_text(project_dir, skills_folder, name, f"{where}.texts[{i}]")
     return texts
@@ -651,23 +617,22 @@ def _check_run(
     settings_file: Path,
 ) -> dict[str, ResolvedText]:
     """Make the checks that follow the settings and return the texts of the
-    role steps of every call, refusing as `ScenarioRefusal`.
+    role steps of every scenario, refusing as `ScenarioRefusal`.
 
     The roles a role step names and the bounds a cycle names come from the
-    scenario engine's settings, and the texts a role step names are
-    resolved by each call's values and read here, once for the run. All of it
-    comes before any runtime is built."""
+    scenario engine's settings, and the texts the role steps of every scenario
+    name are read here, once for the run. All of it comes before any runtime is
+    built."""
     for _, path, scenario in loaded.scenarios:
         _check_role_steps(path, _role_steps(scenario), settings.roles, settings_file)
         _check_bounds(path, scenario, settings.bounds, settings_file)
-    paths = {name: path for name, path, _ in loaded.scenarios}
     texts: dict[str, ResolvedText] = {}
-    for call, scenario in loaded.calls.items():
+    for _, path, scenario in loaded.scenarios:
         try:
-            texts.update(_read_texts(project_dir, common.skills_folder, scenario, dict(call.arguments), texts))
+            texts.update(_read_texts(project_dir, common.skills_folder, scenario, texts))
         except ScenarioRefusal as exc:
             # A step's place alone does not say which file it stands in.
-            raise refusal(paths[call.name], str(exc)) from exc
+            raise refusal(path, str(exc)) from exc
     return texts
 
 
@@ -907,32 +872,31 @@ def run_implement(project_dir: Path, config: OrchestratorConfig, common: CommonS
     )
 
 
-def run_test(project_dir: Path, config: OrchestratorConfig, common: CommonSettings) -> None:
-    """Test mode — plan + implement tests, gate on real test runner output."""
-    _run_lifecycle(
-        project_dir, common, lambda project_dir, common: _test_loop(project_dir, config, common), "TEST",
-        _run_summary,
-    )
+def _require_slug(project_dir: Path) -> str:
+    """The slug of whoever starts the run, from the git identity of the project.
 
-
-def _settings_slug(project_dir: Path) -> str | None:
-    """The slug that names the person's settings files, derived where the
-    project holds a run-settings or a scenario-settings directory.
-
-    Where `.ai-factory/run-settings/` or `.ai-factory/scenario-settings/` exists
-    the person's file is looked for under the slug the git identity gives; a
-    project that holds neither directory derives no slug and the run reads no
-    person's file. Where a directory exists and no slug can be derived the run
-    exits at its start with the shared no-slug text — a startup error, raised
-    before any settings are loaded, so there are none to report a halt through.
+    Where none can be derived the run exits with the shared no-slug text — a
+    startup error, raised before any settings are loaded, so there are none to
+    report a halt through.
     """
-    factory = project_dir / ".ai-factory"
-    if not (factory / "run-settings").is_dir() and not (factory / "scenario-settings").is_dir():
-        return None
     slug = user_slug(project_dir)
     if slug is None:
         raise SystemExit(USER_SLUG_MISSING)
     return slug
+
+
+def _settings_slug(project_dir: Path) -> str | None:
+    """The slug that names the person's settings files of `orchestrator run`.
+
+    Where neither `.ai-factory/run-settings/` nor
+    `.ai-factory/scenario-settings/` exists, no slug is derived and the shipped
+    settings are used. Where either exists the person's file is looked for under
+    the slug `_require_slug` gives, and a missing one ends the run as it does.
+    """
+    factory = project_dir / ".ai-factory"
+    if not (factory / "run-settings").is_dir() and not (factory / "scenario-settings").is_dir():
+        return None
+    return _require_slug(project_dir)
 
 
 def _refuse_usage(message: str) -> NoReturn:
@@ -949,7 +913,6 @@ def cli() -> None:
 
     for cmd, help_text in [
         ("implement", "Plan and implement tasks"),
-        ("test", "Write tests for tasks (uses test-planner prompt)"),
         ("run", "Run a declared scenario of steps"),
     ]:
         p = subparsers.add_parser(cmd, help=help_text)
@@ -1131,8 +1094,8 @@ def cli() -> None:
         sys.stdout.reconfigure(line_buffering=True)
         # The command holds what it is handed before it reads anything it would
         # act on. A `run` holds every tree it commits into too: by the locks it
-        # is handed, or by locks it takes itself. The script engine's commands
-        # take none.
+        # is handed, or by locks it takes itself. The script engine's command
+        # takes none.
         try:
             if args.command == "run" and not args.lock_fd:
                 held_locks = hold_trees(project_dir)
@@ -1155,7 +1118,7 @@ def cli() -> None:
             record = RunRecord(project_dir, args.scenario, loaded.arguments.values())
             if args.from_start:
                 record.remove()
-        slug = _settings_slug(project_dir)
+        slug = _settings_slug(project_dir) if args.command == "run" else _require_slug(project_dir)
         common = load_common_settings(project_dir, slug)
 
         if args.command == "run":
@@ -1193,10 +1156,7 @@ def cli() -> None:
         else:
             config = load_config(project_dir, slug, common.hermes_instances)
             run_line = _run_summary
-            if args.command == "test":
-                run = lambda: run_test(project_dir, config, common)
-            elif args.command == "implement":
-                run = lambda: run_implement(project_dir, config, common)
+            run = lambda: run_implement(project_dir, config, common)
         completed_normally = _run_outcome_chain(common, project_dir, run, run_line)
     finally:
         if completion_path is not None:

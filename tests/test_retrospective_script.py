@@ -66,6 +66,7 @@ def test_notice_counts_all_roadmaps_and_resolves_snapshot_ties(tmp_path, state) 
     checkout = tmp_path / "my checkout"
     memory = checkout / ".ai-factory"
     _roadmap(memory / "ROADMAP.md", 20)
+    _roadmap(memory / "roadmaps" / "carol.md", 20)
     _roadmap(memory / "roadmaps" / "alice.md", 20)
     _roadmap(memory / "roadmaps" / "bob.md", 19)
     with (memory / "roadmaps" / "bob.md").open("a", encoding="utf-8") as file:
@@ -100,9 +101,20 @@ def test_notice_counts_all_roadmaps_and_resolves_snapshot_ties(tmp_path, state) 
     assert read_level(state, "retrospective", memory.resolve()) == 1
 
 
+def test_memory_with_no_roadmaps_is_told_of_its_snapshots(tmp_path, state) -> None:
+    _snapshots(tmp_path / ".ai-factory" / "architects" / "alice" / "01", 30)
+    _settings(tmp_path, tmp_path)
+
+    status, stdout, stderr = _check(_folder(tmp_path), tmp_path)
+
+    assert (status, stderr) == (0, "")
+    assert "alice/01 has 30 snapshots, and 30 call for one.\n" in stdout
+    assert "finished tasks" not in stdout
+
+
 def test_listed_checkouts_share_a_level_that_can_fall_and_rise(tmp_path, state, monkeypatch) -> None:
     memory = tmp_path / "memory"
-    roadmap = memory / "ROADMAP.md"
+    roadmap = memory / "roadmaps" / "alice.md"
     _roadmap(roadmap, 120)
     first, second = tmp_path / "first", tmp_path / "second"
     for checkout in (first, second):
@@ -149,7 +161,7 @@ def test_head_of_another_repository_is_told_of_the_listed_one(tmp_path, state) -
     home.mkdir()
     alias = tmp_path / "alias"
     alias.symlink_to(home, target_is_directory=True)
-    _roadmap(listed / ".ai-factory" / "ROADMAP.md", 60)
+    _roadmap(listed / ".ai-factory" / "roadmaps" / "alice.md", 60)
     _settings(listed, alias, owner="bob")
 
     status, stdout, stderr = _check(_folder(home, owner="bob"), listed)
@@ -160,7 +172,7 @@ def test_head_of_another_repository_is_told_of_the_listed_one(tmp_path, state) -
 
 def test_hand_of_the_builder_is_told_nothing(tmp_path, state) -> None:
     memory = tmp_path / ".ai-factory"
-    _roadmap(memory / "ROADMAP.md", 60)
+    _roadmap(memory / "roadmaps" / "alice.md", 60)
     _settings(tmp_path, tmp_path)
     hand = f"{_folder(tmp_path)}/editor"
 
@@ -191,7 +203,7 @@ _ADDRESS = {"repository": "/repository", "owner": "alice", "folder": "01"}
     "relative-repository", "no-folder", "owner-not-string",
 ])
 def test_settings_naming_no_head_are_a_fault(tmp_path, state, settings) -> None:
-    _roadmap(tmp_path / ".ai-factory" / "ROADMAP.md", 60)
+    _roadmap(tmp_path / ".ai-factory" / "roadmaps" / "alice.md", 60)
     if settings is not None:
         path = _settings_file(tmp_path)
         path.parent.mkdir(parents=True)
@@ -207,7 +219,7 @@ def test_settings_naming_no_head_are_a_fault(tmp_path, state, settings) -> None:
 @pytest.mark.parametrize("faulty_first", [True, False])
 def test_faulty_repository_keeps_back_no_other_text(tmp_path, state, faulty_first) -> None:
     due, faulty = tmp_path / "due", tmp_path / "faulty"
-    _roadmap(due / ".ai-factory" / "ROADMAP.md", 60)
+    _roadmap(due / ".ai-factory" / "roadmaps" / "alice.md", 60)
     _settings(due, due)
     faulty.mkdir()
     repositories = (faulty, due) if faulty_first else (due, faulty)
@@ -222,7 +234,7 @@ def test_faulty_repository_keeps_back_no_other_text(tmp_path, state, faulty_firs
 def test_malformed_record_keeps_back_no_other_text(tmp_path, state) -> None:
     broken, sound = tmp_path / "broken", tmp_path / "sound"
     for checkout in (broken, sound):
-        _roadmap(checkout / ".ai-factory" / "ROADMAP.md", 60)
+        _roadmap(checkout / ".ai-factory" / "roadmaps" / "alice.md", 60)
         _settings(checkout, broken)
     record = level_path(state, "retrospective", (broken / ".ai-factory").resolve())
     record.parent.mkdir(parents=True)
@@ -240,7 +252,7 @@ def test_malformed_record_keeps_back_no_other_text(tmp_path, state) -> None:
 def test_due_repositories_are_told_together_in_the_listed_order(tmp_path, state, monkeypatch) -> None:
     listed = tmp_path / "beta", tmp_path / "alpha"
     for checkout in listed:
-        _roadmap(checkout / ".ai-factory" / "ROADMAP.md", 60)
+        _roadmap(checkout / ".ai-factory" / "roadmaps" / "alice.md", 60)
         _settings(checkout, listed[0])
     folder = _folder(listed[0])
     alone = [_check(folder, checkout)[1] for checkout in listed]
@@ -258,7 +270,7 @@ def test_due_repositories_are_told_together_in_the_listed_order(tmp_path, state,
 
 
 def test_notice_that_cannot_be_written_is_a_failure(tmp_path, state) -> None:
-    _roadmap(tmp_path / ".ai-factory" / "ROADMAP.md", 60)
+    _roadmap(tmp_path / ".ai-factory" / "roadmaps" / "alice.md", 60)
     _settings(tmp_path, tmp_path)
     payload = json.dumps({"folder": _folder(tmp_path)}).encode("utf-8")
     stderr = io.StringIO()
@@ -273,7 +285,7 @@ def test_notice_that_cannot_be_written_is_a_failure(tmp_path, state) -> None:
 @pytest.mark.parametrize("failure", ["list", "replace"])
 def test_failure_preserves_previous_level_and_prints_no_notice(tmp_path, state, monkeypatch, failure) -> None:
     memory = tmp_path / ".ai-factory"
-    _roadmap(memory / "ROADMAP.md", 120)
+    _roadmap(memory / "roadmaps" / "alice.md", 120)
     head = memory / "architects" / "alice" / "01"
     _snapshots(head, 30)
     _settings(tmp_path, tmp_path)
@@ -336,7 +348,7 @@ def test_eligible_calls_require_available_state(tmp_path, monkeypatch, state_val
 
 def test_malformed_record_fails_before_notice(tmp_path, state) -> None:
     memory = tmp_path / ".ai-factory"
-    _roadmap(memory / "ROADMAP.md", 60)
+    _roadmap(memory / "roadmaps" / "alice.md", 60)
     record = level_path(state, "retrospective", memory.resolve())
     record.parent.mkdir(parents=True)
     record.write_text("true", encoding="utf-8")

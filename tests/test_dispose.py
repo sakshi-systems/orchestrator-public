@@ -53,7 +53,7 @@ def _command(
 
 def _show(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     if "--roadmap" not in arguments:
-        arguments = ("--roadmap", "ROADMAP", *arguments)
+        arguments = ("--roadmap", "dana", *arguments)
     return _command(root, "show", None, *arguments)
 
 
@@ -90,7 +90,7 @@ def _disposition_of(root: Path, affects: str, text: str, *show_arguments: str) -
 
 
 def _deposit(*items: dict) -> bytes:
-    return json.dumps({"version": 4, "dispositions": list(items)}).encode("utf-8")
+    return json.dumps({"version": 5, "dispositions": list(items)}).encode("utf-8")
 
 
 def _item(entry: str, kind: str, target: object = None) -> dict:
@@ -120,7 +120,7 @@ def _assert_disposed(project: Path, expected_entries: list[str], payload: bytes)
     result = _dispose(project.parent, payload, "--project-dir", str(project))
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert result.stdout.decode("utf-8") == json.dumps(
-        {"version": 4, "disposed": expected_entries}, ensure_ascii=False, indent=2,
+        {"version": 5, "disposed": expected_entries}, ensure_ascii=False, indent=2,
     ) + "\n"
 
 
@@ -143,7 +143,7 @@ def test_a_fixed_deposit_over_a_marker_s_entry(tmp_path):
 
     _assert_disposed(project, [entry], _deposit(_item(entry, "fixed")))
 
-    record = json.loads((project / ".ai-factory" / "dispositions" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
+    record = json.loads((project / ".ai-factory" / "dispositions" / "dana" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
     assert record[entry] == {"kind": "fixed"}
     assert _disposition_of(project.parent, *ALPHA_LICENCE, "--project-dir", str(project), "1.1") == {"kind": "fixed"}
 
@@ -155,7 +155,7 @@ def test_a_dismissed_deposit_over_a_legacy_marker(tmp_path):
 
     _assert_disposed(project, [entry], _deposit(_item(entry, "dismissed")))
 
-    record = json.loads((project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").read_text(encoding="utf-8"))
+    record = json.loads((project / ".ai-factory" / "dispositions" / "dana" / "02-1-2-beta.json").read_text(encoding="utf-8"))
     assert record[entry] == {"kind": "dismissed"}
     assert _disposition_of(project.parent, *BETA_LEGACY, "--project-dir", str(project), "1.2") == {"kind": "dismissed"}
 
@@ -168,7 +168,7 @@ def test_a_routed_deposit_names_the_open_task_s_spec(tmp_path):
     target = {"spec": SPEC_0300}
     _assert_disposed(project, [entry], _deposit(_item(entry, "routed", target)))
 
-    record = json.loads((project / ".ai-factory" / "dispositions" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
+    record = json.loads((project / ".ai-factory" / "dispositions" / "dana" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
     assert record[entry] == {"kind": "routed", "target": target}
     assert _disposition_of(project.parent, *ALPHA_PROMOTED, "--project-dir", str(project), "1.1") == {
         "kind": "routed",
@@ -196,8 +196,8 @@ def test_a_deposit_spanning_two_tasks_writes_each_task_s_record(tmp_path):
 
     _assert_disposed(project, [fixed, dismissed], _deposit(_item(fixed, "fixed"), _item(dismissed, "dismissed")))
 
-    alpha = json.loads((project / ".ai-factory" / "dispositions" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
-    beta = json.loads((project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").read_text(encoding="utf-8"))
+    alpha = json.loads((project / ".ai-factory" / "dispositions" / "dana" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
+    beta = json.loads((project / ".ai-factory" / "dispositions" / "dana" / "02-1-2-beta.json").read_text(encoding="utf-8"))
     assert alpha[fixed] == {"kind": "fixed"}
     assert beta[dismissed] == {"kind": "dismissed"}
 
@@ -221,7 +221,7 @@ def test_a_disposition_read_from_show_is_taken_as_the_deposit_s_own(tmp_path):
         _deposit({"entry": licence, "disposition": dismissed}, {"entry": specced, "disposition": routed}),
     )
 
-    record = json.loads((project / ".ai-factory" / "dispositions" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
+    record = json.loads((project / ".ai-factory" / "dispositions" / "dana" / "01-1-1-alpha.json").read_text(encoding="utf-8"))
     assert record[licence] == {"kind": "dismissed"}
     assert record[specced] == {"kind": "routed", "target": {"spec": SPEC_0300}}
 
@@ -236,11 +236,11 @@ def test_the_same_deposit_sent_twice_changes_nothing(tmp_path):
     entry = _entry_of(project.parent, *BETA_SPECCED, "--project-dir", str(project), "1.2")
     payload = _deposit(_item(entry, "dismissed"))
     _assert_disposed(project, [entry], payload)
-    record = (project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").read_bytes()
+    record = (project / ".ai-factory" / "dispositions" / "dana" / "02-1-2-beta.json").read_bytes()
 
     _assert_disposed(project, [entry], payload)
 
-    assert (project / ".ai-factory" / "dispositions" / "02-1-2-beta.json").read_bytes() == record
+    assert (project / ".ai-factory" / "dispositions" / "dana" / "02-1-2-beta.json").read_bytes() == record
 
 
 def test_a_different_disposition_for_a_disposed_entry_refuses_naming_the_one_it_holds(tmp_path):

@@ -23,7 +23,7 @@ A name, a scenario's or a template's, resolves to the first file that exists:
 1. `<project>/.ai-factory/scenarios/<name>.yaml`, and for a template `<project>/.ai-factory/scenarios/templates/<name>`;
 2. the scenario or template of that name the orchestrator ships.
 
-A name a `scenario` step gives resolves as the run's own scenario name does, and every name of a run is resolved once, at its start. When the project's file runs in place of a shipped one, the run says so at its start for each scenario it resolves: it prints each template's name and the file it came from, as it does for each text, so a project's template that runs in place of a shipped one is seen. The shipped scenarios are `implement`, `test`, `decompose`, which calls `atom`, `atom`, `ticket`, which calls `atom`, `decompose` and `implement`, `retrospective`, which calls `prune` ([The retrospective scenario](retrospective-scenario.md)), and `prune` ([The prune scenario](prune-scenario.md)). `implement` calls `task`, `planning`, `build`, `rescue` and `close-phase`, and `test` calls `test-task` and `test-build`, `planning` and the same `close-phase` ([The implement scenario](implement-scenario.md)); `atom` is one file that calls none ([The atom scenario](atom-scenario.md)).
+A name a `scenario` step gives resolves as the run's own scenario name does, and every name of a run is resolved once, at its start. When the project's file runs in place of a shipped one, the run says so at its start for each scenario it resolves: it prints each template's name and the file it came from, as it does for each text, so a project's template that runs in place of a shipped one is seen. The shipped scenarios are `implement`, `decompose`, which calls `atom`, `atom`, `ticket`, which calls `atom`, `decompose` and `implement`, `retrospective`, which calls `prune` ([The retrospective scenario](retrospective-scenario.md)), and `prune` ([The prune scenario](prune-scenario.md)). `implement` calls `task`, `planning`, `build`, `rescue` and `close-phase` ([The implement scenario](implement-scenario.md)); `atom` is one file that calls none ([The atom scenario](atom-scenario.md)).
 
 A text's name, the entry of a step's `texts`, resolves to the first file that exists:
 1. `<project>/.ai-factory/scenarios/texts/<name>.md`;
@@ -46,7 +46,7 @@ A step is a mapping with exactly one executor key, or `cycle`, and a step that i
 
 | Executor key | Value | Its own keys |
 |---|---|---|
-| `role` | A role's name, as the settings' `roles` name it | `template`, required: the template's name; `texts`, optional: a list of text names, each one word, an entry that is whole `{name}` of a declared argument standing for that argument's value; `keeps`, optional: `plan`, `plan-review`, `implement` or `review`, the round of the task the answer is kept as ([A role](scenario-engine.md#a-role)); `outcomes`, optional: a non-empty list of the words the role may end with, each in the form of a program's, neither `ESCALATION` nor `exhausted` among them ([Role answers](#role-answers)) |
+| `role` | A role's name, as the settings' `roles` name it | `template`, required: the template's name; `texts`, optional: a list of text names, each one word; `keeps`, optional: `plan`, `plan-review`, `implement` or `review`, the round of the task the answer is kept as ([A role](scenario-engine.md#a-role)); `outcomes`, optional: a non-empty list of the words the role may end with, each in the form of a program's, neither `ESCALATION` nor `exhausted` among them ([Role answers](#role-answers)) |
 | `command` | A command's name, one of [The commands](#the-commands) | none |
 | `program` | The program's call, a non-empty list of words ([Program steps](#program-steps)) | `outcomes`, optional: a non-empty list of the outcomes the program may return, each a letter with letters, digits, `-` and `_` after it, neither `ESCALATION` nor `exhausted` among them |
 | `alert` | An alert kind: `task`, `done`, `task-fail` or `escalation` ([Alerts](../shared-services/settings.md#alerts)) | none |
@@ -65,7 +65,7 @@ A step that calls a scenario carries no `name`, since it leaves no deposit. A ca
 
 YAML anchors and aliases may name a repeated `on`. Comments are the place for a step's reason.
 
-A `command` step of a command that reads the roadmap declares `roadmap`: `next-phase`, `next-task`, `start-task`, `share-state`, `land` and `run-test-command`; the others read none. So does a `role` step that carries `keeps`. The names a step's `name` and a declared argument may not take are the engine placeholders' names and the names the commands print: `phase`, `project`, `retro`, `task`, `tasks` and `team`.
+A `command` step of a command that reads the roadmap declares `roadmap`: `next-phase`, `next-task`, `start-task`, `share-state` and `land`; the others read none. So does a `role` step that carries `keeps`. The names a step's `name` and a declared argument may not take are the engine placeholders' names and the names the commands print: `phase`, `project`, `retro`, `task`, `tasks` and `team`.
 
 ## Role answers
 
@@ -116,7 +116,6 @@ Any other exit status halts the run, whatever was printed, and so does a program
 | `share-state` | Stages the tree and commits it on the task's iteration ref in each repository, never in the branch's history | `shared` | Each repository of the run's tree with its base, the iteration's commit and its ref, as a reviewer reads them |
 | `land` | Marks the task done in the roadmap unless it is marked, stamped with the record's `elapsed`, sets its record done, commits with the task's title and pushes, a repeat pushing what an earlier push did not carry to the remote, and clears the task's refs; where every task of the task's phase is done, those past `---STOP---` counted, it says so | `landed`, also for a task under no phase; `phase-done` with the value `phase`, the phase's number. Either prints `tasks`, one more than the run held | The task landed, and the phase where it is done |
 | `commit` | Commits and pushes what a head left in [the project's memory](../shared-services/reference/target-project.md#git-repository) alone, a product change staged in the same repository staying staged and out of the commit; its message is `The project's memory`; where there is nothing to commit it still pushes what the remote lacks; a memory in no repository, one that the git of the repository it lies in ignores included, commits nothing | `committed`, nothing to commit included | That the memory was committed over, or that it lies in no repository |
-| `run-test-command` | Runs the `## Test Command` of the plan that lies beside the task's record, a plan not there halting the run, naming its path, and keeps the output as a round of the task's `test-run`, with no key | `TEST_PASS` on exit status 0, `TEST_FAIL` otherwise, a plan with no `## Test Command` included | The command's output |
 | `start-retrospective` | Lists what a retrospective reads: the closed phases of every roadmap as [`closed`](../shared-services/run-data.md#what-is-closed) gives them, the rescue reports, the chronicle's files and each head's folder | `started` with the value `retro`: the absolute path of `.ai-factory/retrospectives/<user-slug>/NNNN`, the number one above the highest that stands there | That list |
 | `measure` | Runs [both measures](../shared-services/measures.md) on the project's repository, from its commit that stood at [the last prune](prune-scenario.md#what-the-command-does), or from its first where there was none, to `HEAD`: the code over the whole tree but `.ai-factory` and Markdown, the prose over `docs`, where either end of the range holds it. It lays what they give at `<retro>-code.json` and `<retro>-prose.json` | `measured` | The two refs and the files it laid |
 | `prune` | Commits the project's memory, fills the features table and removes from the project's memory what is closed ([What the command does](prune-scenario.md#what-the-command-does)). A row of the table that names a phase which is not closed halts the run before anything is removed, the row being named | `pruned` | The phases it removed |
@@ -196,7 +195,7 @@ alice 241.1
 Ran for 16m 33s · 1 tasks done
 ```
 
-The last of them names a task, so it has no line of the scenario and its arguments. The shipped `implement`, `test` and `ticket` declare `summary: "{tasks} tasks done"`.
+The last of them names a task, so it has no line of the scenario and its arguments. The shipped `implement` and `ticket` declare `summary: "{tasks} tasks done"`.
 
 ## Templates and placeholders
 
@@ -252,7 +251,7 @@ A run is refused at its start, before any step, for:
 - a role a scenario of the run names that the scenario engine's settings do not hold, the refusal naming the role and the file ([Roles](settings.md#roles));
 - a role in `teams` that no head plays, the refusal naming the call, the role and the file ([Teams](settings.md#teams));
 - a bound the scenario engine's settings do not hold, the refusal naming the bound and the file ([Bounds](settings.md#bounds));
-- a text whose name is not one path component or that no place holds, the refusal naming the step, the name and the places looked in, an entry other than a declared argument written `{name}` being a name as written;
+- a text whose name is not one path component or that no place holds, the refusal naming the step, the name and the places looked in;
 - a template no place holds, or a placeholder outside the set, a name of a step that does not stand before the step or in its cycle, or that its caller could not name at the place its scenario is called from, among them, checked at each such place.
 
 A head the start check refuses, a kept record whose recorded path names a step the scenario's file no longer holds, the halt naming the record and the step it could not find, or a record that cannot be read, the halt naming its file ([The run's record](#the-runs-record)), halts the run before any step ([A head](../shared-services/agent-runtime.md#a-head), [Where a run stands](scenario-engine.md#where-a-run-stands)).

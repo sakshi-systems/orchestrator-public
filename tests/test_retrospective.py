@@ -94,7 +94,7 @@ def _laid(retro, kind):
 
 
 def _closed_text(roadmaps):
-    return json.dumps({"version": 4, "roadmaps": roadmaps}, ensure_ascii=False, indent=2)
+    return json.dumps({"version": 5, "roadmaps": roadmaps}, ensure_ascii=False, indent=2)
 
 
 def test_the_account_lists_every_part_of_the_memory(tmp_path):
@@ -102,7 +102,7 @@ def test_the_account_lists_every_part_of_the_memory(tmp_path):
     _init(project)
     memory = project / ".ai-factory"
     _write_files(memory, {
-        "ROADMAP.md": "# Roadmap\n\n## Phase 1 — Widgets\n\n- [x] **1.1 — Build** — done\n",
+        "roadmaps/dana.md": "# Roadmap\n\n## Phase 1 — Widgets\n\n- [x] **1.1 — Build** — done\n",
         "rescue-reports/1-1-first.md": "a report\n",
         "rescue-reports/old/2-1-second.md": "another\n",
         "chronicle/2026-01-02.md": "a day\n",
@@ -116,7 +116,7 @@ def test_the_account_lists_every_part_of_the_memory(tmp_path):
 
     result, deposit = _run(tmp_path, project, "start-retrospective")
 
-    closed = _closed_text([{"roadmap": "ROADMAP", "lines": 3, "phases": [{"phase": 1, "title": "Phase 1 — Widgets"}]}])
+    closed = _closed_text([{"roadmap": "dana", "lines": 3, "phases": [{"phase": 1, "title": "Phase 1 — Widgets"}]}])
     assert result.outcome == "started"
     assert deposit == "\n\n".join([
         closed,

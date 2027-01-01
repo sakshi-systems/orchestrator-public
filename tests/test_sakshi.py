@@ -5,7 +5,9 @@ given, `team` prints a repository's heads without it, and a malformed call
 of `hook` is refused with nothing on standard output. With `--held`, `hook`
 prints the head's line without asking any process whether the session is held,
 and nothing where `SAKSHI_HEAD` names no head's folder. The root holds a head
-on `claude`, on `codex` and on `hermes`. For a service a
+on `claude`, on `codex` and on `hermes`. Before he holds anything he raises
+his soft limit of open files, never above the hard one, and leaves a higher one
+as it is. For a service a
 refused start ends with 0 and is reported. `setup` refuses another system
 and root, hands the machine in to the acts, and exercises both removal calls
 with a subprocess double.
@@ -36,6 +38,7 @@ import fcntl
 import io
 import json
 import os
+import resource
 import selectors
 import shutil
 import signal
@@ -274,6 +277,41 @@ def test_after_sigkill_a_new_start_takes_the_lock(sakshi):
     assert lock.exists()
     second = sakshi(["--state-dir", str(state)])
     assert _wait_for_startup(second, state) == f"{STARTUP_PREFIX}{state}\n"
+
+
+@pytest.mark.parametrize(("start", "found", "raised"), [
+    ((256, 2**63 - 1), (4096, 2**63 - 1), True),
+    ((256, 1024), (1024, 1024), True),
+    ((10000, 2**63 - 1), (10000, 2**63 - 1), False),
+], ids=["unlimited hard limit", "lower hard limit", "higher soft limit"])
+def test_the_limit_of_open_files_is_raised_before_anything_is_held(
+        monkeypatch, start, found, raised) -> None:
+    limits = start
+    calls = []
+    stays = []
+
+    def getrlimit(which):
+        assert which == resource.RLIMIT_NOFILE
+        return limits
+
+    def setrlimit(which, new):
+        nonlocal limits
+        assert which == resource.RLIMIT_NOFILE
+        calls.append(new)
+        limits = new
+
+    async def stay(directory):
+        stays.append(resource.getrlimit(resource.RLIMIT_NOFILE))
+        return False
+
+    monkeypatch.setattr(resource, "getrlimit", getrlimit)
+    monkeypatch.setattr(resource, "setrlimit", setrlimit)
+    monkeypatch.setattr(sakshi_module, "_stay", stay)
+
+    sakshi_module._run(_short("state"))
+
+    assert stays == [found]
+    assert calls == ([found] if raised else [])
 
 
 def _settings_payload(git_stand, workspace_root: Path,
@@ -2119,8 +2157,9 @@ def test_compaction_runs_without_a_daemon(tmp_path) -> None:
 def test_retrospective_runs_without_a_daemon(tmp_path) -> None:
     repository = tmp_path / "dépôt"
     memory = repository / ".ai-factory"
-    memory.mkdir(parents=True)
-    (memory / "ROADMAP.md").write_text("- [x] finished\n" * 60, encoding="utf-8")
+    roadmap = memory / "roadmaps" / "alice.md"
+    roadmap.parent.mkdir(parents=True)
+    roadmap.write_text("- [x] finished\n" * 60, encoding="utf-8")
     state = tmp_path / "state"
     state.mkdir()
     other = tmp_path / "other"

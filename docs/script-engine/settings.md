@@ -1,18 +1,18 @@
 # The script engine's settings
 
-The script engine, `orchestrator implement` and `orchestrator test`, reads its own settings: a person's run settings, one JSON file per person who runs the project, `<project>/.ai-factory/run-settings/<slug>.json`. The file is committed with the project, in the repository `.ai-factory` leads to, so the project's history shows who played each role and with what budget when each phase ran. The slug is derived as [Named roadmaps](../shared-services/named-roadmaps.md#what-it-is) states. The installed copy of the orchestrator carries a config for this engine, whose values are the defaults in the tables below; the person's file lies over it ([Layering and validation](#layering-and-validation)), and a person with no file runs on the shipped config. Where `.ai-factory/run-settings/` exists and no slug can be derived, the run halts. What is common to both engines, the alerts, Hermes instances and the usage watcher's thresholds and interval, is in [the common settings](../shared-services/settings.md).
+The script engine, `orchestrator implement`, reads its own settings: a person's run settings, one JSON file per person who runs the project, `<project>/.ai-factory/run-settings/<slug>.json`. The file is committed with the project, in the repository `.ai-factory` leads to, so the project's history shows who played each role and with what budget when each phase ran. The slug is derived as [Named roadmaps](../shared-services/named-roadmaps.md#what-it-is) states. The installed copy of the orchestrator carries a config for this engine, whose values are the defaults in the tables below; the person's file lies over it ([Layering and validation](#layering-and-validation)), and a person with no file runs on the shipped config. Where no slug can be derived, the run halts. What is common to both engines, the alerts, Hermes instances and the usage watcher's thresholds and interval, is in [the common settings](../shared-services/settings.md).
 
 ## The keys
 
 | Key | Shipped value | Value |
 |---|---|---|
-| `roadmap_path` | `"ROADMAP.md"` | The roadmap the run reads, a relative path under `.ai-factory` from the set Named roadmaps states, but a main roadmap only, `"ROADMAP.md"` or `"roadmaps/alice.md"`, never a test roadmap, since `orchestrator test` derives its sibling from it ([Named roadmaps](../shared-services/named-roadmaps.md#what-it-is)) |
+| `roadmap_path` | `"roadmaps/{slug}.md"` | The roadmap the run reads, a relative path under `.ai-factory`, where `{slug}` stands for the person's own slug, or such as `"roadmaps/alice.md"` ([Named roadmaps](../shared-services/named-roadmaps.md#what-it-is)) |
 | `runtime` | `claude` | The runtime of every role that `roles` does not name: `claude` or `codex` |
 | `roles` | an empty object | The player of each role that does not take `runtime` ([Roles](#roles)) |
 | `claude_agents`, `codex_agents` | an entry for every role, below | The model and effort of each role on that runtime ([Models and effort](#models-and-effort)) |
-| `max_iterations` | `3` | The rounds of the code review, or of the test run in `test`: an integer of at least 1 |
+| `max_iterations` | `3` | The rounds of the code review: an integer of at least 1 |
 | `plan_review_iterations` | `3` | The plan reviews a plan gets: a non-negative integer; `0` turns plan review off; no effect with `planning` false |
-| `planning` | `true` | Whether `implement` plans. `false` lays the task's spec as the plan and turns plan review off with it. `test` plans whatever it holds |
+| `planning` | `true` | Whether `implement` plans. `false` lays the task's spec as the plan and turns plan review off with it |
 | `enable_phase_sessions` | `false` | Whether the planner's session carries over between the tasks of a phase ([Context model](../concepts/context-model.md#a-tree-instead-of-a-graph)) |
 
 ```json

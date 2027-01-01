@@ -12,8 +12,6 @@ from orchestrator.artifact_layout import (
     REVIEW_SUFFIX,
     REVIEWS_DIRNAME,
     SIDECAR_SUFFIX,
-    TEST_RUNS_DIRNAME,
-    TEST_RUN_SUFFIX,
     ArtifactKind,
     artifact_dir,
     next_number,
@@ -37,7 +35,6 @@ def test_directory_names_are_pinned_by_value():
     assert PLANS_DIRNAME == "plans"
     assert PLAN_REVIEWS_DIRNAME == "plan-reviews"
     assert REVIEWS_DIRNAME == "reviews"
-    assert TEST_RUNS_DIRNAME == "test-runs"
     assert layout.DISPOSITIONS_DIRNAME == "dispositions"
 
 
@@ -47,7 +44,6 @@ def test_suffix_templates_are_pinned_by_value():
     assert PLAN_REVIEW_SUFFIX == "-plan-review-{n}.md"
     assert IMPLEMENTER_ANSWER_SUFFIX == "-implementer-{n}.md"
     assert REVIEW_SUFFIX == "-review-{n}.md"
-    assert TEST_RUN_SUFFIX == "-test-{n}.txt"
 
 
 def test_artifact_kind_values_are_pinned():
@@ -57,7 +53,6 @@ def test_artifact_kind_values_are_pinned():
         "plan_review",
         "implementer_answer",
         "review",
-        "test_run",
     ]
 
 
@@ -155,7 +150,6 @@ def test_every_written_name_reads_back_into_its_kind_and_round():
     assert read_file_name(f"{STEM}-plan-review-3.md") == (ArtifactKind.PLAN_REVIEW, 3)
     assert read_file_name(f"{STEM}-implementer-2.md") == (ArtifactKind.IMPLEMENTER_ANSWER, 2)
     assert read_file_name(f"{STEM}-review-4.md") == (ArtifactKind.REVIEW, 4)
-    assert read_file_name(f"{STEM}-test-5.txt") == (ArtifactKind.TEST_RUN, 5)
 
 
 def test_a_plan_review_never_reads_as_the_review_of_a_slug_ending_in_plan():

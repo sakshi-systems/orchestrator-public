@@ -62,24 +62,21 @@ def test_a_deposit_appears_whole_and_the_first_answer_stands(tmp_path):
     assert not any(entry.name.startswith(".deposit-") for entry in directory.iterdir())
 
 
-def _task_files(root, project, plan_name="01-slug", segment=None):
+def _task_files(root, project):
     """Lay the exchange files of one task: the planner's, the plan reviewer's
     and the reviewer's, under the project's digest."""
     digest = hashlib.sha256(str(project.resolve()).encode("utf-8")).hexdigest()
     laid = []
     base = Path(root, digest)
     for directory, role, name in (
-        ("plans", "planner", f"{plan_name}.{MESSAGE_ID}.message.md"),
-        ("plans", "planner", f"{plan_name}.{MESSAGE_ID}.sent"),
-        ("plan-reviews", "plan_reviewer", f"{plan_name}-plan-review-1.{MESSAGE_ID}.message.md"),
-        ("plan-reviews", "plan_reviewer", f"{plan_name}-plan-review-1.{MESSAGE_ID}.answer"),
-        ("reviews", "code_reviewer", f"{plan_name}-review-1.{MESSAGE_ID}.message.md"),
-        ("reviews", "code_reviewer", f"{plan_name}-review-1.{MESSAGE_ID}.sent"),
+        ("plans", "planner", f"01-slug.{MESSAGE_ID}.message.md"),
+        ("plans", "planner", f"01-slug.{MESSAGE_ID}.sent"),
+        ("plan-reviews", "plan_reviewer", f"01-slug-plan-review-1.{MESSAGE_ID}.message.md"),
+        ("plan-reviews", "plan_reviewer", f"01-slug-plan-review-1.{MESSAGE_ID}.answer"),
+        ("reviews", "code_reviewer", f"01-slug-review-1.{MESSAGE_ID}.message.md"),
+        ("reviews", "code_reviewer", f"01-slug-review-1.{MESSAGE_ID}.sent"),
     ):
-        path = base / directory
-        if segment:
-            path = path / segment
-        path = path / f"{role}-{name}"
+        path = base / directory / "dana" / f"{role}-{name}"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
         laid.append(path)
@@ -90,12 +87,12 @@ def test_remove_task_removes_the_task_s_files_and_no_other_task_s(tmp_path, root
     project = _project(tmp_path)
     project.mkdir()
     laid, base = _task_files(root, project)
-    other = base / "plans" / f"planner-07-other.{MESSAGE_ID}.message.md"
+    other = base / "plans" / "dana" / f"planner-07-other.{MESSAGE_ID}.message.md"
     other.write_text("x", encoding="utf-8")
-    bystander = base / "reviews" / f"code_reviewer-07-other.{MESSAGE_ID}.answer"
+    bystander = base / "reviews" / "dana" / f"code_reviewer-07-other.{MESSAGE_ID}.answer"
     bystander.parent.mkdir(parents=True, exist_ok=True)
     bystander.write_text("x", encoding="utf-8")
-    plan = project / ".ai-factory" / "plans" / "01-slug.md"
+    plan = project / ".ai-factory" / "plans" / "dana" / "01-slug.md"
     plan.parent.mkdir(parents=True)
 
     remove_task(project, plan, task_call_prefixes(plan.stem))
@@ -110,14 +107,14 @@ def test_a_sweep_stopped_at_its_first_file_that_is_no_message_has_taken_every_me
     project = _project(tmp_path)
     project.mkdir()
     calls = [
-        exchange_paths(exchange_root(project), f"reviews/code_reviewer-01-slug-review-{number}", MESSAGE_ID)
+        exchange_paths(exchange_root(project), f"reviews/dana/code_reviewer-01-slug-review-{number}", MESSAGE_ID)
         for number in (1, 2)
     ]
     for paths in calls:
         for path in paths:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("x", encoding="utf-8")
-    plan = project / ".ai-factory" / "plans" / "01-slug.md"
+    plan = project / ".ai-factory" / "plans" / "dana" / "01-slug.md"
     plan.parent.mkdir(parents=True)
     listed, unlinked = Path.iterdir, Path.unlink
 

@@ -3,7 +3,6 @@ arguments: [roadmap]
 steps:
   - command: start-task                 # a first start commits what the heads left in the memory, then needs a clean tree, or halts; records its base
   - scenario: planning
-    arguments: {planner: planner}
     on: &stopped
       exhausted:
         - alert: task-fail

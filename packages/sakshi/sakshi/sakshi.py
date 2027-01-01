@@ -21,6 +21,7 @@ import errno
 import fcntl
 import os
 import pwd
+import resource
 import signal
 import stat
 import sys
@@ -100,6 +101,8 @@ from .window_pipe import WindowUnavailable, join_window
 LOCK_NAME = "sakshi.lock"
 LOG_NAME = "sakshi.log"
 DAEMON_DIRECTORY = Path("/Library/LaunchDaemons")
+#: The soft limit of open files Sakshi raises himself to.
+OPEN_FILES = 4096
 
 #: The runtimes a held head can have, each name with what makes its
 #: implementation from the state directory.
@@ -487,10 +490,24 @@ async def _stay(directory: Path) -> bool:
     return stopped_by_signal
 
 
+def _raise_open_files_limit() -> None:
+    """Raise the soft limit of open files to OPEN_FILES where it is lower,
+    or to the hard limit where that is below it.
+
+    The hard limit stays as it is, and every child started later inherits
+    the raised one.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft < OPEN_FILES:
+        resource.setrlimit(
+            resource.RLIMIT_NOFILE, (min(OPEN_FILES, hard), hard))
+
+
 def _run(directory: Path) -> bool:
     """Return the signal stop result after releasing the lock."""
     fd = _claim(directory)
     try:
+        _raise_open_files_limit()
         return asyncio.run(_stay(directory))
     finally:
         os.close(fd)

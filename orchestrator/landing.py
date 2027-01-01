@@ -14,7 +14,6 @@ from .roadmap import Task, mark_done
 
 
 def land_task(
-    project_dir: Path,
     tree: tuple[Repository, ...],
     roadmap_path: Path,
     task: Task,
@@ -31,4 +30,4 @@ def land_task(
     mark_done(roadmap_path, task, elapsed)
     _write_session(plan_path, "step", "done")
     commit_task(tree, task.title)
-    remove_iteration_refs(project_dir, tree, plan_path)
+    remove_iteration_refs(tree, plan_path)

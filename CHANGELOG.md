@@ -13,6 +13,39 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v4.0.0 — 2027-01-01
+
+There is one kind of roadmap now: `.ai-factory/roadmaps/<slug>.md`, one file for each person or team. `.ai-factory/ROADMAP.md` is no longer read by any command, and the test mode is gone with its roadmap. Every project has to be moved once, and until then every command that works on it is refused.
+
+`<slug>` is the part of your git `user.email` before the `@`, in lower case, with every run of other signs than letters and digits made one hyphen: `john.doe@example.com` gives `john-doe`. A project whose roadmap already lies in `roadmaps/` needs only the steps that speak of tests, of files of your own and of `adopt`.
+
+**How far this was tried.** On one Mac, with Claude, on a toy project: `orchestrator implement` with no roadmap named ran the person's own and landed a task, `orchestrator run implement` planned, built, reviewed and closed a phase, and every plan, review and disposition lay under the roadmap's name. A roadmap was moved after its phases had closed, and `prune` named the commits that closed them and not the move. The old name, the old `roadmap_path`, a project not yet moved, a scenario file of the old form and a run with no git identity were each refused in words that say what is wrong. Dispositions were seen to be lost by a move, as the steps below say. Not tried: a roadmap joined into another, Codex, and the launcher. No test suite was run.
+
+**What to do on upgrade**
+
+- **project** — Before you install, let every run end, and finish every task that was stopped in the middle, a run of the scenario `test` included. A stopped task is not found under the new name: it would be planned and paid for again, with no word about it. If the closure of a phase was stopped, finish that too, since an answer to `dispose` written for the old version is refused.
+- **project** — Still on the version you have, take the finished phases out of the old `ROADMAP.md`, where it has any and your `scenario-settings` name a `builder`. If you hold retrospectives, run `orchestrator run retrospective PROJECT`, which ends with the prune. Otherwise run `orchestrator run prune PROJECT` (since `v1.3.0`). Know what a prune takes: the finished phases of every roadmap in the project, the chronicle's entries and all but the latest snapshot of each head, and no later retrospective reads them. Without this step the reviews' remarks you have already dealt with count as open again after the move, and nothing says so. For a phase half done that is so in any case: deal with them once more when it closes.
+- **machine** — Then install the new tag, when no run is going. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs.
+- **project** — Move the roadmap: `mkdir -p .ai-factory/roadmaps`, then `git -C .ai-factory mv ROADMAP.md roadmaps/<slug>.md`, and commit this by itself. Then make `> Owner: <your email or your team>` its first line, in a commit of its own. A later prune finds the commit that closed a phase through such a move, but not where a short roadmap was moved and changed in one commit: git then sees a new file.
+- **project** — Where `roadmaps/<slug>.md` is there already, join the old file into it instead. Give the joined phases the next free numbers, and their tasks with them: above the highest phase in the file and above the larger `> Highest pruned phase` of the two. Keep one such line, with the larger number. Leave the paths after `Spec:` and `Phase note:` as they are. A task's plan and reviews carry its number in their names, so where a task that has run gets a new one, rename its files with it: `01-2-1-add-export.md` of task 2.1 becomes `01-5-1-add-export.md` for 5.1. Otherwise they are not found. Join no finished phase: a prune would take the commit of the join for the one that closed it, so prune the old file first.
+- **project** — Move the files that lie directly in `.ai-factory/plans/`, `plan-reviews/` and `reviews/` into a folder `<slug>/` in each, and look first that none lies over another. Delete the files that lie directly in `dispositions/`; they are of no use under the new name.
+- **project** — Delete `ROADMAP_TESTS.md`, the roadmaps that end in `-tests` and the folder `test-runs/`, once nothing in them is still wanted. A test you want is an ordinary task of your roadmap. If you keep a roadmap whose name ends in `-tests`, its plans and reviews now lie under its whole name, `alice-tests/` and no longer `alice/`: move them.
+- **project** — Search the project for `ROADMAP` and put right what names the old file: `roadmap_path` in `.ai-factory/run-settings/`, your `CLAUDE.md` and docs, scripts that pass `--arg roadmap=ROADMAP` or `--roadmap ROADMAP`, and your own files in `.ai-factory/scenarios/`. A `draft.md`, `planner.md` or `ticket-pull-request.md` of your own in `templates/` runs in place of ours and would still send an agent to the old file.
+- **project** — If several people run one roadmap by `orchestrator implement`, each names it in their own `.ai-factory/run-settings/<slug>.json`: `"roadmap_path": "roadmaps/team.md"`. Whoever names none now runs their own.
+- **project** — Look in `.ai-factory/scenarios/` for a `task.yaml` or a `planning.yaml` of your own: take the argument `planner` out of it, and write `texts: [planner]` where it says `texts: ["{planner}"]`. Mend a scenario of your own that calls `test-task`, `test-build` or `run-test-command`, or that names a text by an argument. Each of these is refused when a run starts.
+- **project** — Last, and in every project: run `orchestrator adopt PROJECT` and commit the file it writes. The surface is `4.0.0`. `adopt` does not look whether the roadmap was moved.
+- **machine** — If you use Sakshi for tickets, look at `tickets` in his `sakshi.json`: an entry with `"roadmap": "ROADMAP"` takes the slug instead. Then restart him by `sakshi setup --restart` in a terminal.
+
+**What changed**
+
+- **A roadmap's name is its slug, and no name is special.** `ROADMAP` given as a name looks for `roadmaps/ROADMAP.md` and is refused as any file that is not there.
+- **`orchestrator implement` runs your own roadmap** where your settings name none; it was `ROADMAP.md`. So it always needs a git `user.email` or `user.name`, also in a project with no settings.
+- **A roadmap's plans, reviews and dispositions always lie in a folder of its name.** Files that lie directly in `plans/`, `plan-reviews/`, `reviews/` or `dispositions/` are read by nothing.
+- **Gone with the test mode:** the command `orchestrator test`, also from `orchestrator-launch`; the scenarios `test`, `test-task` and `test-build`; the step command `run-test-command`; and the signal `TEST_PASS`. A run checks its work by a review, and your tests are run by your CI.
+- **A step's `texts` holds names alone.** An entry can no longer be a declared argument in braces.
+- **The answers of `show`, `rollback`, `sweep`, `dispose` and `closed` are at version 5.** What reads them, and what writes for `dispose`, has to say 5.
+- **`prune` follows a roadmap that was moved** within its repository to the commit that closed a phase.
+
 ## v3.2.0 — 2026-12-31
 
 The text of a retrospective now holds every head's view, and each head says whether its own is whole before anything is removed. In v3.1.0 the builder was asked only to bring the readings together, and what came of it could be a short summary, with the readings themselves kept nowhere.

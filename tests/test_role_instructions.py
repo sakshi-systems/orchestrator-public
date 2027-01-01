@@ -14,7 +14,7 @@ from orchestrator.roles import AgentRole
 from orchestrator.protocol import _read_sessions
 from tests.fakes import BackendCall, FakeAgentBackend
 
-_PROMPT_NAMES = ("execution", "planner", "test-planner", "reviewer", "implementer", "escalation")
+_PROMPT_NAMES = ("execution", "planner", "reviewer", "implementer", "escalation")
 
 
 _ITERATION = IterationState(repository=Repository(directory=Path("project"), folder=None), base="0" * 40, commit="1" * 40, ref="refs/orchestrator-iteration/01-slug")

@@ -35,7 +35,7 @@ It lies in `.ai-factory/FEATURES.md`, under the heading `## Features`:
 |---------|--------|
 | **<Domain>** | |
 | <What the system can do> | abc1234 def5678 |
-| <What it can do since these phases> | ROADMAP/12 ROADMAP/14 |
+| <What it can do since these phases> | alice/12 alice/14 |
 | **Internal** | |
 | Roadmap drop history | 5d1284c, 9a3bc12 |
 ```
@@ -48,7 +48,7 @@ A head writes into the table where it stands, or into a new `FEATURES.md` where 
 
 ## What the command does
 
-It commits the memory as it stands: the retrospective, the features, and the builder's removal of the handoffs and the notes. In the place of each `<roadmap>/<N>` in the table it puts the commit that marked that phase's last task done, and to `Roadmap drop history` it adds that first commit; a prune in which nothing goes adds none. Then it removes:
+It commits the memory as it stands: the retrospective, the features, and the builder's removal of the handoffs and the notes. In the place of each `<roadmap>/<N>` in the table it puts the commit that marked that phase's last task done, found also from before the roadmap's file was moved within the memory's repository, and to `Roadmap drop history` it adds that first commit; a prune in which nothing goes adds none. Then it removes:
 
 1. **Every closed phase of every roadmap** ([What is closed](../shared-services/run-data.md#what-is-closed)): what [`sweep`](../shared-services/run-data.md#sweeping-a-phase) removes of it, its note and its specs, and its lines, all from its heading to the next one. Of these a `---STOP---` and a `---WON'T FIX---`, with the lines directly beneath them, and a `---RELEASE---` with nothing beneath it, a release still open, stay where they stand. The roadmap's highest pruned phase is raised, and a direction goes with its last phase.
 2. **The rescue reports** of a phase that stands in no roadmap any more.

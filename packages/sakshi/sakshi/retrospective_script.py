@@ -36,19 +36,13 @@ def _finished_tasks(roadmap: Path) -> int:
 
 
 def _task_count(memory: Path) -> int:
-    default = memory / "ROADMAP.md"
-    count = 0
-    if _present(default):
-        if not stat.S_ISREG(default.stat().st_mode):
-            raise ValueError(f"Expected a roadmap file at {default}")
-        count = _finished_tasks(default)
     named = memory / "roadmaps"
-    if _present(named):
-        count += sum(
-            _finished_tasks(path) for path in named.iterdir()
-            if path.name.endswith(".md") and stat.S_ISREG(path.stat().st_mode)
-        )
-    return count
+    if not _present(named):
+        return 0
+    return sum(
+        _finished_tasks(path) for path in named.iterdir()
+        if path.name.endswith(".md") and stat.S_ISREG(path.stat().st_mode)
+    )
 
 
 def _head_counts(architects: Path) -> Iterator[tuple[int, str, str]]:

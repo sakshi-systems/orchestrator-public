@@ -25,8 +25,9 @@ def common_settings(**overrides) -> CommonSettings:
 
 
 def orchestrator_config(**overrides) -> OrchestratorConfig:
-    """The script engine's settings of a person with no file, with the fields the test names replaced."""
-    return OrchestratorConfig(**{**shipped_config("script"), **overrides})
+    """The script engine's settings of a person with no file, on the roadmap `roadmaps/dana.md`, with the fields
+    the test names replaced."""
+    return OrchestratorConfig(**{**shipped_config("script"), "roadmap_path": "roadmaps/dana.md", **overrides})
 
 
 def scenario_settings(roles: dict | None = None) -> ScenarioSettings:

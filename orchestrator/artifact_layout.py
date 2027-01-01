@@ -19,7 +19,6 @@ from .roles import AgentRole
 PLANS_DIRNAME = "plans"
 PLAN_REVIEWS_DIRNAME = "plan-reviews"
 REVIEWS_DIRNAME = "reviews"
-TEST_RUNS_DIRNAME = "test-runs"
 DISPOSITIONS_DIRNAME = "dispositions"
 
 PLAN_SUFFIX = ".md"
@@ -27,14 +26,12 @@ SIDECAR_SUFFIX = ".json"
 PLAN_REVIEW_SUFFIX = "-plan-review-{n}.md"
 IMPLEMENTER_ANSWER_SUFFIX = "-implementer-{n}.md"
 REVIEW_SUFFIX = "-review-{n}.md"
-TEST_RUN_SUFFIX = "-test-{n}.txt"
 
 # The words a task's steps are given by.
 PLAN_STEP = "plan"
 PLAN_REVIEW_STEP = "plan-review"
 IMPLEMENT_STEP = "implement"
 REVIEW_STEP = "review"
-TEST_RUN_STEP = "test-run"
 
 
 class ArtifactKind(enum.StrEnum):
@@ -45,14 +42,12 @@ class ArtifactKind(enum.StrEnum):
     PLAN_REVIEW = "plan_review"
     IMPLEMENTER_ANSWER = "implementer_answer"
     REVIEW = "review"
-    TEST_RUN = "test_run"
 
 
-def artifact_dir(project_dir: Path, dirname: str, segment: str | None) -> Path:
+def artifact_dir(project_dir: Path, dirname: str, segment: str) -> Path:
     """The artifact directory `dirname` under `<project>/.ai-factory`, under
-    the roadmap's `segment` when one is in play; creates nothing."""
-    base = project_dir / ".ai-factory" / dirname
-    return base / segment if segment else base
+    the roadmap's `segment`; creates nothing."""
+    return project_dir / ".ai-factory" / dirname / segment
 
 
 def task_stem(seq: str, slug: str) -> str:
@@ -78,11 +73,6 @@ def task_call_prefixes(plan_stem: str) -> tuple[str, ...]:
 def plan_name(seq: str, slug: str) -> str:
     """A task's plan file name."""
     return f"{task_stem(seq, slug)}{PLAN_SUFFIX}"
-
-
-def sidecar_name(seq: str, slug: str) -> str:
-    """A task's sidecar file name: the plan's stem with the record's suffix."""
-    return f"{task_stem(seq, slug)}{SIDECAR_SUFFIX}"
 
 
 def sidecar_path(plan_path: Path) -> Path:
@@ -112,11 +102,6 @@ def review_name(seq: str, slug: str, iteration: int) -> str:
     return f"{task_stem(seq, slug)}{REVIEW_SUFFIX.format(n=iteration)}"
 
 
-def test_run_name(seq: str, slug: str, iteration: int) -> str:
-    """A task's test-run file name for `iteration`."""
-    return f"{task_stem(seq, slug)}{TEST_RUN_SUFFIX.format(n=iteration)}"
-
-
 def plan_review_pattern(seq: str, slug: str) -> str:
     """The pattern that lists every plan review of a task."""
     return f"{task_stem(seq, slug)}{PLAN_REVIEW_SUFFIX.format(n='*')}"
@@ -130,11 +115,6 @@ def implementer_answer_pattern(seq: str, slug: str) -> str:
 def review_pattern(seq: str, slug: str) -> str:
     """The pattern that lists every review of a task."""
     return f"{task_stem(seq, slug)}{REVIEW_SUFFIX.format(n='*')}"
-
-
-def test_run_pattern(seq: str, slug: str) -> str:
-    """The pattern that lists every test run of a task."""
-    return f"{task_stem(seq, slug)}{TEST_RUN_SUFFIX.format(n='*')}"
 
 
 class StepFiles(NamedTuple):
@@ -154,7 +134,6 @@ TASK_STEPS: Mapping[str, StepFiles] = MappingProxyType({
     PLAN_REVIEW_STEP: StepFiles(PLAN_REVIEWS_DIRNAME, plan_review_name, plan_review_pattern),
     IMPLEMENT_STEP: StepFiles(REVIEWS_DIRNAME, implementer_answer_name, implementer_answer_pattern),
     REVIEW_STEP: StepFiles(REVIEWS_DIRNAME, review_name, review_pattern),
-    TEST_RUN_STEP: StepFiles(TEST_RUNS_DIRNAME, test_run_name, test_run_pattern),
 })
 
 
@@ -191,7 +170,6 @@ _ROUND_RES: tuple[tuple[ArtifactKind, re.Pattern[str]], ...] = (
     (ArtifactKind.PLAN_REVIEW, re.compile(r"-plan-review-([0-9]+)\.md\Z")),
     (ArtifactKind.IMPLEMENTER_ANSWER, re.compile(r"-implementer-([0-9]+)\.md\Z")),
     (ArtifactKind.REVIEW, re.compile(r"-review-([0-9]+)\.md\Z")),
-    (ArtifactKind.TEST_RUN, re.compile(r"-test-([0-9]+)\.txt\Z")),
 )
 
 

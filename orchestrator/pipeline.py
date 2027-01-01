@@ -1,14 +1,14 @@
-"""The flow: the per-task pipeline, the mode record and its instances, and the roadmap loop."""
+"""The flow: the per-task pipeline and the roadmap loop."""
 
 from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable
 
 from foundation.alert_send import NotificationSettingsProtocol
 
-from .agents import REVIEW_VERIFY, TEST_RUN_VERIFY, CodeReviewer, Implementer, Planner, PlanReviewer
+from .agents import CodeReviewer, Implementer, Planner, PlanReviewer
 from .artifact_layout import (
     PLAN_REVIEWS_DIRNAME,
     PLANS_DIRNAME,
@@ -18,17 +18,18 @@ from .artifact_layout import (
     next_number,
     plan_name,
     plan_review_name,
+    review_name,
     sidecar_path,
     task_call_prefixes,
-    task_stem,
 )
 from .config import _ALL_ROLES, OrchestratorConfig, role_runtimes
 from .errors import EscalationError, PipelineStopError
 from .exchange import remove_task
 from .iteration_ref import share_iteration_state
 from .landing import land_task
+from .layout import _artifact_subdir
 from .notify import Outcome, report
-from .ports import AgentBackendProtocol, PlannerProtocol, Repository, VerifyKind
+from .ports import AgentBackendProtocol, PlannerProtocol, Repository
 from .roles import AgentRole
 from .repositories import require_matching_bases, task_bases
 from .protocol import _read_artifact, _read_sessions, _write_session, _write_sessions
@@ -43,42 +44,6 @@ def _run_summary() -> str:
     return f"Ran for {_run_elapsed()} · {state.tasks_done} tasks done"
 
 
-def _make_llm_planner(project_dir: Path, backend: AgentBackendProtocol, prompt_name: str) -> PlannerProtocol:
-    """The plan stage with a planner: plan in a session of its own."""
-    return Planner(project_dir, backend, planner_prompt_name=prompt_name)
-
-
-class Mode(NamedTuple):
-    """Static per-mode divergences between the implement and test pipelines."""
-    roadmap_relpath: str  # path relative to `.ai-factory/`
-    header_label: str
-    planner_prompt_name: str
-    verify: VerifyKind
-    artifact_subdir: str | None = None  # per-roadmap artifact dir segment; None = flat (default pair)
-    make_planner: Callable[[Path, AgentBackendProtocol, str], PlannerProtocol] = _make_llm_planner
-    roles: tuple[AgentRole, ...] = _ALL_ROLES
-
-
-IMPLEMENT_MODE = Mode(
-    roadmap_relpath="ROADMAP.md",
-    header_label="TASK",
-    planner_prompt_name="planner",
-    verify=REVIEW_VERIFY,
-)
-
-TEST_MODE = Mode(
-    roadmap_relpath="ROADMAP_TESTS.md",
-    header_label="TEST TASK",
-    planner_prompt_name="test-planner",
-    verify=TEST_RUN_VERIFY,
-)
-
-
-def _artifact_dir(project_dir: Path, mode: Mode, dirname: str) -> Path:
-    """The artifact directory `dirname`, under the mode's per-roadmap subdirectory when it has one; creates nothing."""
-    return artifact_dir(project_dir, dirname, mode.artifact_subdir)
-
-
 def _record_planning(plan_path: Path, runtimes: dict[str, dict[str, str]], attempt: int, session_id: str | None, bases: tuple[str, ...]) -> None:
     """Persist pending intent and the effective continuation before invoking planning."""
     updates = {"runtime": runtimes, "step": f"planning:{attempt}", "bases": list(bases)}
@@ -87,33 +52,31 @@ def _record_planning(plan_path: Path, runtimes: dict[str, dict[str, str]], attem
     _write_sessions(plan_path, updates)
 
 
-def process_task(project_dir: Path, task, task_index: int, config: OrchestratorConfig, mode: Mode = IMPLEMENT_MODE, phase_session_id: str | None = None, *, backend: AgentBackendProtocol, tree: tuple[Repository, ...], alerts: NotificationSettingsProtocol) -> str | None:
-    """Plan → implement → verify loop for a single task (verify = review, or a real test run in test mode)."""
+def process_task(project_dir: Path, task, task_index: int, config: OrchestratorConfig, phase_session_id: str | None = None, *, make_planner: Callable[[Path, AgentBackendProtocol], PlannerProtocol] = Planner, roles: tuple[AgentRole, ...] = _ALL_ROLES, backend: AgentBackendProtocol, tree: tuple[Repository, ...], alerts: NotificationSettingsProtocol) -> str | None:
+    """Plan → implement → review loop for a single task."""
     max_iterations = config.max_iterations
-    runtimes = role_runtimes(config.runtime, config.roles, mode.roles)
-    plans_dir = _artifact_dir(project_dir, mode, PLANS_DIRNAME)
-    output_dir = _artifact_dir(project_dir, mode, mode.verify.output_dirname)
-    plan_reviews_dir = _artifact_dir(project_dir, mode, PLAN_REVIEWS_DIRNAME)
-    reviews_dir = _artifact_dir(project_dir, mode, REVIEWS_DIRNAME)
+    runtimes = role_runtimes(config.runtime, config.roles, roles)
+    segment = _artifact_subdir(config.roadmap_path)
+    plans_dir = artifact_dir(project_dir, PLANS_DIRNAME, segment)
+    plan_reviews_dir = artifact_dir(project_dir, PLAN_REVIEWS_DIRNAME, segment)
+    reviews_dir = artifact_dir(project_dir, REVIEWS_DIRNAME, segment)
     plans_dir.mkdir(parents=True, exist_ok=True)
-    output_dir.mkdir(parents=True, exist_ok=True)
     plan_reviews_dir.mkdir(parents=True, exist_ok=True)
     reviews_dir.mkdir(parents=True, exist_ok=True)
 
-    roadmap_path = project_dir / ".ai-factory" / mode.roadmap_relpath
+    roadmap_path = project_dir / ".ai-factory" / config.roadmap_path
     seq = f"{task_index:02d}"
     plan_path = plans_dir / plan_name(seq, task.slug)
     print(f"\n{'='*60}")
-    print(f"{mode.header_label}: {task.title}")
+    print(f"TASK: {task.title}")
     print(f"{'='*60}")
 
     step, counter, plan_path = _detect_step(
-        seq, task.slug, plan_path, plan_reviews_dir, output_dir, mode.verify,
+        seq, task.slug, plan_path, plan_reviews_dir, reviews_dir,
         max_iterations=max_iterations, runtimes=runtimes,
         plan_review_iterations=config.plan_review_iterations, planning=config.planning,
     )
     seq = plan_path.stem.split("-", 1)[0]
-    stem = task_stem(seq, task.slug)
 
     sessions = _read_sessions(plan_path)
     if not sessions:
@@ -143,9 +106,8 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
     require_matching_bases(bases, tree, sidecar_path(plan_path))
 
     raw_boundary = sessions.get("step", "")
-    valid_boundary = _interpret_step(raw_boundary, mode.verify) is not None and _validate_sidecar_step(
-        raw_boundary, seq, task.slug, plan_reviews_dir, output_dir,
-        mode.verify.fail_tag, mode.verify.output_suffix,
+    valid_boundary = _interpret_step(raw_boundary) is not None and _validate_sidecar_step(
+        raw_boundary, seq, task.slug, plan_reviews_dir, reviews_dir,
     ) == raw_boundary
     boundary = raw_boundary if valid_boundary else {
         "plan": f"planning:{counter}",
@@ -163,10 +125,9 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
         _write_sessions(plan_path, {"bases": list(bases)})
 
     # Create agents
-    planner = mode.make_planner(project_dir, backend, mode.planner_prompt_name)
+    planner = make_planner(project_dir, backend)
     code_reviewer = CodeReviewer(project_dir, backend)
     implementer = Implementer(project_dir, backend)
-    verifier = mode.verify.make_verifier(code_reviewer, project_dir)
 
     planner.session_id = sessions["planner"] if "planner" in sessions else phase_session_id
     implementer.session_id = sessions.get("implementer")
@@ -221,48 +182,51 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
             )
             _write_session(plan_path, "step", f"planned:{attempt + 1}")
 
-    # Step 2-3: Implement → Verify loop
-    impl_start = counter if step in ("implement", mode.verify.step) else 1
+    # Step 2-3: Implement → Review loop
+    impl_start = counter if step in ("implement", "review") else 1
     for iteration in range(impl_start, max_iterations + 1):
-        if step == mode.verify.step and iteration == counter:
-            # Resuming mid-verify: implementation already done, go straight to verify
+        if step == "review" and iteration == counter:
+            # Resuming mid-review: implementation already done, go straight to review
             pass
         else:
             print(f"\n>>> IMPLEMENTING (iteration {iteration})...")
-            feedback_path = output_dir / (stem + mode.verify.output_suffix.format(n=iteration - 1)) if iteration > 1 else None
+            feedback_path = reviews_dir / review_name(seq, task.slug, iteration - 1) if iteration > 1 else None
             answer_path = reviews_dir / implementer_answer_name(seq, task.slug, iteration)
             implementer.implement(plan_path, answer_path, feedback_path=feedback_path, roadmap_path=roadmap_path, line_number=task.line_number)
             _write_session(plan_path, "step", f"implemented:{iteration}")
             _write_session(plan_path, "elapsed", str(int(time.monotonic() - task_start)))
 
-        print(f"\n>>> {mode.verify.running_header} (iteration {iteration})...")
-        iteration_states = share_iteration_state(project_dir, tree, plan_path, iteration, bases)
-        out_path = output_dir / (stem + mode.verify.output_suffix.format(n=iteration))
-        prev_out_path = None
+        print(f"\n>>> REVIEWING (iteration {iteration})...")
+        iteration_states = share_iteration_state(tree, plan_path, iteration, bases)
+        review_path = reviews_dir / review_name(seq, task.slug, iteration)
+        prev_review_path = None
         if iteration > 1:
-            prev = output_dir / (stem + mode.verify.output_suffix.format(n=iteration - 1))
+            prev = reviews_dir / review_name(seq, task.slug, iteration - 1)
             if prev.exists():
-                prev_out_path = prev
+                prev_review_path = prev
         implementer_answer = reviews_dir / implementer_answer_name(seq, task.slug, iteration)
-        passed = verifier.verify(plan_path, out_path, prev_out_path,
-                                 implementer_answer if implementer_answer.exists() else None,
-                                 iteration_states)
+        passed = code_reviewer.review(
+            plan_path, review_path,
+            prev_review_path=prev_review_path,
+            implementer_answer_path=implementer_answer if implementer_answer.exists() else None,
+            iteration_states=iteration_states,
+        )
         _write_session(plan_path, "elapsed", str(int(time.monotonic() - task_start)))
 
         if passed:
-            print(f">>> {mode.verify.pass_line.format(path=out_path)}")
+            print(f">>> REVIEW PASSED — see {review_path}")
             break
         else:
-            print(f">>> {mode.verify.fail_line.format(path=out_path)}")
-            _write_session(plan_path, "step", f"{mode.verify.fail_tag}{iteration}")
+            print(f">>> Review found issues — see {review_path}")
+            _write_session(plan_path, "step", f"review_failed:{iteration}")
             if iteration == max_iterations:
                 raise PipelineStopError(
-                    mode.verify.max_iterations_message.format(n=max_iterations, path=out_path, content=_read_artifact(out_path))
+                    f"Implement failed\n\nLast review: {review_path}\n\n{_read_artifact(review_path)}"
                 )
 
     # Step 4: Mark done + commit
     elapsed = int(time.monotonic() - task_start)
-    land_task(project_dir, tree, roadmap_path, task, plan_path, elapsed)
+    land_task(tree, roadmap_path, task, plan_path, elapsed)
     state.tasks_done += 1  # a landing that raised leaves the task uncounted
     remove_task(project_dir, plan_path, task_call_prefixes(plan_path.stem))  # a sweep of the files of all the task's calls, answered or not
     report(alerts, Outcome.TASK_DONE, project_dir.name, task.title, _run_summary())
@@ -273,7 +237,7 @@ def process_task(project_dir: Path, task, task_index: int, config: OrchestratorC
 
 
 def _run_dynamic_loop(
-    project_dir: Path, roadmap_path: Path, config: OrchestratorConfig, process_fn, mode: Mode, *,
+    project_dir: Path, config: OrchestratorConfig, process_fn, *,
     alerts: NotificationSettingsProtocol,
 ) -> None:
     """Dynamically re-scan the roadmap before each task, always running the first unchecked one.
@@ -281,7 +245,8 @@ def _run_dynamic_loop(
     Ends when the queue is empty, setting `queue_exhausted`, or at a requested
     stop, a person's or the usage watcher's, which outranks an empty queue.
     """
-    plans_dir = _artifact_dir(project_dir, mode, PLANS_DIRNAME)
+    roadmap_path = project_dir / ".ai-factory" / config.roadmap_path
+    plans_dir = artifact_dir(project_dir, PLANS_DIRNAME, _artifact_subdir(config.roadmap_path))
     plans_dir.mkdir(parents=True, exist_ok=True)
     phase_sessions_enabled = config.enable_phase_sessions
 

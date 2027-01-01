@@ -17,9 +17,9 @@ from tests.run_tree import build
 REPO = Path(__file__).resolve().parents[1]
 
 ALPHA = r"""{
-  "version": 4,
+  "version": 5,
   "scope": "task",
-  "roadmap": "ROADMAP",
+  "roadmap": "dana",
   "task": {
     "address": "1.1",
     "title": "1.1 — Alpha",
@@ -44,7 +44,7 @@ ALPHA = r"""{
         },
         {
           "round": 2,
-          "text": "An earlier attempt of this task stopped here once.\n\n## Deferred observations\n\n- Affects: unknown — The greeting module holds no word of the licence its helper wraps. [dismissed]\n- Affects: Phase 2 — The doorway's width is a later phase's own concern. [promoted → .ai-factory/ROADMAP.md]\n\n## Escalation\n\n- A leftover stop the resumed task walked past.\n\nESCALATION\n"
+          "text": "An earlier attempt of this task stopped here once.\n\n## Deferred observations\n\n- Affects: unknown — The greeting module holds no word of the licence its helper wraps. [dismissed]\n- Affects: Phase 2 — The doorway's width is a later phase's own concern. [promoted → .ai-factory/roadmaps/dana.md]\n\n## Escalation\n\n- A leftover stop the resumed task walked past.\n\nESCALATION\n"
         }
       ]
     },
@@ -70,7 +70,7 @@ ALPHA = r"""{
   "escalation": null,
   "observations": [
     {
-      "entry": "d1d68a294e0dcd71f5634cbf2ef9006874c82ef6f471e09598ac435a0affaa9b",
+      "entry": "9201f41a514166241eb204521fa0a258ecf921fb6cea55679e85de2fe217bee6",
       "affects": "unknown",
       "text": "The greeting module holds no word of the licence its helper wraps.",
       "sources": [
@@ -88,7 +88,7 @@ ALPHA = r"""{
       }
     },
     {
-      "entry": "14ff5da6375ce8c769aca277560f8a6dd75ec572121edc0e2d43adc17d2e9c43",
+      "entry": "a28afe50d5816c125eb6716722363090c1ee5ac1105818b1d88b8e3f251e076d",
       "affects": "Phase 2",
       "text": "The doorway's width is a later phase's own concern.",
       "sources": [
@@ -102,7 +102,7 @@ ALPHA = r"""{
       }
     },
     {
-      "entry": "d15fb7d6629c8d96efd7a365939134f8df49295f57c46fd85df1c6274695746a",
+      "entry": "993654d4bbfcdb4ddfc4c08d1008852b690ae5a70da03f98965c5463601c38a8",
       "affects": ".ai-factory/specs/trickster77777/0288-deferred-observations-are-read-as-entries-with-dispositions.md",
       "text": "The reading joins an entry by its affects and its text only, where the skills joined them by gist.\n  A remark reworded in a later review is another entry.",
       "sources": [
@@ -124,9 +124,9 @@ ALPHA = r"""{
 """
 
 BETA = r"""{
-  "version": 4,
+  "version": 5,
   "scope": "task",
-  "roadmap": "ROADMAP",
+  "roadmap": "dana",
   "task": {
     "address": "1.2",
     "title": "1.2 — Beta",
@@ -165,7 +165,7 @@ BETA = r"""{
       "rounds": [
         {
           "round": 1,
-          "text": "## Review\n\nThe lock helper is sound, but the licence of the helper it wraps is not\nsomething the reviewer can choose for the project.\n\n## Deferred observations\n\n- Affects: Phase 2 — The doorway's width belongs to a later phase's plan. [routed → .ai-factory/ROADMAP.md § Phase 2]\n- Affects: .ai-factory/specs/trickster77777/0285-the-skills-reach-a-runs-data-only-through-the-orchestrators-commands.md — The commands' deposit needs its writer spelled. [routed → .ai-factory/specs/trickster77777/0290-orchestrator-dispose-and-the-closure-deposit.md]\n- Affects: unknown — An old note whose marker no live vocabulary names. [audit-corroborated]\n\n## Escalation\n\n- The licence of the wrapped helper is a decision outside the reviewer's authority.\n- The decision belongs to whoever holds the project.\n\nESCALATION\n"
+          "text": "## Review\n\nThe lock helper is sound, but the licence of the helper it wraps is not\nsomething the reviewer can choose for the project.\n\n## Deferred observations\n\n- Affects: Phase 2 — The doorway's width belongs to a later phase's plan. [routed → .ai-factory/roadmaps/dana.md § Phase 2]\n- Affects: .ai-factory/specs/trickster77777/0285-the-skills-reach-a-runs-data-only-through-the-orchestrators-commands.md — The commands' deposit needs its writer spelled. [routed → .ai-factory/specs/trickster77777/0290-orchestrator-dispose-and-the-closure-deposit.md]\n- Affects: unknown — An old note whose marker no live vocabulary names. [audit-corroborated]\n\n## Escalation\n\n- The licence of the wrapped helper is a decision outside the reviewer's authority.\n- The decision belongs to whoever holds the project.\n\nESCALATION\n"
         }
       ]
     }
@@ -178,7 +178,7 @@ BETA = r"""{
   },
   "observations": [
     {
-      "entry": "2ebb04be9f304b70aea0acabfd19e482ec451498344cd814bb558f0455db1086",
+      "entry": "cb6c6c652201c2d11c392a776fbe17d49ca4b5af60386eaee93e0b9b2a6e7902",
       "affects": "Phase 2",
       "text": "The doorway's width belongs to a later phase's plan.",
       "sources": [
@@ -192,7 +192,7 @@ BETA = r"""{
       }
     },
     {
-      "entry": "967fc759a94a680659026b874894b631ca8568d5d0c580fcbe14a769e4c813af",
+      "entry": "5b6400021b2ca92be651a3abf79ce0566c4cf7657fc53fd61f73517034e3407d",
       "affects": ".ai-factory/specs/trickster77777/0285-the-skills-reach-a-runs-data-only-through-the-orchestrators-commands.md",
       "text": "The commands' deposit needs its writer spelled.",
       "sources": [
@@ -209,7 +209,7 @@ BETA = r"""{
       }
     },
     {
-      "entry": "e5403ac051e860900bb4655524fc856b4aa5b37831a1c9afd861ac344f954368",
+      "entry": "328548dfb6e81838ab890abf72b6d455bdd2334384fd645f23f911d51c111222",
       "affects": "unknown",
       "text": "An old note whose marker no live vocabulary names.",
       "sources": [
@@ -232,9 +232,9 @@ BETA = r"""{
 """
 
 DELTA = r"""{
-  "version": 4,
+  "version": 5,
   "scope": "task",
-  "roadmap": "ROADMAP",
+  "roadmap": "dana",
   "task": {
     "address": "1.4",
     "title": "1.4 — Delta",
@@ -248,9 +248,9 @@ DELTA = r"""{
 """
 
 PHASE_ONE = r"""{
-  "version": 4,
+  "version": 5,
   "scope": "phase",
-  "roadmap": "ROADMAP",
+  "roadmap": "dana",
   "phase": 1,
   "tasks": [
     {
@@ -260,7 +260,7 @@ PHASE_ONE = r"""{
       "escalation": null,
       "observations": [
         {
-          "entry": "d1d68a294e0dcd71f5634cbf2ef9006874c82ef6f471e09598ac435a0affaa9b",
+          "entry": "9201f41a514166241eb204521fa0a258ecf921fb6cea55679e85de2fe217bee6",
           "affects": "unknown",
           "text": "The greeting module holds no word of the licence its helper wraps.",
           "sources": [
@@ -278,7 +278,7 @@ PHASE_ONE = r"""{
           }
         },
         {
-          "entry": "14ff5da6375ce8c769aca277560f8a6dd75ec572121edc0e2d43adc17d2e9c43",
+          "entry": "a28afe50d5816c125eb6716722363090c1ee5ac1105818b1d88b8e3f251e076d",
           "affects": "Phase 2",
           "text": "The doorway's width is a later phase's own concern.",
           "sources": [
@@ -292,7 +292,7 @@ PHASE_ONE = r"""{
           }
         },
         {
-          "entry": "d15fb7d6629c8d96efd7a365939134f8df49295f57c46fd85df1c6274695746a",
+          "entry": "993654d4bbfcdb4ddfc4c08d1008852b690ae5a70da03f98965c5463601c38a8",
           "affects": ".ai-factory/specs/trickster77777/0288-deferred-observations-are-read-as-entries-with-dispositions.md",
           "text": "The reading joins an entry by its affects and its text only, where the skills joined them by gist.\n  A remark reworded in a later review is another entry.",
           "sources": [
@@ -329,7 +329,7 @@ PHASE_ONE = r"""{
       },
       "observations": [
         {
-          "entry": "2ebb04be9f304b70aea0acabfd19e482ec451498344cd814bb558f0455db1086",
+          "entry": "cb6c6c652201c2d11c392a776fbe17d49ca4b5af60386eaee93e0b9b2a6e7902",
           "affects": "Phase 2",
           "text": "The doorway's width belongs to a later phase's plan.",
           "sources": [
@@ -343,7 +343,7 @@ PHASE_ONE = r"""{
           }
         },
         {
-          "entry": "967fc759a94a680659026b874894b631ca8568d5d0c580fcbe14a769e4c813af",
+          "entry": "5b6400021b2ca92be651a3abf79ce0566c4cf7657fc53fd61f73517034e3407d",
           "affects": ".ai-factory/specs/trickster77777/0285-the-skills-reach-a-runs-data-only-through-the-orchestrators-commands.md",
           "text": "The commands' deposit needs its writer spelled.",
           "sources": [
@@ -360,7 +360,7 @@ PHASE_ONE = r"""{
           }
         },
         {
-          "entry": "e5403ac051e860900bb4655524fc856b4aa5b37831a1c9afd861ac344f954368",
+          "entry": "328548dfb6e81838ab890abf72b6d455bdd2334384fd645f23f911d51c111222",
           "affects": "unknown",
           "text": "An old note whose marker no live vocabulary names.",
           "sources": [
@@ -394,7 +394,7 @@ PHASE_ONE = r"""{
 """
 
 ETA = r"""{
-  "version": 4,
+  "version": 5,
   "scope": "task",
   "roadmap": "named",
   "task": {
@@ -455,7 +455,7 @@ ETA = r"""{
 """
 
 def _show(
-    root: Path, *arguments: str, roadmap: str | None = "ROADMAP", cwd: Path = REPO,
+    root: Path, *arguments: str, roadmap: str | None = "dana", cwd: Path = REPO,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the command as a client runs it, against the tree built under
     `root`, with the machine's base the tree carries and git's
@@ -516,14 +516,14 @@ def test_a_scenario_task_s_escalation_names_the_scenario_s_role(tmp_path):
     task is escalated, and names the role as the scenario spells it."""
     project = _project(tmp_path)
     factory = project / ".ai-factory"
-    tasks = parse_roadmap(factory / "ROADMAP.md", keep_after_breakpoint=True).tasks
+    tasks = parse_roadmap(factory / "roadmaps" / "dana.md", keep_after_breakpoint=True).tasks
     [delta] = [task for task in tasks if task.address == "1.4"]
     stem = f"05-{delta.slug}"
-    review = factory / "reviews" / f"{stem}-review-1.md"
+    review = factory / "reviews" / "dana" / f"{stem}-review-1.md"
     section = "## Escalation\n\nWhich lock does the door take?\n\nESCALATION"
     review.write_text(f"The lock is undecided.\n\n{section}\n", encoding="utf-8")
-    (factory / "plans" / f"{stem}.md").write_text("# Plan: 1.4 — Delta\n", encoding="utf-8")
-    (factory / "plans" / f"{stem}.json").write_text(json.dumps({
+    (factory / "plans" / "dana" / f"{stem}.md").write_text("# Plan: 1.4 — Delta\n", encoding="utf-8")
+    (factory / "plans" / "dana" / f"{stem}.json").write_text(json.dumps({
         "bases": ["0" * 40],
         "engine": "scenario",
         "rounds": {"review": [["0-cycle", "1", "0-reviewer"]]},

@@ -2,6 +2,22 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
+## sakshi-v0.10.0 — 2027-01-01
+
+The script `retrospective` counts finished tasks in the roadmaps of `.ai-factory/roadmaps/` alone. It no longer reads `.ai-factory/ROADMAP.md`, which the orchestrator has given up in its `v4.0.0`. And Sakshi no longer runs out of open files when he holds many heads.
+
+**How far this was tried.** The count was taken on four real memories, one of them with an old `ROADMAP.md` alone, which gave none. The script was not run for a live head. The limit of open files was tried on a Mac: his start, run by launchd in a throwaway folder, went from 256 to 4096 and held 200 child processes with 408 files open. He was also started and stopped whole there, with no head. Not tried: many live heads under the new limit, and Linux. No test suite was run.
+
+**What to do on upgrade**
+
+- **machine** — If `sakshi.json` has a line with `sakshi script retrospective`, first move the roadmap of each repository on it, as the orchestrator's `v4.0.0` has it. The version you have counts both places, so nothing is lost while you do. A repository that is not moved is counted without its `ROADMAP.md`, and its finished tasks call for no retrospective. If you move it only after this update, your builder may be told a second time of tasks it was told of before.
+- **machine** — Install the new tag as [the README](packages/sakshi/README.md#updating) has it, then call `sakshi setup`, and `sakshi setup --restart` in a terminal. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs, and call `sakshi setup` and the restart once, after all their changes to `sakshi.json`.
+
+**What changed**
+
+- **Only roadmaps in `roadmaps/` are counted.**
+- **Sakshi raises his own limit of open files to 4096 at his start,** where it is lower. Each head and each hand takes two, and a service on macOS is given 256, so at somewhat over a hundred heads and hands together there was no room left. What failed then was whatever opened a file next, such as your scripts at the end of a turn: the log says `Too many open files`. You have nothing to set for it, and it holds from the restart above on.
+
 ## sakshi-v0.9.0 — 2026-12-30
 
 The script `retrospective` now tells the head that a repository's own settings name as its builder, wherever that head lives. So a head that leads a second repository from its own is told of both, and a head that works alone is told as well. Until now it told only a head with the role `builder` on record, and only of the repository that head lives in.

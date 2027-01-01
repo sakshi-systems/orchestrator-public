@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
-from .artifact_layout import PLAN_REVIEWS_DIRNAME, PLANS_DIRNAME, REVIEWS_DIRNAME, artifact_dir
+from .artifact_layout import PLAN_REVIEWS_DIRNAME, PLANS_DIRNAME, REVIEWS_DIRNAME
 
 POLL_SECONDS = 2
 
@@ -149,19 +149,16 @@ def remove_task(project_dir: Path, plan_path: Path, prefixes: tuple[str, ...]) -
     """Remove the task's exchange files under its roadmap's artifact segment.
 
     In the exchange's `plans`, `plan-reviews` and `reviews` directories under
-    the segment — `plan_path`'s directory relative to `<project>/.ai-factory/
-    plans` — every file whose name begins with one of `prefixes`, which the
-    caller names, and nothing else. A directory that does not exist is not an
-    error, and nothing that does not exist is removed. Within each directory
-    the messages go first and then the rest, so a sweep stopped in the middle
-    leaves no message whose answer is gone.
+    the segment — the name of `plan_path`'s own folder, always there — every
+    file whose name begins with one of `prefixes`, which the caller names, and
+    nothing else. A directory that does not exist is not an error, and nothing
+    that does not exist is removed. Within each directory the messages go first
+    and then the rest, so a sweep stopped in the middle leaves no message whose
+    answer is gone.
     """
     root = exchange_root(project_dir)
-    segment = plan_path.parent.relative_to(artifact_dir(project_dir, PLANS_DIRNAME, None))
     for name in _DIRS:
-        directory = root / name
-        if segment.parts:
-            directory = directory.joinpath(*segment.parts)
+        directory = root / name / plan_path.parent.name
         if not directory.is_dir():
             continue
         taken = [entry for entry in directory.iterdir() if entry.name.startswith(prefixes)]

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .artifact_layout import plan_review_name, plan_review_pattern, sidecar_path, task_stem
+from .artifact_layout import plan_review_name, plan_review_pattern, review_name, sidecar_path
 from .errors import HaltError
-from .ports import VerifyKind
 from .protocol import PLAN_REVIEW_PASS, _has_signal, _read_artifact, _read_sessions, select_task_group
 
 
@@ -63,9 +62,7 @@ def _check_attempt(label: str, attempt: int, bound: int, setting: str, value: in
         )
 
 
-def _interpret_step(
-    step_value: str, verify: VerifyKind,
-) -> tuple[str, int, int | None] | None:
+def _interpret_step(step_value: str) -> tuple[str, int, int | None] | None:
     """Map a recognized sidecar step to (dispatch_step, next_attempt, explicit_counter).
 
     This is the only step -> dispatch map. Returns None for an empty or unrecognized value.
@@ -84,9 +81,9 @@ def _interpret_step(
         return ("implement", 1, None)
     if step_value.startswith("implemented:"):
         n = _parse_counter(step_value, "implemented:")
-        return (verify.step, n, n)
-    if step_value.startswith(verify.fail_tag):
-        n = _parse_counter(step_value, verify.fail_tag)
+        return ("review", n, n)
+    if step_value.startswith("review_failed:"):
+        n = _parse_counter(step_value, "review_failed:")
         return ("implement", n + 1, n)
     if step_value == "escalated":
         return ("escalated", 0, None)
@@ -98,16 +95,14 @@ def _validate_sidecar_step(
     seq: str,
     slug: str,
     plan_reviews_dir: Path,
-    artifact_dir: Path,
-    fail_prefix: str,
-    fail_suffix: str,
+    reviews_dir: Path,
 ) -> str:
     """Return step_value if the referenced artifact exists on disk, or "" if stale.
 
     Clears step_value when:
     - plan_review_failed:N and the corresponding plan-review file is missing.
     - plan_reviewed and no plan-review file carries PLAN_REVIEW_PASS as an exact line among its last five lines.
-    - <fail_prefix>N and the corresponding artifact (artifact_dir / seq-slug<fail_suffix>) is missing.
+    - review_failed:N and the corresponding review file is missing.
     planned:N and implemented:N are structurally valid whenever N parses — they
     carry no artifact reference to check against disk.
     escalated is always valid — a terminal, unindexed step with no artifact to check against disk.
@@ -134,9 +129,9 @@ def _validate_sidecar_step(
         ):
             return ""
         return step_value
-    if step_value.startswith(fail_prefix):
-        n = _parse_counter(step_value, fail_prefix)
-        if not (artifact_dir / (task_stem(seq, slug) + fail_suffix.format(n=n))).exists():
+    if step_value.startswith("review_failed:"):
+        n = _parse_counter(step_value, "review_failed:")
+        if not (reviews_dir / review_name(seq, slug, n)).exists():
             return ""
         return step_value
     if step_value == "escalated":
@@ -147,12 +142,12 @@ def _validate_sidecar_step(
 
 def _detect_step(
     seq: str, slug: str,
-    plan_path: Path, plan_reviews_dir: Path, output_dir: Path,
-    verify: VerifyKind, *, max_iterations: int, runtimes: dict[str, dict[str, str]], plan_review_iterations: int, planning: bool = True,
+    plan_path: Path, plan_reviews_dir: Path, reviews_dir: Path,
+    *, max_iterations: int, runtimes: dict[str, dict[str, str]], plan_review_iterations: int, planning: bool = True,
 ) -> tuple[str, int, Path]:
     """Detect where a previous run stopped and return (step, counter, plan_path) to resume from.
 
-    Steps: "plan", "plan_review", "implement", <verify.step>, "escalated".
+    Steps: "plan", "plan_review", "implement", "review", "escalated".
     Counter is the attempt/iteration number to use next.
     A selected record that names an engine is the scenario engine's task and halts before
     anything else of it is read.
@@ -202,7 +197,7 @@ def _detect_step(
     if "runtime" not in sessions and not plan_path.exists():
         raise HaltError(f"Resume record has no legacy plan\n{sidecar_path(plan_path)}")
 
-    interpreted = _interpret_step(raw, verify)
+    interpreted = _interpret_step(raw)
     if interpreted is None and "runtime" in sessions:
         raise HaltError(f"Resume record has no usable explicit step\n{sidecar_path(plan_path)}\n{raw!r}")
     if interpreted is not None:
@@ -215,10 +210,7 @@ def _detect_step(
     if not plan_path.exists():
         raise HaltError(f"Resume boundary has no plan\n{plan_path}\n{raw!r}")
 
-    step_value = _validate_sidecar_step(
-        raw, seq, slug, plan_reviews_dir, output_dir,
-        verify.fail_tag, verify.output_suffix,
-    )
+    step_value = _validate_sidecar_step(raw, seq, slug, plan_reviews_dir, reviews_dir)
     if step_value and interpreted is not None:
         dispatch_step, next_attempt, _ = interpreted
         return (dispatch_step, next_attempt, plan_path)
