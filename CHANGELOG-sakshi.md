@@ -2,7 +2,7 @@
 
 Every release of Sakshi, newest first. The orchestrator, the other product of this repository, has [its own](CHANGELOG.md). Each entry has the same two parts. **What to do on upgrade** says what a release asks of whoever runs Sakshi; it is always there, and says "Nothing" where a release asks nothing. Every step is made once on each machine and is marked `**machine**`: no project is written for Sakshi's version. **What changed** says what the release is.
 
-## sakshi-v0.11.0 — 2027-01-01
+## sakshi-v0.11.0 — 2027-01-02
 
 Sakshi loads a head when somebody needs it, and carries the letters between heads. After his start most heads on his list take no memory until a letter comes for one or its chat is opened. And a head on Claude or Codex writes to any other head on the list by a tool that Sakshi gives it, `tell`.
 

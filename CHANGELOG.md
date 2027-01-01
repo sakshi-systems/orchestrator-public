@@ -13,7 +13,7 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
-## v5.0.0 — 2027-01-01
+## v5.0.0 — 2027-01-02
 
 A run reaches a head through Sakshi alone. Where your settings say `"runtime": "head"`, that is now always the head that [Sakshi](packages/sakshi/README.md) holds by that folder: the run asks him about it before its first step and gives him every letter to it. Until now a run read the head's `address.json` and wrote to its session itself. A run whose settings name no head needs no Sakshi, and nothing changes for it but the surface.
 
