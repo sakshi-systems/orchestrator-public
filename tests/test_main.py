@@ -2732,9 +2732,7 @@ def test_the_shipped_task_answers_each_stop_with_its_alert_and_then_a_rescue(tmp
 
 
 # The atom's steps of the shipped `decompose`, in its order.
-_DECOMPOSE_STEPS = (
-    "aif-docs", "roadmap-decompose", "roadmap-outline-fine", "roadmap-decompose-skeleton",
-)
+_DECOMPOSE_STEPS = ("roadmap-decompose", "roadmap-outline-fine", "roadmap-decompose-skeleton")
 _DECOMPOSE_PLACES = tuple(f"{index}-atom" for index in range(len(_DECOMPOSE_STEPS)))
 
 
@@ -2820,7 +2818,7 @@ def test_the_shipped_decompose_asks_each_step_once_then_commits(completion_env, 
 
     assert ran == [
         *(call for place in _DECOMPOSE_PLACES for call in _atom_places(place)),
-        "4-commit",
+        "3-commit",
     ]
     _assert_completion(env, "SUCCESS")
 
@@ -2851,12 +2849,12 @@ def test_the_shipped_ticket_loads_with_every_scenario_and_template_it_calls(tmp_
     )
 
     assert {entry.name for entry in loaded.scenarios} == {
-        "ticket", "decompose", "atom", "implement", "task", "planning", "build", "rescue", "close-phase",
+        "ticket", "outline", "deepen", "pages", "decompose", "atom", "implement", "task", "planning", "build", "rescue", "close-phase",
     }
     assert loaded.templates == {
         name: TEMPLATES_DIR / name for name in (
-            "ticket-branch.md", "ticket-pull-request.md", "draft.md", "write.md", "planner.md",
-            "plan-review.md", "implementer.md", "reviewer.md", "closure.md", "rescue.md",
+            "ticket-branch.md", "ticket-pull-request.md", "draft.md", "write.md", "deepen-draft.md",
+            "pages-draft.md", "planner.md", "plan-review.md", "implementer.md", "reviewer.md", "closure.md", "rescue.md",
         )
     }
 
@@ -2881,6 +2879,16 @@ def _run_ticket(env, monkeypatch, ran, phases, branch_answer="The branch is tick
     )
 
 
+# The steps of the shipped `outline` as the shipped `ticket` calls it: each
+# one's place and the skill its calls name.
+_TICKET_OUTLINE = (
+    ("1-outline/0-atom", "roadmap-outline"),
+    ("1-outline/1-deepen", "roadmap-outline-deep"),
+    ("1-outline/2-pages", "aif-docs"),
+)
+_TICKET_OUTLINE_PLACES = [call for place, _ in _TICKET_OUTLINE for call in _atom_places(place)]
+
+
 def _ticket_pass_places(number):
     """The places of the role calls and commands of one pass over a ticket's
     phase: it is decomposed, built, and the next one is looked for."""
@@ -2891,7 +2899,7 @@ def _ticket_pass_places(number):
             for place in _DECOMPOSE_PLACES
             for call in _atom_places(f"{under}/0-decompose/{place}")
         ),
-        f"{under}/0-decompose/4-commit",
+        f"{under}/0-decompose/3-commit",
         f"{under}/1-implement/0-cycle/1/0-next-task",
         f"{under}/2-next-phase",
     ]
@@ -2906,15 +2914,16 @@ def test_the_shipped_ticket_goes_over_its_phases_until_none_waits_then_opens_the
     backend = _run_ticket(env, monkeypatch, ran, iter(["phase", "no-phase"]))
 
     assert ran == [
-        "0-builder", *_atom_places("1-atom"), *_ticket_pass_places(1), *_ticket_pass_places(2),
+        "0-builder", *_TICKET_OUTLINE_PLACES, *_ticket_pass_places(1), *_ticket_pass_places(2),
         "3-builder", "4-commit",
     ]
     _assert_completion(env, "SUCCESS")
     prompts = {call.exchange: call.prompt for call in backend.calls}
     for place in ("0-builder", "3-builder"):
         assert "the target `issue-45` of the roadmap `alice`" in prompts[place], place
-    for place in _atom_places("1-atom"):
-        assert "Use the skill `roadmap-outline`." in prompts[place], place
+    for step_place, skill in _TICKET_OUTLINE:
+        for place in _atom_places(step_place):
+            assert f"Use the skill `{skill}`." in prompts[place], place
 
 
 def test_the_shipped_ticket_whose_phases_never_end_is_exhausted_after_the_shipped_bound(
@@ -2929,7 +2938,7 @@ def test_the_shipped_ticket_whose_phases_never_end_is_exhausted_after_the_shippe
     assert caught.value.code == 0
     passes = range(1, env.scenario_settings.bounds["phases"] + 1)
     assert ran == [
-        "0-builder", *_atom_places("1-atom"),
+        "0-builder", *_TICKET_OUTLINE_PLACES,
         *(place for number in passes for place in _ticket_pass_places(number)),
     ]
     assert env.reports == [Outcome.UNCONVERGED]

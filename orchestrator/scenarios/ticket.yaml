@@ -4,8 +4,7 @@ summary: "{tasks} tasks done"
 steps:
   - role: builder
     template: ticket-branch.md
-  - scenario: atom
-    arguments: {step: roadmap-outline}
+  - scenario: outline                   # its phases, whether the code is ready for them, and their docs
   - cycle:
       until: no-phase
       bound: phases

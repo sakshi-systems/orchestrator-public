@@ -1,17 +1,15 @@
 # The decompose scenario
 
-The decompose scenario takes a phase that stands and leaves it ready for a run: its docs are written, its tasks and their specs are cut, its skeleton is judged, and all of it is committed. Each step is drafted, read by the team and written by [the atom](atom-scenario.md). It is the first of the two scenarios a phase goes through; [the implement scenario](implement-scenario.md) is the second, and neither starts the other; [the ticket scenario](ticket-scenario.md) calls both.
+The decompose scenario takes a phase that stands, its docs written, and leaves it ready for a run: its tasks and their specs are cut, its skeleton is judged, and all of it is committed. Each step is drafted, read by the team and written by [the atom](atom-scenario.md). It stands between [the outline scenario](outline-scenario.md), which a phase comes from, and [the implement scenario](implement-scenario.md), which builds it. None of the three starts another; [the ticket scenario](ticket-scenario.md) calls them all.
 
 It is written only in the [scenario engine](scenario-engine.md)'s constructs, so what a phase, a doc or a task is stands in the lenses the atom's calls name, and nowhere in the file or the engine.
 
 ## The file
 
 ```yaml
-# decompose: one phase that stands: its docs, its tasks, the finer phases they fall into, and their skeleton
+# decompose: one phase that stands, with its docs: its tasks, the finer phases they fall into, and their skeleton
 arguments: [roadmap, target]
 steps:
-  - scenario: atom
-    arguments: {step: aif-docs}
   - scenario: atom
     arguments: {step: roadmap-decompose}
   - scenario: atom
@@ -31,9 +29,7 @@ orchestrator-launch run decompose /path/to/project --arg roadmap=alice --arg tar
 
 ## The steps
 
-Each step is asked once.
-
-**The docs** of the phase come first, in a step of their own, so that the tasks are cut against docs the team has thought through.
+Each step is asked once. The docs are none of them: [the outline scenario](outline-scenario.md) writes them for the whole group, so the tasks are cut against docs the team has thought through already.
 
 **The tasks** are cut from the phase and its docs. This step judges no phase.
 
@@ -49,7 +45,7 @@ Each step is asked once.
 
 ## A ticket
 
-A ticket's phases are made before `decompose` is called for it, by [the ticket scenario](ticket-scenario.md) or by [the atom](atom-scenario.md) with the outline's lens. `decompose` with `issue-<N>` then takes the first of them that has not landed.
+A ticket's phases are made before `decompose` is called for it, by [the outline scenario](outline-scenario.md), which [the ticket scenario](ticket-scenario.md) calls. `decompose` with `issue-<N>` then takes the first of them that has not landed.
 
 ## Its settings
 
@@ -66,7 +62,8 @@ A phase that lies below the roadmap's `---STOP---` is decomposed there and not r
 ## Its limits
 
 - **Nothing checks that a step was done.** The run reads the tokens of the answers and nothing on disk, in the roadmap or in the docs.
-- **A phase outlined long ago is asked by nobody whether it is one capability.** Who takes one up runs the atom with the outline's lens on it first. The finer outline still asks after the tasks.
+- **A phase outlined long ago is asked by nobody whether it is one capability,** nor whether its docs still hold. Who takes one up runs [the outline](outline-scenario.md) over it first. The finer outline still asks after the tasks.
+- **It writes no docs.** A phase that came by no outline may have none, or one that stands may have outrun its page. Where only the docs are missing, [the atom](atom-scenario.md) with `step=aif-docs` writes them before the phase is cut.
 - **The finer outline is asked once.** A first phase that is still too large for its run goes on to it.
 
 A team that wants another order writes its own `decompose`, which runs in place of the shipped one ([The scenario engine](scenario-engine.md)).

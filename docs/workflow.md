@@ -11,7 +11,7 @@ Work starts in conversation with the team's heads, through the skills of the pla
 - the docs step writes the governing spec each phase is built against;
 - `/roadmap-decompose` cuts a phase into atomic tasks, each a contract line in the roadmap and a task spec beside it.
 
-A task is decomposed precisely enough that the planner never guesses intent ([Target project](shared-services/reference/target-project.md#task-format)). A phase that stands can also be run through the team, from its docs to its tasks and their skeleton ([The decompose scenario](scenario-engine/decompose-scenario.md)), and so can one step alone, the builder drafting it, the team reading the draft and the builder mending and committing it ([The atom scenario](scenario-engine/atom-scenario.md)).
+A task is decomposed precisely enough that the planner never guesses intent ([Target project](shared-services/reference/target-project.md#task-format)). Phases can be outlined through the team by one line, out of a talk or a ticket, with the question whether the code is ready for them and with their docs ([The outline scenario](scenario-engine/outline-scenario.md)). A phase that stands can also be run through the team, into its tasks and their skeleton ([The decompose scenario](scenario-engine/decompose-scenario.md)), and so can one step alone, the builder drafting it, the team reading the draft and the builder mending and committing it ([The atom scenario](scenario-engine/atom-scenario.md)).
 
 ## Running it
 

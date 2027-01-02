@@ -52,6 +52,7 @@ Start with [Workflow](docs/workflow.md), the working pattern from filling a road
 | [The ticket scenario](docs/scenario-engine/ticket-scenario.md) | A ticket's work from its branch to its pull request |
 | [The retrospective scenario](docs/scenario-engine/retrospective-scenario.md) | The memory read, distilled and cleaned by the whole team |
 | [The prune scenario](docs/scenario-engine/prune-scenario.md) | What is closed leaves the memory, its features named |
+| [The outline scenario](docs/scenario-engine/outline-scenario.md) | A talk or a ticket made into phases, their code asked about, their docs written |
 | [The atom scenario](docs/scenario-engine/atom-scenario.md) | One step of planning drafted, read by the team and committed |
 | [Usage limits](docs/shared-services/usage-limits.md) | Session and weekly usage thresholds |
 | [A task's record and its resume](docs/shared-services/resume.md) | What a task's record holds and how a run resumes from it |

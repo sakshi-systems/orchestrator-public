@@ -1,0 +1,9 @@
+# Whether the code is ready for a group of phases: a file of its own, so that it has readers of its own
+arguments: [step, roadmap, target]
+steps:
+  - role: builder                       # drafts it with his hand, where it will stand
+    template: deepen-draft.md
+    name: draft
+  - role: builder                       # has the team read the draft, mends it by their readings, and commits
+    template: write.md
+    name: group

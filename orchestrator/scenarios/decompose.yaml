@@ -1,8 +1,6 @@
-# decompose: one phase that stands: its docs, its tasks, the finer phases they fall into, and their skeleton
+# decompose: one phase that stands, with its docs: its tasks, the finer phases they fall into, and their skeleton
 arguments: [roadmap, target]
 steps:
-  - scenario: atom
-    arguments: {step: aif-docs}
   - scenario: atom
     arguments: {step: roadmap-decompose}
   - scenario: atom

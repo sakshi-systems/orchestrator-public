@@ -26,4 +26,4 @@ Where the work cannot go on without such a choice, commit nothing and answer `ES
 
 Otherwise commit all that stands in the project and in its memory, by the skill `committing`, also where there was nothing to write.
 
-Your answer, and your chat with the owner, say what stands now, and what of the readings you did not follow and why.
+Your answer, and your chat with the owner, say what stands now, and what of the readings you did not follow and why. Where the step is `roadmap-outline-deep`, your answer also lists the phases of the target by their numbers, in their order, and says which of them it added: the docs are written by that list.

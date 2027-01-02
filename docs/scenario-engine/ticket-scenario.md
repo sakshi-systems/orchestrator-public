@@ -1,6 +1,6 @@
 # The ticket scenario
 
-The ticket scenario takes a ticket and leaves a pull request, with no person between the two: a branch, the ticket's phases outlined, then decomposed and built one after another, and the pull request. Where a choice is only the owner's, the ticket says so and the run stops. It calls [the atom](atom-scenario.md), [the decompose scenario](decompose-scenario.md) and [the implement scenario](implement-scenario.md) as its steps and adds nothing to any of them.
+The ticket scenario takes a ticket and leaves a pull request, with no person between the two: a branch, the ticket's phases outlined, then decomposed and built one after another, and the pull request. Where a choice is only the owner's, the ticket says so and the run stops. It calls [the outline scenario](outline-scenario.md), [the decompose scenario](decompose-scenario.md) and [the implement scenario](implement-scenario.md) as its steps and adds nothing to any of them.
 
 It is written only in the [scenario engine](scenario-engine.md)'s constructs. The engine knows no ticket: `target` is an argument it does not read.
 
@@ -13,8 +13,7 @@ summary: "{tasks} tasks done"
 steps:
   - role: builder
     template: ticket-branch.md
-  - scenario: atom
-    arguments: {step: roadmap-outline}
+  - scenario: outline                   # its phases, whether the code is ready for them, and their docs
   - cycle:
       until: no-phase
       bound: phases
@@ -39,7 +38,7 @@ A person or a head starts it by that line, and so does Sakshi, for a ticket that
 
 **The branch** is the builder's. The template asks for a branch of this ticket's own, from the branch and by the name the project's own instructions give: the one the ticket has already, or a new one where it has none or where the pull request of the old one is merged. The name of a new one shows the ticket's number, within the form those instructions give, since the name is what tells whose a branch is. What stands uncommitted goes along with the checkout, and the atom's commit takes it onto this branch; only on another ticket's branch is the project's uncommitted code committed there first, so that it stays out of this ticket's pull request. The run commits and pushes on the branch the tree stands on, so everything after this step lands there.
 
-**The outline** is one call of the atom with the outline's lens, which makes the ticket's phases where they will stand. Where they stand already, the step is about the first that has not landed; where all of them have landed, about what the ticket asks beyond them, a new phase where it asks more and nothing to write where their work only waits for its pull request.
+**The outline** is [the outline scenario](outline-scenario.md), the same one a talk goes through: it makes the ticket's phases where they will stand, asks whether the code is ready for them and writes their docs. Where the phases stand already, its first step is about the first that has not landed; where all of them have landed, about what the ticket asks beyond them, a new phase where it asks more and nothing to write where their work only waits for its pull request.
 
 **The phases** go one at a time. `decompose` takes the first of the ticket's phases that has not landed, and `implement` builds it. A phase that `decompose` split off waits with no tasks, and `next-phase` finds it ([The commands](reference.md#the-commands)), so the pull request carries the whole ticket and not its first part. `implement` sends its own alert at the end of each phase. The bound `phases`, shipped as 10 ([Bounds](settings.md#bounds)), ends a ticket whose phases do not come to an end: the run ends `exhausted` with the alert `task-fail`.
 

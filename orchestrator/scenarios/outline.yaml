@@ -1,0 +1,9 @@
+# outline: the phases of a talk or of a ticket, whether the code is ready for them, and their docs
+arguments: [roadmap, target]
+steps:
+  - scenario: atom                      # the phases
+    arguments: {step: roadmap-outline}
+  - scenario: deepen                    # whether the code is ready for them, with readers of its own
+    arguments: {step: roadmap-outline-deep}
+  - scenario: pages                     # the docs they are built by
+    arguments: {step: aif-docs}

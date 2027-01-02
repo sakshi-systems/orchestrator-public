@@ -13,6 +13,31 @@ From v0.21.0 on a project records the version of the surface its files are writt
 
 Each step says what to look for and what to make of it, so a step already made is found made and skipped. To cross several releases, read the entries from the one after yours up to the one you install, oldest first, and make their steps in that order.
 
+## v6.0.0 — 2027-01-02
+
+What you talked over with your builder now becomes a group of phases that is ready to be built, by one line. The new scenario `outline` has your team write the phases, ask whether today's code can take them, and write their docs, before any of them is cut into tasks. A ticket goes through the same scenario. So `decompose` no longer writes docs: it begins with the tasks.
+
+**How far this was tried.** `outline` ran once from a talk to the docs, on a toy project of one Python file, with a Claude Sonnet session as the builder and nobody to read beside it. In under three minutes it made one phase and left out what the owner had put off. It found that the code was not ready, since a sum the phase needs was worked out inside the loop that prints, and wrote that move into the phase's note as its first task. It wrote the docs, and the phase's header names them. `decompose` then cut that phase into three tasks in a little over two minutes, the move first, and found no finer phase in it and no place for a skeleton. With the files of v5.0.0 beside the new ones, it was seen where a run stopped before the update would go on after it; the first step below rests on that. Not tried: a team that reads, a group of several phases, a preparation that becomes a phase of its own, and a ticket. No test suite was run.
+
+**What to do on upgrade**
+
+- **project** — Before you install, let every unfinished run of `decompose` or `ticket` end. One you do not want to finish is started once with `--from-start` after the update. A `decompose` that stopped while the tasks were being cut would otherwise go on with the step after that one, and nothing says that the cut was passed over.
+- **project** — In each person's file in `.ai-factory/scenario-settings/`, name who reads the two new steps, beside the teams that stand there: `"deepen": ["architect"], "pages": ["razor", "architect"]`. Until now the docs were read by your team of `atom`, so copy that list into `pages`. `deepen` asks whether the code is ready; give it whoever knows the code's architecture. Each name has to stand in `roles` and be played by a head, or every run that reads the file is refused. Without these entries the builder reads both steps alone, and only the lines `Team of 'deepen': alone` and `Team of 'pages': alone` at the start of a run say so. If your builder works alone, there is nothing to add.
+- **machine** — Install the new tag, when no run is going. If you skipped releases, do the steps of each one you skipped first, the oldest first and with this tag in place of theirs.
+- **project** — Look at the phases that wait to be cut. One that was outlined before this update may have no docs, and `decompose` does not say so. Have them written first: `orchestrator-launch run atom PROJECT --arg step=aif-docs --arg roadmap=ROADMAP --arg target=phase-12`. For a phase that has waited long, run `outline` with the same `target` instead.
+- **project** — Look in `.ai-factory/scenarios/` for files of your own. They run in place of ours. A `ticket.yaml` that makes the phases by one call of `atom` gets no docs at all now: have it call `outline` there. A `decompose.yaml` that still has the step `aif-docs` writes them a second time. A file of your own named `outline.yaml`, `deepen.yaml` or `pages.yaml` takes the place of the new one of that name.
+- **project** — Look in `.ai-factory/scenarios/templates/` for a `write.md` of your own. It is the second call of the two new steps too. At `roadmap-outline-deep` ours asks for a list of the phases, and the docs are written by that list: take the last sentence of ours into yours.
+- **project** — Last, and in every project: run `orchestrator adopt PROJECT` and commit the file it writes. The surface is `6.0.0`, and until then every command that runs or reads the project's work is refused.
+
+**What changed**
+
+- **`outline` has three steps,** each drafted by your builder, read by your team, mended and committed: the phases; whether the code is ready for them; their docs. Start it in the background, since it calls the very head that starts it: `orchestrator-launch run outline PROJECT --arg roadmap=ROADMAP --arg target=voice-for-bots`. `target` is any short name for what you talked over, `issue-<N>` for a ticket, or `phase-<N>` for phases that stand already.
+- **Somebody asks about the code before the phases are handed over.** Until now none of our scenarios did, so a phase could reach its cut while the code had no place for it. What has to be prepared is written into the phase's note and becomes its first task. Where nobody can tell in advance how the code will stand afterwards, it becomes a phase of its own in front.
+- **That step has readers of its own,** under `deepen` in `teams`. It also runs alone, for a phase that has waited while the code went on: `orchestrator-launch run deepen PROJECT --arg step=roadmap-outline-deep --arg roadmap=ROADMAP --arg target=phase-12`.
+- **The docs are written for the whole group at once,** and each phase's header names the page it is built by. They were written phase by phase, each just before its cut.
+- **`ticket` calls `outline`** where it made the phases by one call of `atom`. Your builder is called six times there instead of twice, and six times instead of eight at each `decompose`.
+- **The pages that tell of it:** [The outline scenario](docs/scenario-engine/outline-scenario.md) is new, and [The decompose scenario](docs/scenario-engine/decompose-scenario.md) and [The ticket scenario](docs/scenario-engine/ticket-scenario.md) follow.
+
 ## v5.0.0 — 2027-01-02
 
 A run reaches a head through Sakshi alone. Where your settings say `"runtime": "head"`, that is now always the head that [Sakshi](packages/sakshi/README.md) holds by that folder: the run asks him about it before its first step and gives him every letter to it. Until now a run read the head's `address.json` and wrote to its session itself. A run whose settings name no head needs no Sakshi, and nothing changes for it but the surface.

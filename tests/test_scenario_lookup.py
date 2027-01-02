@@ -115,6 +115,32 @@ def test_each_shipped_atom_template_holds_the_names_it_works_from():
     assert visited == set(required)
 
 
+@pytest.mark.parametrize("name, required, outer", [
+    ("deepen", {
+        "deepen-draft.md": ("{step}", "{roadmap}", "{target}", ".ai-factory/roadmaps/{roadmap}.md", "`roadmap-outline`"),
+        "write.md": ("{step}", "{roadmap}", "{target}", "{draft}", "{team}", "`committing`"),
+    }, ()),
+    ("pages", {
+        "pages-draft.md": ("{step}", "{roadmap}", "{target}", "{group}", ".ai-factory/roadmaps/{roadmap}.md"),
+        "write.md": ("{step}", "{roadmap}", "{target}", "{draft}", "{team}", "`committing`"),
+    }, ("group",)),
+])
+def test_each_template_of_the_shipped_outline_holds_the_names_it_works_from(name, required, outer):
+    scenario = load_scenario(SCENARIOS_DIR / f"{name}.yaml", _SCENARIO_KINDS)
+
+    visited = set()
+    for step, names in _role_step_names(scenario):
+        template = step.options["template"]
+        text = check_template(
+            TEMPLATES_DIR / template, (*ROLE_PLACEHOLDERS, *scenario.arguments, *names, *outer),
+        )
+        for held in required[template]:
+            assert held in text, template
+        visited.add(template)
+
+    assert visited == set(required)
+
+
 def test_the_shipped_prune_template_holds_the_names_it_works_from():
     scenario = load_scenario(SCENARIOS_DIR / "prune.yaml", _SCENARIO_KINDS)
 

@@ -1,0 +1,8 @@
+# The docs of a group of phases, before any of them is cut
+arguments: [step, roadmap, target]
+steps:
+  - role: builder                       # drafts it with his hand, where it will stand
+    template: pages-draft.md
+    name: draft
+  - role: builder                       # has the team read the draft, mends it by their readings, and commits
+    template: write.md
